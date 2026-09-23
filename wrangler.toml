@@ -11,7 +11,7 @@ APP_NAME = "hastur"
 binding = "DB"
 database_name = "hastur-db"
 # Paste the UUID from `npx wrangler d1 create hastur-db` (placeholder OK for local).
-database_id = "00000000-0000-0000-0000-000000000001"
+database_id = "1cc10a23-0f05-4b0d-bad4-c839d00f2c90"
 migrations_dir = "migrations"
 
 # */5  — social mention pass (no Alchemy)
