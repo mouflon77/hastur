@@ -1,7 +1,6 @@
 import { createServerFn } from '@tanstack/react-start'
 import { runChainPass } from '#/modules/index/chainPass'
 import { runLifecyclePass } from '#/modules/index/lifecycle'
-import { requireAdminSession } from '#/server/auth'
 
 /**
  * Public open-tab cadence (Pulse). Worker cron calls `runChainPass` directly.
@@ -14,6 +13,7 @@ export const tickChainPassFn = createServerFn({ method: 'POST' }).handler(
 /** Settings: manual Alchemy chain pass (admin only). */
 export const runChainPassFn = createServerFn({ method: 'POST' }).handler(
   async () => {
+    const { requireAdminSession } = await import('#/server/auth.server')
     await requireAdminSession()
     return runChainPass()
   },
@@ -22,6 +22,7 @@ export const runChainPassFn = createServerFn({ method: 'POST' }).handler(
 /** Lifecycle only (prices / ATH / dust) — Settings one-shot. */
 export const runLifecycleFn = createServerFn({ method: 'POST' }).handler(
   async () => {
+    const { requireAdminSession } = await import('#/server/auth.server')
     await requireAdminSession()
     return runLifecyclePass()
   },

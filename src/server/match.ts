@@ -11,18 +11,22 @@ import {
   saveTeachBatch,
   updateMatchBrain,
 } from '#/data/queries/match'
-import { requireAdminSession } from '#/server/auth'
+
+async function requireAdmin() {
+  const { requireAdminSession } = await import('#/server/auth.server')
+  await requireAdminSession()
+}
 
 export const getMatchBrainFn = createServerFn({ method: 'GET' }).handler(
   async () => {
-    await requireAdminSession()
+    await requireAdmin()
     return getMatchBrain()
   },
 )
 
 export const getMatchLabOptionsFn = createServerFn({ method: 'GET' }).handler(
   async () => {
-    await requireAdminSession()
+    await requireAdmin()
     return listMatchLabOptions()
   },
 )
@@ -36,13 +40,13 @@ const brainSchema = z.object({
 export const updateMatchBrainFn = createServerFn({ method: 'POST' })
   .validator((data: unknown) => brainSchema.parse(data))
   .handler(async ({ data }) => {
-    await requireAdminSession()
+    await requireAdmin()
     return updateMatchBrain(data)
   })
 
 export const pingGeminiFn = createServerFn({ method: 'POST' }).handler(
   async () => {
-    await requireAdminSession()
+    await requireAdmin()
     const { pingGemini } = await import('#/modules/index/gemini')
     return pingGemini()
   },
@@ -67,14 +71,14 @@ const exampleSchema = z.object({
 export const addMatchExampleFn = createServerFn({ method: 'POST' })
   .validator((data: unknown) => exampleSchema.parse(data))
   .handler(async ({ data }) => {
-    await requireAdminSession()
+    await requireAdmin()
     return addMatchExample(data)
   })
 
 export const deleteMatchExampleFn = createServerFn({ method: 'POST' })
   .validator((data: unknown) => z.object({ id: z.string().min(1) }).parse(data))
   .handler(async ({ data }) => {
-    await requireAdminSession()
+    await requireAdmin()
     await deleteMatchExample(data.id)
     return { ok: true }
   })
@@ -88,7 +92,7 @@ const probeSchema = z.object({
 export const probeMatchFn = createServerFn({ method: 'POST' })
   .validator((data: unknown) => probeSchema.parse(data))
   .handler(async ({ data }) => {
-    await requireAdminSession()
+    await requireAdmin()
     return probeMatch(data)
   })
 
@@ -97,7 +101,7 @@ export const resolveTeachCoinFn = createServerFn({ method: 'POST' })
     z.object({ query: z.string().min(1).max(120) }).parse(data),
   )
   .handler(async ({ data }) => {
-    await requireAdminSession()
+    await requireAdmin()
     return resolveTeachCoin(data.query)
   })
 
@@ -111,7 +115,7 @@ const draftTeachSchema = z.object({
 export const draftTeachLineFn = createServerFn({ method: 'POST' })
   .validator((data: unknown) => draftTeachSchema.parse(data))
   .handler(async ({ data }) => {
-    await requireAdminSession()
+    await requireAdmin()
     return draftTeachLine(data)
   })
 
@@ -128,6 +132,6 @@ const saveTeachSchema = z.object({
 export const saveTeachBatchFn = createServerFn({ method: 'POST' })
   .validator((data: unknown) => saveTeachSchema.parse(data))
   .handler(async ({ data }) => {
-    await requireAdminSession()
+    await requireAdmin()
     return saveTeachBatch(data)
   })

@@ -1,10 +1,10 @@
 import { createServerFn } from '@tanstack/react-start'
 import { z } from 'zod'
 import { getSettings, updateSettings } from '#/data/queries/pulse'
-import { requireAdminSession } from '#/server/auth'
 
 export const getSettingsFn = createServerFn({ method: 'GET' }).handler(
   async () => {
+    const { requireAdminSession } = await import('#/server/auth.server')
     await requireAdminSession()
     return getSettings()
   },
@@ -21,6 +21,7 @@ const settingsSchema = z.object({
 export const updateSettingsFn = createServerFn({ method: 'POST' })
   .validator((data: unknown) => settingsSchema.parse(data))
   .handler(async ({ data }) => {
+    const { requireAdminSession } = await import('#/server/auth.server')
     await requireAdminSession()
     return updateSettings(data)
   })

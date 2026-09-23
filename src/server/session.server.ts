@@ -1,5 +1,6 @@
 /**
  * Signed admin session cookie (HMAC-SHA256 via Web Crypto).
+ * Server-only — do not import from client modules.
  */
 import {
   deleteCookie,
@@ -68,8 +69,7 @@ type TokenBody = {
 
 function isSecureRequest(): boolean {
   try {
-    const url = getRequest().url
-    return url.startsWith('https:')
+    return getRequest().url.startsWith('https:')
   } catch {
     return false
   }
