@@ -57,10 +57,27 @@ export function ageLabel(iso: string): string {
     0,
     Math.round((Date.now() - new Date(iso).getTime()) / 60000),
   )
+  if (mins < 1) return 'just now'
   if (mins < 60) return `${mins}m ago`
   const hrs = Math.round(mins / 60)
   if (hrs < 48) return `${hrs}h ago`
   return `${Math.round(hrs / 24)}d ago`
+}
+
+/** First seen + last sync for narrative cards. */
+export function seenUpdatedLabel(createdAt: string, updatedAt: string): string {
+  const first = ageLabel(createdAt)
+  const updatedMs = new Date(updatedAt).getTime()
+  const createdMs = new Date(createdAt).getTime()
+  // Same minute → no need for a second stamp
+  if (
+    !Number.isFinite(updatedMs) ||
+    !Number.isFinite(createdMs) ||
+    Math.abs(updatedMs - createdMs) < 60_000
+  ) {
+    return first
+  }
+  return `${first} · upd ${ageLabel(updatedAt)}`
 }
 
 export type { RawSignal }

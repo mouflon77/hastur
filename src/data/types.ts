@@ -47,6 +47,9 @@ export type Narrative = {
   lore_score?: number
   lore_type?: string | null
   coin_hook?: string | null
+  /** First time this narrative was indexed. */
+  created_at: string
+  /** Last rematch / score sync. */
   updated_at: string
 }
 

@@ -118,9 +118,11 @@ async function fetchCreativeCenterHashtags(
   host: string,
   key: string,
 ): Promise<RawSignal[]> {
+  // Hashtag Trends: RapidAPI still lists these, but TikTok upstream often returns
+  // `{ msg: "deprecated", data: null }` — fall back to Top Ads when empty.
   const paths = [
     `/api/trending/hashtag?page=1&limit=20&period=7&country=US&sort_by=popular`,
-    `/api/trending/hashtag?page=1&limit=20&period=7&country=US&sort_by=new_on_board`,
+    `/api/trending/hashtag?page=1&limit=20&period=7&country=US&sort_by=popular&filter_by=new_on_board`,
   ]
   const rows: TikTokVideo[] = []
   for (const path of paths) {
@@ -138,42 +140,107 @@ async function fetchCreativeCenterHashtags(
     rows.push(...extractHashtags(json))
   }
 
-  return rows.slice(0, 15).map((h, i) => {
-    const name = str(h.hashtag_name, h.hashtagName, h.name, h.title, h.challenges)
-      .replace(/^#/, '')
-    // Signed: cooling ranks (negative) pull engagement down so 5m series can peak then fall.
-    const rankDiff = signedNum(h.rank_diff, h.rankDiff, h.rank_diff_str)
-    const views = num(h.video_views, h.videoViews, h.views, h.totalViews)
-    const posts = num(
-      h.publish_cnt,
-      h.publishCnt,
-      h.video_count,
-      h.videoCount,
-      h.posts,
-    )
-    const label = name ? `#${name}` : `hashtag-${i}`
-    const momentum =
-      rankDiff > 0
-        ? `rising (+${rankDiff} ranks)`
-        : rankDiff < 0
-          ? `cooling (${rankDiff} ranks)`
-          : 'stable'
-    const body = `TikTok hashtag ${label} is ${momentum} on Creative Center — early narrative seed.`
-    // Mention mass ≈ posts + view heat + signed rank momentum (falls when cooling).
-    const engagement = Math.max(
-      1,
-      posts * 0.02 + views / 500_000 + rankDiff * 40 + 80,
-    )
+  if (rows.length) {
+    return rows.slice(0, 15).map((h, i) => mapCreativeCenterHashtag(h, i))
+  }
+
+  // Trends hashtags/videos currently return msg=deprecated upstream; Top Ads still works.
+  return fetchCreativeCenterAds(host, key)
+}
+
+function mapCreativeCenterHashtag(h: TikTokVideo, i: number): RawSignal {
+  const name = str(h.hashtag_name, h.hashtagName, h.name, h.title, h.challenges)
+    .replace(/^#/, '')
+  // Signed: cooling ranks (negative) pull engagement down so 5m series can peak then fall.
+  const rankDiff = signedNum(h.rank_diff, h.rankDiff, h.rank_diff_str)
+  const views = num(h.video_views, h.videoViews, h.views, h.totalViews)
+  const posts = num(
+    h.publish_cnt,
+    h.publishCnt,
+    h.video_count,
+    h.videoCount,
+    h.posts,
+  )
+  const label = name ? `#${name}` : `hashtag-${i}`
+  const momentum =
+    rankDiff > 0
+      ? `rising (+${rankDiff} ranks)`
+      : rankDiff < 0
+        ? `cooling (${rankDiff} ranks)`
+        : 'stable'
+  const body = `TikTok hashtag ${label} is ${momentum} on Creative Center — early narrative seed.`
+  const engagement = Math.max(
+    1,
+    posts * 0.02 + views / 500_000 + rankDiff * 40 + 80,
+  )
+  return {
+    source: 'tiktok',
+    source_id: `cc-hashtag-${name || i}`,
+    body,
+    url: name ? `https://www.tiktok.com/tag/${encodeURIComponent(name)}` : null,
+    entities: extractEntities(`${label} ${body}`),
+    engagement,
+    occurred_at: new Date().toISOString(),
+  }
+}
+
+/** Creative Center Top Ads — still live while Trends hashtags return deprecated. */
+async function fetchCreativeCenterAds(
+  host: string,
+  key: string,
+): Promise<RawSignal[]> {
+  const path =
+    `/api/trending/ads?page=1&order_by=ctr&limit=20&country=US&period=7`
+  const res = await fetch(`https://${host}${path}`, {
+    headers: {
+      'x-rapidapi-key': key,
+      'x-rapidapi-host': host,
+      'Content-Type': 'application/json',
+    },
+    signal: AbortSignal.timeout(18000),
+  })
+  if (!res.ok) return []
+  const json = (await res.json()) as unknown
+  const materials = extractAds(json)
+  return materials.slice(0, 15).map((ad, i) => {
+    const title = str(ad.ad_title, ad.title, ad.name, ad.desc)
+    const brand = str(ad.brand_name, ad.brandName, ad.advertiser)
+    const likes = num(ad.like, ad.likes, ad.like_cnt)
+    const ctr = num(ad.ctr)
+    const id = str(ad.id, ad.ad_id, ad.material_id) || String(i)
+    const label = title || `ad-${i}`
+    const body = brand
+      ? `TikTok Creative Center top ad: “${label}” (${brand}) — high-CTR creative heat.`
+      : `TikTok Creative Center top ad: “${label}” — high-CTR creative heat.`
     return {
       source: 'tiktok' as const,
-      source_id: `cc-hashtag-${name || i}`,
+      source_id: `cc-ad-${id}`,
       body,
-      url: name ? `https://www.tiktok.com/tag/${encodeURIComponent(name)}` : null,
-      entities: extractEntities(`${label} ${body}`),
-      engagement,
+      url: null,
+      entities: extractEntities(`${label} ${brand} ${body}`),
+      engagement: Math.max(1, likes * 0.5 + ctr * 200 + 60),
       occurred_at: new Date().toISOString(),
     }
   })
+}
+
+function isDeprecatedPayload(json: unknown): boolean {
+  if (!json || typeof json !== 'object') return false
+  const msg = String((json as { msg?: unknown }).msg ?? '').toLowerCase()
+  return msg.includes('deprecated')
+}
+
+function extractAds(json: unknown): TikTokVideo[] {
+  if (!json || typeof json !== 'object') return []
+  const root = json as Record<string, unknown>
+  const data = root.data
+  if (data && typeof data === 'object') {
+    const d = data as Record<string, unknown>
+    for (const k of ['materials', 'list', 'ads', 'items', 'rows']) {
+      if (Array.isArray(d[k])) return d[k] as TikTokVideo[]
+    }
+  }
+  return extractRows(json)
 }
 
 function extractHashtags(json: unknown): TikTokVideo[] {
@@ -354,7 +421,7 @@ export const TIKTOK_HOST_RECOMMENDATIONS = [
   {
     host: 'tiktok-creative-center-api.p.rapidapi.com',
     role: 'hashtag momentum (default)',
-    why: 'Creative Center trending + new-on-board. Pro: 50k/mo · 3 rps · ~17k used at */5.',
+    why: 'Creative Center Pro. Hashtag Trends may be deprecated upstream; we fall back to Top Ads. Optional: add viral-content host for real clips.',
     required: true,
   },
   {
@@ -430,7 +497,8 @@ function resolveHostsIncludingSkipped(): string[] {
 
 function probePath(host: string): string {
   if (host.includes('creative-center')) {
-    return `/api/trending/hashtag?page=1&limit=5&period=7&country=US&sort_by=popular`
+    // Trends hashtags return deprecated upstream; Top Ads is the live probe.
+    return `/api/trending/ads?page=1&order_by=ctr&limit=5&country=US&period=7`
   }
   if (host.includes('tiktok-most-trending')) {
     return `/video?sorting=rise&days=1&order=desc&skip=0`
@@ -448,8 +516,17 @@ function countRows(json: unknown): number {
   const data = root.data as Record<string, unknown> | undefined
   if (data?.stats && Array.isArray(data.stats)) return data.stats.length
   if (data?.list && Array.isArray(data.list)) return data.list.length
+  if (data?.materials && Array.isArray(data.materials)) return data.materials.length
   if (Array.isArray(data)) return data.length
-  for (const k of ['videoList', 'item_list', 'itemList', 'videos', 'list', 'hashtags']) {
+  for (const k of [
+    'videoList',
+    'item_list',
+    'itemList',
+    'videos',
+    'list',
+    'hashtags',
+    'materials',
+  ]) {
     if (Array.isArray(root[k])) return (root[k] as unknown[]).length
     if (data && Array.isArray(data[k])) return (data[k] as unknown[]).length
   }
@@ -544,8 +621,20 @@ export async function probeTikTokHosts(): Promise<{
       else if (res.status === 429) note = 'Rate limited / quota exhausted'
       else if (res.ok) {
         const json = await res.json().catch(() => null)
-        rows = json ? countRows(json) : 0
-        note = rows > 0 ? `OK · ${rows} rows` : 'OK but empty payload'
+        if (json && isDeprecatedPayload(json)) {
+          rows = 0
+          note = 'Upstream deprecated (Trends) — ads fallback used on refresh'
+        } else {
+          rows = json ? countRows(json) : 0
+          if (rows === 0 && json && typeof json === 'object') {
+            const data = (json as { data?: unknown }).data
+            if (data && typeof data === 'object') {
+              const mats = (data as { materials?: unknown }).materials
+              if (Array.isArray(mats)) rows = mats.length
+            }
+          }
+          note = rows > 0 ? `OK · ${rows} rows` : 'OK but empty payload'
+        }
       } else {
         note = `HTTP ${res.status}`
       }

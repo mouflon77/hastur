@@ -12,6 +12,9 @@ declare namespace Cloudflare {
     RAPIDAPI_TIKTOK_HOSTS?: string
     RAPIDAPI_TIKTOK_HOST?: string
     RAPIDAPI_TIKTOK_SKIP?: string
+    SUPER_ADMIN_EMAIL?: string
+    ADMIN_PASSWORD?: string
+    ADMIN_SESSION_SECRET?: string
   }
 }
 

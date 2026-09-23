@@ -8,15 +8,25 @@ import { NarrativeDetail } from '#/components/pulse/NarrativeDetail'
 import { AppShell } from '#/components/shell/AppShell'
 import { getCoinsFn, getPulseFn } from '#/server/pulse'
 import { refreshIndexFn, tickMentionsFn } from '#/server/refresh'
-import { runChainPassFn } from '#/server/lifecycle'
+import { tickChainPassFn } from '#/server/lifecycle'
 import type { CoinRow, NarrativeCard } from '#/data/types'
 import { cn } from '#/lib/cn'
 
 type MainTab = 'lore' | 'coins'
-type SourceFilter = 'all' | 'tiktok'
+type SourceFilter = 'all' | 'tiktok' | 'news'
 
 const MENTION_TICK_MS = 5 * 60_000
 const CHAIN_TICK_MS = 15 * 60_000
+
+function narrativeHasLiveSource(
+  n: NarrativeCard,
+  source: Exclude<SourceFilter, 'all'>,
+): boolean {
+  const meta = n.source_meta?.length
+    ? n.source_meta
+    : n.sources.map((s) => ({ source: s, live: false }))
+  return meta.some((m) => m.source === source && m.live)
+}
 
 export const Route = createFileRoute('/pulse')({
   loader: async () => {
@@ -50,7 +60,7 @@ function PulsePage() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const refresh = useServerFn(refreshIndexFn)
   const tickMentions = useServerFn(tickMentionsFn)
-  const tickChain = useServerFn(runChainPassFn)
+  const tickChain = useServerFn(tickChainPassFn)
   const reloadPulse = useServerFn(getPulseFn)
   const reloadCoins = useServerFn(getCoinsFn)
   const [pending, start] = useTransition()
@@ -63,22 +73,18 @@ function PulsePage() {
 
   const filtered = useMemo(() => {
     if (sourceFilter === 'all') return narratives
-    return narratives.filter((n) => {
-      const meta = n.source_meta?.length
-        ? n.source_meta
-        : n.sources.map((source) => ({ source, live: false }))
-      return meta.some((m) => m.source === sourceFilter && m.live)
-    })
+    return narratives.filter((n) => narrativeHasLiveSource(n, sourceFilter))
   }, [narratives, sourceFilter])
 
-  const tiktokCount = useMemo(() => {
-    return narratives.filter((n) => {
-      const meta = n.source_meta?.length
-        ? n.source_meta
-        : n.sources.map((source) => ({ source, live: false }))
-      return meta.some((m) => m.source === 'tiktok' && m.live)
-    }).length
-  }, [narratives])
+  const tiktokCount = useMemo(
+    () => narratives.filter((n) => narrativeHasLiveSource(n, 'tiktok')).length,
+    [narratives],
+  )
+
+  const newsCount = useMemo(
+    () => narratives.filter((n) => narrativeHasLiveSource(n, 'news')).length,
+    [narratives],
+  )
 
   const matchedCoins = useMemo(
     () => coins.filter((c) => c.narratives.length > 0).length,
@@ -184,32 +190,46 @@ function PulsePage() {
         {mainTab === 'lore' ? (
           <>
             <div className="mb-6 flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => setSourceFilter('all')}
-                className={cn(
-                  'rounded-full border px-3.5 py-1.5 text-xs font-bold tracking-wide transition-colors',
-                  sourceFilter === 'all'
-                    ? 'border-brand/40 bg-brand/15 text-brand'
-                    : 'border-white/10 bg-black/25 text-muted-foreground hover:border-white/20 hover:text-foreground',
-                )}
-              >
-                All
-                <span className="ml-1.5 opacity-70">{narratives.length}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setSourceFilter('tiktok')}
-                className={cn(
-                  'rounded-full border px-3.5 py-1.5 text-xs font-bold tracking-wide transition-colors',
-                  sourceFilter === 'tiktok'
-                    ? 'border-signal/40 bg-signal/15 text-signal'
-                    : 'border-white/10 bg-black/25 text-muted-foreground hover:border-white/20 hover:text-foreground',
-                )}
-              >
-                TikTok
-                <span className="ml-1.5 opacity-70">{tiktokCount}</span>
-              </button>
+              {(
+                [
+                  {
+                    id: 'all' as const,
+                    label: 'All',
+                    count: narratives.length,
+                    active:
+                      'border-brand/40 bg-brand/15 text-brand',
+                  },
+                  {
+                    id: 'tiktok' as const,
+                    label: 'TikTok',
+                    count: tiktokCount,
+                    active:
+                      'border-signal/40 bg-signal/15 text-signal',
+                  },
+                  {
+                    id: 'news' as const,
+                    label: 'News',
+                    count: newsCount,
+                    active:
+                      'border-cool/40 bg-cool/15 text-cool',
+                  },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setSourceFilter(t.id)}
+                  className={cn(
+                    'rounded-full border px-3.5 py-1.5 text-xs font-bold tracking-wide transition-colors',
+                    sourceFilter === t.id
+                      ? t.active
+                      : 'border-white/10 bg-black/25 text-muted-foreground hover:border-white/20 hover:text-foreground',
+                  )}
+                >
+                  {t.label}
+                  <span className="ml-1.5 opacity-70">{t.count}</span>
+                </button>
+              ))}
               <span
                 className="rounded-full border border-dashed border-white/15 bg-black/20 px-3.5 py-1.5 text-xs font-bold tracking-wide text-muted-foreground/70"
                 title="X ingest coming soon"
@@ -221,8 +241,12 @@ function PulsePage() {
             {filtered.length === 0 ? (
               <div className="panel p-8 text-sm text-muted-foreground">
                 {narratives.length === 0
-                  ? 'No lore yet. Refresh to pull live TikTok hashtags.'
-                  : 'No live TikTok stories in this batch.'}
+                  ? 'No lore yet. Refresh to pull TikTok and Google News.'
+                  : sourceFilter === 'tiktok'
+                    ? 'No live TikTok stories in this batch.'
+                    : sourceFilter === 'news'
+                      ? 'No live News stories in this batch. Refresh to pull Google News RSS.'
+                      : 'No stories match this filter.'}
               </div>
             ) : (
               <div className="flex flex-col gap-3">

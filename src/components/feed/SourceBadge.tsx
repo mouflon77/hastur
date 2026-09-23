@@ -17,6 +17,7 @@ export function SourceBadge({
 }) {
   const isTikTok = source === 'tiktok'
   const isX = source === 'x'
+  const isNews = source === 'news' || source === 'sports'
   return (
     <span
       className={cn(
@@ -25,7 +26,9 @@ export function SourceBadge({
         isTikTok && !live && 'bg-signal/10 text-signal/80',
         isX && live && 'bg-cool/15 text-cool',
         isX && !live && 'bg-white/8 text-muted-foreground',
-        !isTikTok && !isX && 'bg-white/8 text-muted-foreground',
+        isNews && live && 'bg-cool/15 text-cool',
+        isNews && !live && 'bg-cool/10 text-cool/80',
+        !isTikTok && !isX && !isNews && 'bg-white/8 text-muted-foreground',
       )}
     >
       <span
@@ -34,7 +37,7 @@ export function SourceBadge({
           live
             ? isTikTok
               ? 'bg-signal'
-              : isX
+              : isX || isNews
                 ? 'bg-cool'
                 : 'bg-brand'
             : 'bg-muted-foreground',

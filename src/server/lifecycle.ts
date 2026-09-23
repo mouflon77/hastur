@@ -1,13 +1,28 @@
 import { createServerFn } from '@tanstack/react-start'
 import { runChainPass } from '#/modules/index/chainPass'
 import { runLifecyclePass } from '#/modules/index/lifecycle'
+import { requireAdminSession } from '#/server/auth'
 
-/** Full Alchemy pass: launches + lifecycle (15-minute cadence). */
-export const runChainPassFn = createServerFn({ method: 'POST' }).handler(
+/**
+ * Public open-tab cadence (Pulse). Worker cron calls `runChainPass` directly.
+ * Does not require admin — only indexes public market/lore data.
+ */
+export const tickChainPassFn = createServerFn({ method: 'POST' }).handler(
   async () => runChainPass(),
 )
 
-/** Lifecycle only (prices / ATH / dust) — kept for Settings one-shot. */
+/** Settings: manual Alchemy chain pass (admin only). */
+export const runChainPassFn = createServerFn({ method: 'POST' }).handler(
+  async () => {
+    await requireAdminSession()
+    return runChainPass()
+  },
+)
+
+/** Lifecycle only (prices / ATH / dust) — Settings one-shot. */
 export const runLifecycleFn = createServerFn({ method: 'POST' }).handler(
-  async () => runLifecyclePass(),
+  async () => {
+    await requireAdminSession()
+    return runLifecyclePass()
+  },
 )

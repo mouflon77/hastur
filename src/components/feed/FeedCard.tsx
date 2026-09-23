@@ -2,7 +2,7 @@ import { LifecycleChip } from '#/components/pulse/LifecycleChip'
 import { SourceBadge } from '#/components/feed/SourceBadge'
 import { loreTypeLabel, type LoreType } from '#/modules/index/lore'
 import { isDemoLaunch } from '#/modules/index/demoLaunch'
-import { ageLabel } from '#/modules/ingest/trends'
+import { seenUpdatedLabel } from '#/modules/ingest/trends'
 import type { NarrativeCard } from '#/data/types'
 import { cn } from '#/lib/cn'
 
@@ -41,7 +41,14 @@ export function FeedCard({
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <span className="capitalize">{narrative.category}</span>
           <span className="opacity-40">·</span>
-          <span>{ageLabel(narrative.updated_at)}</span>
+          <span
+            title={`First seen ${narrative.created_at ?? narrative.updated_at} · Last update ${narrative.updated_at}`}
+          >
+            {seenUpdatedLabel(
+              narrative.created_at ?? narrative.updated_at,
+              narrative.updated_at,
+            )}
+          </span>
           {narrative.lore_type ? (
             <>
               <span className="opacity-40">·</span>

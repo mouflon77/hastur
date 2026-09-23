@@ -13,7 +13,7 @@ import type {
 } from '#/data/types'
 import { DEFAULT_MATCH_PROMPT } from '#/modules/index/matchBrief'
 
-/** In-memory store used when Supabase env is missing. */
+/** In-memory store used when D1 is unavailable. */
 const store = {
   signals: [] as Signal[],
   narratives: [] as Narrative[],
@@ -51,6 +51,7 @@ const store = {
   matchUseGemini: true,
   matchUpdatedAt: new Date().toISOString(),
   matchExamples: [] as MatchExample[],
+  admins: [] as import('#/data/adminTypes').AdminUser[],
 }
 
 function id() {
@@ -204,8 +205,9 @@ export function memoryUpsertLaunches(raw: RawLaunch[]): Launch[] {
 
 export function memoryUpsertNarratives(
   rows: Array<
-    Omit<Narrative, 'id' | 'updated_at'> & {
+    Omit<Narrative, 'id' | 'updated_at' | 'created_at'> & {
       updated_at?: string
+      created_at?: string
       signalIds?: string[]
       launchIds?: string[]
     }
@@ -214,6 +216,7 @@ export function memoryUpsertNarratives(
   const out: Narrative[] = []
   for (const r of rows) {
     let row = store.narratives.find((n) => n.slug === r.slug)
+    const now = new Date().toISOString()
     if (!row) {
       row = {
         id: id(),
@@ -228,7 +231,8 @@ export function memoryUpsertNarratives(
         lore_score: r.lore_score ?? 0,
         lore_type: r.lore_type ?? null,
         coin_hook: r.coin_hook ?? null,
-        updated_at: r.updated_at ?? new Date().toISOString(),
+        created_at: r.created_at ?? now,
+        updated_at: r.updated_at ?? now,
       }
       store.narratives.push(row)
     } else {
@@ -243,7 +247,8 @@ export function memoryUpsertNarratives(
         lore_score: r.lore_score ?? 0,
         lore_type: r.lore_type ?? null,
         coin_hook: r.coin_hook ?? null,
-        updated_at: r.updated_at ?? new Date().toISOString(),
+        updated_at: r.updated_at ?? now,
+        // never overwrite created_at on rematch
       })
     }
     if (r.signalIds) {
@@ -556,4 +561,44 @@ export function memoryDeleteMatchExample(exampleId: string): boolean {
     return true
   }
   return false
+}
+
+export function memoryListAdmins(): import('#/data/adminTypes').AdminUser[] {
+  return store.admins.map((a) => ({
+    ...a,
+    permissions: { ...a.permissions },
+  }))
+}
+
+export function memoryUpsertAdmin(input: {
+  email: string
+  role: import('#/data/adminTypes').AdminRole
+  permissions: import('#/data/adminTypes').AdminPermissions
+  createdBy: string
+}): import('#/data/adminTypes').AdminUser {
+  const email = input.email.trim().toLowerCase()
+  const existing = store.admins.find((a) => a.email === email)
+  const now = new Date().toISOString()
+  if (existing) {
+    existing.role = input.role
+    existing.permissions = { ...input.permissions }
+    existing.updated_at = now
+    return { ...existing, permissions: { ...existing.permissions } }
+  }
+  const row: import('#/data/adminTypes').AdminUser = {
+    id: id(),
+    email,
+    role: input.role,
+    permissions: { ...input.permissions },
+    created_at: now,
+    updated_at: now,
+    created_by: input.createdBy,
+  }
+  store.admins.push(row)
+  return { ...row, permissions: { ...row.permissions } }
+}
+
+export function memoryDeleteAdmin(email: string): void {
+  const normalized = email.trim().toLowerCase()
+  store.admins = store.admins.filter((a) => a.email !== normalized)
 }

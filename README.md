@@ -35,7 +35,9 @@ Missing API keys are fine: adapters return empty and **Refresh** loads demo sign
 | `GEMINI_API_KEY` | Match Lab AI |
 | `X_BEARER_TOKEN` | X API v2 recent search |
 | `RAPIDAPI_KEY` | Shared RapidAPI key |
-| `RAPIDAPI_TIKTOK_HOSTS` | TikTok hosts (default: Creative Center only) |
+| `SUPER_ADMIN_EMAIL` | Bootstrap super admin (Settings allowlist) |
+| `ADMIN_PASSWORD` | Shared admin login password |
+| `ADMIN_SESSION_SECRET` | Optional cookie HMAC secret |
 
 D1 needs **no** URL or API key in `.env` — the `DB` binding comes from `wrangler.toml`.
 
@@ -85,6 +87,9 @@ npx wrangler secret put RAPIDAPI_KEY
 # optional:
 # npx wrangler secret put RAPIDAPI_TIKTOK_HOSTS
 # npx wrangler secret put GEMINI_MODEL
+npx wrangler secret put SUPER_ADMIN_EMAIL
+npx wrangler secret put ADMIN_PASSWORD
+# npx wrangler secret put ADMIN_SESSION_SECRET
 ```
 
 ### 5. Deploy

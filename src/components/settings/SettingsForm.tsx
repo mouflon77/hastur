@@ -70,7 +70,7 @@ export function SettingsForm({
       </button>
       {message ? <p className="text-xs text-muted-foreground">{message}</p> : null}
       <p className="text-xs text-muted-foreground">
-        Settings is writable without auth in this slice. Add login before production.
+        Changes apply on the next lifecycle / chain pass.
       </p>
     </form>
   )

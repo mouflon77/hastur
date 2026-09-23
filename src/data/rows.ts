@@ -58,6 +58,7 @@ export function mapNarrative(row: Record<string, unknown>): Narrative {
     lore_score: Number(row.lore_score) || 0,
     lore_type: row.lore_type == null ? null : String(row.lore_type),
     coin_hook: row.coin_hook == null ? null : String(row.coin_hook),
+    created_at: String(row.created_at ?? row.updated_at),
     updated_at: String(row.updated_at),
   }
 }

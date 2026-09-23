@@ -1,3 +1,8 @@
+/**
+ * News + sports RSS ingest.
+ * Today: Google News (news) + ESPN (sports).
+ * Later: extra aggregators / feeds can be appended to the lists below.
+ */
 import { extractEntities } from '#/modules/ingest/trends'
 import type { RawSignal } from '#/data/types'
 
@@ -41,22 +46,27 @@ async function parseRss(url: string, source: 'news' | 'sports'): Promise<RawSign
   }
 }
 
+/** Google News RSS — extend this list when adding aggregators. */
+const NEWS_FEEDS = [
+  'https://news.google.com/rss/search?q=viral+OR+meme+OR+internet+culture&hl=en-US&gl=US&ceid=US:en',
+  'https://news.google.com/rss/headlines/section/topic/WORLD?hl=en-US&gl=US&ceid=US:en',
+  'https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=en-US&gl=US&ceid=US:en',
+]
+
+/** Sports RSS (separate source; shows under All, not the News tab). */
+const SPORTS_FEEDS = [
+  'https://www.espn.com/espn/rss/nfl/news',
+  'https://www.espn.com/espn/rss/nba/news',
+  'https://www.espn.com/espn/rss/soccer/news',
+  'https://www.espn.com/espn/rss/rpm/news',
+]
+
 export async function fetchNewsSignals(): Promise<RawSignal[]> {
-  const feeds = [
-    'https://news.google.com/rss/search?q=viral+OR+meme+OR+internet+culture&hl=en-US&gl=US&ceid=US:en',
-    'https://news.google.com/rss/headlines/section/topic/WORLD?hl=en-US&gl=US&ceid=US:en',
-  ]
-  const batches = await Promise.all(feeds.map((u) => parseRss(u, 'news')))
+  const batches = await Promise.all(NEWS_FEEDS.map((u) => parseRss(u, 'news')))
   return batches.flat()
 }
 
 export async function fetchSportsSignals(): Promise<RawSignal[]> {
-  const feeds = [
-    'https://www.espn.com/espn/rss/nfl/news',
-    'https://www.espn.com/espn/rss/nba/news',
-    'https://www.espn.com/espn/rss/soccer/news',
-    'https://www.espn.com/espn/rss/rpm/news',
-  ]
-  const batches = await Promise.all(feeds.map((u) => parseRss(u, 'sports')))
+  const batches = await Promise.all(SPORTS_FEEDS.map((u) => parseRss(u, 'sports')))
   return batches.flat()
 }

@@ -1,0 +1,76 @@
+/** Admin roles + future permission checkboxes. */
+
+export type AdminRole = 'super' | 'admin'
+
+/** Granular flags — stored now, enforced gradually. */
+export type AdminPermissionKey =
+  | 'settings'
+  | 'match_lab'
+  | 'lifecycle'
+  | 'tiktok_status'
+  | 'chain_pass'
+  | 'manage_admins'
+
+export const ADMIN_PERMISSION_KEYS: AdminPermissionKey[] = [
+  'settings',
+  'match_lab',
+  'lifecycle',
+  'tiktok_status',
+  'chain_pass',
+  'manage_admins',
+]
+
+export const ADMIN_PERMISSION_LABELS: Record<AdminPermissionKey, string> = {
+  settings: 'Lifecycle settings',
+  match_lab: 'Match lab',
+  lifecycle: 'Lifecycle tools',
+  tiktok_status: 'TikTok API status',
+  chain_pass: 'Run chain pass',
+  manage_admins: 'Manage admin users',
+}
+
+export type AdminPermissions = Record<AdminPermissionKey, boolean>
+
+export type AdminUser = {
+  id: string
+  email: string
+  role: AdminRole
+  permissions: AdminPermissions
+  created_at: string
+  updated_at: string
+  created_by: string | null
+  /** True when this row is the env SUPER_ADMIN_EMAIL bootstrap (may not be in DB). */
+  from_env?: boolean
+}
+
+export type AdminSession = {
+  email: string
+  role: AdminRole
+  permissions: AdminPermissions
+}
+
+export function defaultPermissions(role: AdminRole): AdminPermissions {
+  const all = Object.fromEntries(
+    ADMIN_PERMISSION_KEYS.map((k) => [k, true]),
+  ) as AdminPermissions
+  if (role === 'super') return all
+  return { ...all, manage_admins: false }
+}
+
+export function parsePermissions(
+  raw: unknown,
+  role: AdminRole,
+): AdminPermissions {
+  const base = defaultPermissions(role)
+  if (!raw || typeof raw !== 'object') return base
+  const obj = raw as Record<string, unknown>
+  for (const key of ADMIN_PERMISSION_KEYS) {
+    if (typeof obj[key] === 'boolean') base[key] = obj[key]
+  }
+  if (role === 'super') base.manage_admins = true
+  return base
+}
+
+export function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase()
+}
