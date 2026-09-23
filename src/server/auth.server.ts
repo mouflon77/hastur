@@ -74,7 +74,12 @@ export async function loginAdmin(input: {
   password: string
 }): Promise<AdminSession> {
   if (!(await adminPasswordConfigured())) {
-    throw new Error('ADMIN_PASSWORD is not configured on the server')
+    const status = await import('#/server/env.server').then((m) =>
+      m.adminEnvStatus(),
+    )
+    throw new Error(
+      `ADMIN_PASSWORD secret missing on Worker (password=${status.ADMIN_PASSWORD}, SUPER_ADMIN_EMAIL=${status.SUPER_ADMIN_EMAIL}). Add Secret ADMIN_PASSWORD on Worker "hastur" (exact name), then redeploy.`,
+    )
   }
   const admin = await findAdminByEmail(input.email)
   const ok = Boolean(admin) && (await passwordMatches(input.password))
