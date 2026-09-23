@@ -2,6 +2,7 @@ import { LifecycleChip } from '#/components/pulse/LifecycleChip'
 import { SourceBadge } from '#/components/feed/SourceBadge'
 import { loreTypeLabel, type LoreType } from '#/modules/index/lore'
 import { isDemoLaunch } from '#/modules/index/demoLaunch'
+import { launchDisplayName } from '#/modules/chain/enrich'
 import { seenUpdatedLabel } from '#/modules/ingest/trends'
 import type { NarrativeCard } from '#/data/types'
 import { cn } from '#/lib/cn'
@@ -105,14 +106,17 @@ export function FeedCard({
           {narrative.launches
             .filter((l) => !isDemoLaunch(l))
             .slice(0, 4)
-            .map((l) => (
-              <LifecycleChip
-                key={l.id}
-                stage={l.lifecycle_stage}
-                symbol={l.symbol}
-                venue={l.venue}
-              />
-            ))}
+            .map((l) => {
+              const d = launchDisplayName(l)
+              return (
+                <LifecycleChip
+                  key={l.id}
+                  stage={l.lifecycle_stage}
+                  symbol={d.unpaired ? 'NEW' : d.ticker}
+                  venue={l.venue}
+                />
+              )
+            })}
         </div>
       ) : (
         <p className="mt-3 text-xs text-muted-foreground">

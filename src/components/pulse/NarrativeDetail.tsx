@@ -6,6 +6,7 @@ import { SourceBadge } from '#/components/feed/SourceBadge'
 import { PriceMentionsChart } from '#/components/pulse/PriceMentionsChart'
 import { loreTypeLabel, type LoreType } from '#/modules/index/lore'
 import { isDemoLaunch } from '#/modules/index/demoLaunch'
+import { launchDisplayName } from '#/modules/chain/enrich'
 import type { NarrativeOverlay } from '#/modules/index/overlay'
 import { getNarrativeOverlayFn } from '#/server/overlay'
 import {
@@ -302,10 +303,29 @@ export function NarrativeDetail({
                     >
                       <div>
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-semibold text-foreground">
-                            ${l.symbol}
-                          </span>
-                          <span className="text-muted-foreground">{l.name}</span>
+                          {(() => {
+                            const d = launchDisplayName(l)
+                            return d.unpaired ? (
+                              <>
+                                <span className="font-semibold text-foreground">
+                                  {d.title}
+                                </span>
+                                <span className="font-mono text-muted-foreground">
+                                  {d.ticker}
+                                </span>
+                                <span className="rounded-full bg-white/10 px-1.5 py-0.5 text-[10px] font-bold text-muted-foreground">
+                                  not paired
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <span className="font-semibold text-foreground">
+                                  ${d.ticker}
+                                </span>
+                                <span className="text-muted-foreground">{d.title}</span>
+                              </>
+                            )
+                          })()}
                           {l.pinned ? (
                             <span className="rounded-full bg-brand/20 px-1.5 py-0.5 text-[10px] font-bold text-brand">
                               pinned
@@ -483,8 +503,23 @@ export function NarrativeDetail({
               <span className="text-[10px] font-bold tracking-wide text-muted-foreground uppercase">
                 Chart focus
               </span>
-              <span className="font-semibold text-foreground">${primary.symbol}</span>
-              <span className="text-muted-foreground">{primary.name}</span>
+              {(() => {
+                const d = launchDisplayName(primary)
+                return d.unpaired ? (
+                  <>
+                    <span className="font-semibold text-foreground">{d.title}</span>
+                    <span className="font-mono text-muted-foreground">{d.ticker}</span>
+                    <span className="rounded-full bg-white/10 px-2 py-0.5 text-[11px] font-bold text-muted-foreground">
+                      Not paired yet
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="font-semibold text-foreground">${d.ticker}</span>
+                    <span className="text-muted-foreground">{d.title}</span>
+                  </>
+                )
+              })()}
               {isDemoLaunch(primary) || overlay?.isDemo ? (
                 <span className="rounded-full bg-risk/15 px-2 py-0.5 text-[11px] font-bold text-risk">
                   Demo — not a live mint

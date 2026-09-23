@@ -99,3 +99,22 @@ export function preferLaunchMeta(
   }
   return { name: incoming.name, symbol: incoming.symbol }
 }
+
+/**
+ * UI label for unpaired / just-launched mints (no Dex ticker yet).
+ * Still index them — enrich fills the real name once a pair appears.
+ */
+export function launchDisplayName(
+  launch: Pick<{ name: string; symbol: string; address: string }, 'name' | 'symbol' | 'address'>,
+): { title: string; ticker: string; unpaired: boolean } {
+  if (!isStubName(launch.name, launch.symbol, launch.address)) {
+    return { title: launch.name, ticker: launch.symbol, unpaired: false }
+  }
+  const short =
+    launch.address.startsWith('0x') && launch.address.length >= 10
+      ? `${launch.address.slice(0, 6)}…${launch.address.slice(-4)}`
+      : launch.address.length > 12
+        ? `${launch.address.slice(0, 4)}…${launch.address.slice(-4)}`
+        : launch.address
+  return { title: 'Just launched', ticker: short, unpaired: true }
+}

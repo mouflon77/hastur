@@ -1,5 +1,6 @@
 import { ContractLink } from '#/components/pulse/ContractLink'
 import { LifecycleChip } from '#/components/pulse/LifecycleChip'
+import { launchDisplayName } from '#/modules/chain/enrich'
 import { ageLabel } from '#/modules/ingest/trends'
 import type { CoinRow } from '#/data/types'
 
@@ -11,16 +12,30 @@ export function CoinCard({
   coin: CoinRow
   onOpenNarrative?: (narrativeId: string) => void
 }) {
+  const display = launchDisplayName(coin)
+
   return (
     <div className="panel w-full p-4 text-left md:p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-lg font-semibold tracking-tight">{coin.name}</h3>
-            <span className="font-mono text-sm font-bold text-brand">${coin.symbol}</span>
+            <h3 className="text-lg font-semibold tracking-tight">{display.title}</h3>
+            {display.unpaired ? (
+              <span className="font-mono text-sm text-muted-foreground">{display.ticker}</span>
+            ) : (
+              <span className="font-mono text-sm font-bold text-brand">
+                ${display.ticker}
+              </span>
+            )}
+            {display.unpaired ? (
+              <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-muted-foreground uppercase">
+                Not paired yet
+              </span>
+            ) : null}
           </div>
           <p className="mt-1 text-xs text-muted-foreground">
             {coin.venue} · {coin.chain} · {ageLabel(coin.launched_at)}
+            {display.unpaired ? ' · ticker fills when Dex lists a pair' : ''}
           </p>
           <div className="mt-1">
             <ContractLink launch={coin} />
@@ -28,13 +43,13 @@ export function CoinCard({
         </div>
         <LifecycleChip
           stage={coin.lifecycle_stage}
-          symbol={coin.symbol}
+          symbol={display.unpaired ? 'NEW' : coin.symbol}
           venue={coin.venue}
         />
       </div>
 
       {coin.narratives.length > 0 ? (
-        <div className="mt-3 flex flex-wrap gap-1.5">
+        <div className="mt-3 flex flex-wrap items-center gap-1.5">
           <span className="self-center text-[10px] font-bold tracking-wide text-muted-foreground uppercase">
             Matched lore
           </span>
