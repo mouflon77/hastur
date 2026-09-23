@@ -1,8 +1,8 @@
 # hastur — Pulse + Feed
 
-Attention intelligence for viral topics, with related **pump.fun** (Solana) and **Pons** (Robinhood Chain) launches via Alchemy. Indexed in Supabase. Hosted on Cloudflare.
+Attention intelligence for viral topics, with related **pump.fun** (Solana) and **Pons** (Robinhood Chain) launches via Alchemy. Indexed in **Cloudflare D1**. Hosted on Cloudflare Workers.
 
-Surfaces: **Pulse**, **Feed**, **Settings**. No login, wallets, or trading.
+Surfaces: **Pulse**, **Feed**, **Settings**, **Match Lab**. No login, wallets, or trading.
 
 ## Stack
 
@@ -10,44 +10,100 @@ Surfaces: **Pulse**, **Feed**, **Settings**. No login, wallets, or trading.
 | --- | --- |
 | App | TanStack Start (file routes + `createServerFn`) |
 | UI | Tailwind v4 + Hastur tokens |
-| Index | Supabase Postgres (or in-memory fallback) |
+| Index | Cloudflare D1 (SQLite) — in-memory fallback when unbound |
 | Chain | Alchemy (Solana + Robinhood) |
-| Host | Cloudflare Workers (`wrangler`) |
+| Host | Cloudflare Workers (`wrangler` + `@cloudflare/vite-plugin`) |
 
 ## Local run
 
 ```bash
-cp .env.example .env.local
+cp .env.example .env
 npm install
+npm run db:migrate:local   # apply D1 schema to local SQLite
 npm run dev
 ```
 
 Open [http://localhost:4717](http://localhost:4717).
 
-Missing API keys are fine: adapters return empty and **Refresh** loads demo signals/launches so Preview still works.
+Missing API keys are fine: adapters return empty and **Refresh** loads demo signals/launches so Preview still works. Without a local D1 migrate, the app still runs on the in-memory store.
 
-### Env
+### Env (secrets / API keys)
 
 | Variable | Purpose |
 | --- | --- |
 | `ALCHEMY_API_KEY` | Solana + Robinhood RPC / prices |
+| `GEMINI_API_KEY` | Match Lab AI |
 | `X_BEARER_TOKEN` | X API v2 recent search |
 | `RAPIDAPI_KEY` | Shared RapidAPI key |
 | `RAPIDAPI_TIKTOK_HOSTS` | TikTok hosts (default: Creative Center only) |
-| `RAPIDAPI_TIKTOK_HOST` | Legacy single host if `HOSTS` unset |
-| `SUPABASE_URL` | Supabase project URL |
-| `SUPABASE_ANON_KEY` | Public read (optional client) |
-| `SUPABASE_SERVICE_ROLE_KEY` | Server writes |
 
-## Supabase
+D1 needs **no** URL or API key in `.env` — the `DB` binding comes from `wrangler.toml`.
+
+## Cloudflare setup (do this once)
+
+### 1. Login
 
 ```bash
-# create project, then apply migration
-supabase db push
-# or paste supabase/migrations/0001_init.sql in the SQL editor
+npx wrangler login
 ```
 
-Tables: `signals`, `narratives`, `launches` (lifecycle tombstone), `launch_ticks` (pruned on dust), `lifecycle_settings`, join tables.
+### 2. Create the D1 database
+
+```bash
+npx wrangler d1 create hastur-db
+```
+
+Copy the printed `database_id` UUID into `wrangler.toml` (replace the placeholder `00000000-0000-0000-0000-000000000001`):
+
+```toml
+[[d1_databases]]
+binding = "DB"
+database_name = "hastur-db"
+database_id = "<paste-uuid-here>"
+migrations_dir = "migrations"
+```
+
+### 3. Apply schema
+
+```bash
+# local (dev)
+npm run db:migrate:local
+
+# remote (production D1)
+npm run db:migrate:remote
+```
+
+Schema source: `migrations/0001_init.sql` (signals, narratives, launches + lifecycle, ticks, settings, join tables, match_brain / match_examples, engagement ticks, pinned links).
+
+### 4. Put Worker secrets
+
+```bash
+npx wrangler secret put ALCHEMY_API_KEY
+npx wrangler secret put GEMINI_API_KEY
+npx wrangler secret put X_BEARER_TOKEN
+npx wrangler secret put RAPIDAPI_KEY
+# optional:
+# npx wrangler secret put RAPIDAPI_TIKTOK_HOSTS
+# npx wrangler secret put GEMINI_MODEL
+```
+
+### 5. Deploy
+
+```bash
+npm run deploy
+```
+
+Cron in `wrangler.toml`:
+- `*/5` — social mention pass (no Alchemy)
+- `*/15` — Alchemy chain pass (pump.fun + Pons ingest + lifecycle prices / ATH / dust)
+
+Locally, Feed runs the same cadences while the page is open. Settings → **Run chain pass now** triggers Alchemy on demand.
+
+Test cron locally (with `npm run dev`):
+
+```bash
+curl "http://localhost:4717/cdn-cgi/local/scheduled?cron=*/5+*+*+*+*"
+```
 
 ## Alchemy scope
 
@@ -67,29 +123,10 @@ Then match name/symbol/keywords locally into narratives.
 - On Dust: freeze tombstone analytics, **delete** `launch_ticks`.
 - Thresholds live on **Settings** (`lifecycle_settings`). Next lifecycle pass applies them.
 
-## Deploy
-
-```bash
-npx wrangler deploy
-# secrets
-npx wrangler secret put ALCHEMY_API_KEY
-npx wrangler secret put SUPABASE_URL
-npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY
-# …
-```
-
-Cron in `wrangler.toml`:
-- `*/5` — social mention pass (no Alchemy)
-- `*/15` — Alchemy chain pass (pump.fun + Pons ingest + lifecycle prices / ATH / dust)
-
-Locally, Feed runs the same cadences while the page is open. Settings → **Run chain pass now** triggers Alchemy on demand.
-
-Schema deploy stays separate: `supabase db push`.
-
 ## Folder map
 
-- `src/routes` — Pulse / Feed / Settings pages
-- `src/server` — thin server functions
+- `src/routes` — Pulse / Feed / Settings / Match Lab
+- `src/server` — Worker entry + thin server functions
 - `src/modules/ingest|chain|index` — writes
-- `src/data` — Supabase + memory reads
-- `supabase/migrations` — only schema source
+- `src/data` — D1 + memory reads
+- `migrations` — D1 schema (Wrangler migrations)

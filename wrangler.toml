@@ -6,7 +6,18 @@ compatibility_flags = ["nodejs_compat"]
 [vars]
 APP_NAME = "hastur"
 
+# D1 — create once, then paste database_id here (see README → Cloudflare setup)
+[[d1_databases]]
+binding = "DB"
+database_name = "hastur-db"
+# Paste the UUID from `npx wrangler d1 create hastur-db` (placeholder OK for local).
+database_id = "00000000-0000-0000-0000-000000000001"
+migrations_dir = "migrations"
+
 # */5  — social mention pass (no Alchemy)
 # */15 — Alchemy: pump.fun + Pons ingest + lifecycle prices (free-tier safe)
 [triggers]
 crons = ["*/5 * * * *", "*/15 * * * *"]
+
+[observability]
+enabled = true

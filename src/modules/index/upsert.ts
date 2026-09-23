@@ -1,4 +1,14 @@
-import { getSupabase } from '#/data/server'
+import {
+  dbAll,
+  dbFirst,
+  dbRun,
+  getDb,
+  inClause,
+  newId,
+  nowIso,
+  parseJsonArray,
+  toJson,
+} from '#/data/db'
 import {
   memoryListLaunches,
   memoryListNarrativesLite,
@@ -10,6 +20,7 @@ import {
   memoryClearNarratives,
   memoryNarrativeLaunchIds,
 } from '#/data/memory'
+import { mapLaunch, mapSignal } from '#/data/rows'
 import { enrichLaunchMetadata } from '#/modules/chain/enrich'
 import { clusterSignals } from '#/modules/ingest/cluster'
 import { matchLaunchesToNarrativeSmart } from '#/modules/index/match'
@@ -17,118 +28,203 @@ import { scoreNarrative } from '#/modules/index/score'
 import type { Launch, Narrative, RawLaunch, RawSignal, Signal } from '#/data/types'
 
 export async function upsertSignals(raw: RawSignal[]): Promise<Signal[]> {
-  const sb = getSupabase()
-  if (!sb) return memoryUpsertSignals(raw)
+  const db = await getDb()
+  if (!db) return memoryUpsertSignals(raw)
 
-  const rows = raw.map((r) => ({
-    source: r.source,
-    source_id: r.source_id,
-    body: r.body,
-    url: r.url ?? null,
-    entities: r.entities ?? [],
-    engagement: Math.round(r.engagement ?? 0),
-    occurred_at: r.occurred_at,
-  }))
+  const out: Signal[] = []
+  for (const r of raw) {
+    const existing = await dbFirst(
+      db,
+      `SELECT * FROM signals WHERE source = ? AND source_id = ?`,
+      [r.source, r.source_id],
+    )
+    const engagement = Math.round(r.engagement ?? 0)
+    if (existing) {
+      await dbRun(
+        db,
+        `UPDATE signals SET body = ?, url = ?, entities = ?, engagement = ?, occurred_at = ?
+         WHERE id = ?`,
+        [
+          r.body,
+          r.url ?? null,
+          toJson(r.entities ?? []),
+          engagement,
+          r.occurred_at,
+          existing.id,
+        ],
+      )
+      out.push(
+        mapSignal({
+          ...existing,
+          body: r.body,
+          url: r.url ?? null,
+          entities: toJson(r.entities ?? []),
+          engagement,
+          occurred_at: r.occurred_at,
+        }),
+      )
+    } else {
+      const id = newId()
+      const created_at = nowIso()
+      await dbRun(
+        db,
+        `INSERT INTO signals
+          (id, source, source_id, body, url, entities, engagement, occurred_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          id,
+          r.source,
+          r.source_id,
+          r.body,
+          r.url ?? null,
+          toJson(r.entities ?? []),
+          engagement,
+          r.occurred_at,
+          created_at,
+        ],
+      )
+      out.push({
+        id,
+        source: r.source,
+        source_id: r.source_id,
+        body: r.body,
+        url: r.url ?? null,
+        entities: r.entities ?? [],
+        engagement,
+        occurred_at: r.occurred_at,
+      })
+    }
+  }
 
-  const { data, error } = await sb
-    .from('signals')
-    .upsert(rows, { onConflict: 'source,source_id' })
-    .select('*')
-
-  if (error || !data) return memoryUpsertSignals(raw)
-
-  const now = new Date().toISOString()
+  const now = nowIso()
   const nowMs = Date.now()
   const WINDOW = 5 * 60_000
-  const signalIds = (data as Signal[]).map((s) => s.id)
-
-  // Prefer one sample per signal per 5m window (update in place if recent).
-  const recentBySignal = new Map<string, { id: string; observed_at: string }>()
+  const signalIds = out.map((s) => s.id)
+  const recentBySignal = new Map<string, string>()
   if (signalIds.length) {
-    const { data: recent } = await sb
-      .from('signal_engagement_ticks')
-      .select('id, signal_id, observed_at')
-      .in('signal_id', signalIds)
-      .gte('observed_at', new Date(nowMs - WINDOW).toISOString())
-      .order('observed_at', { ascending: false })
-    for (const row of recent ?? []) {
-      const sid = row.signal_id as string
-      if (!recentBySignal.has(sid)) {
-        recentBySignal.set(sid, {
-          id: row.id as string,
-          observed_at: row.observed_at as string,
-        })
+    const recent = await dbAll<{ id: string; signal_id: string }>(
+      db,
+      `SELECT id, signal_id FROM signal_engagement_ticks
+       WHERE signal_id IN ${inClause(signalIds).sql}
+         AND observed_at >= ?
+       ORDER BY observed_at DESC`,
+      [...signalIds, new Date(nowMs - WINDOW).toISOString()],
+    )
+    for (const row of recent) {
+      if (!recentBySignal.has(row.signal_id)) {
+        recentBySignal.set(row.signal_id, row.id)
       }
     }
   }
 
-  const toInsert: Array<{
-    signal_id: string
-    engagement: number
-    observed_at: string
-  }> = []
-  for (const s of data as Signal[]) {
+  for (const s of out) {
     const engagement = Math.round(s.engagement ?? 0)
-    const existing = recentBySignal.get(s.id)
-    if (existing) {
-      await sb
-        .from('signal_engagement_ticks')
-        .update({ engagement, observed_at: now })
-        .eq('id', existing.id)
+    const existingId = recentBySignal.get(s.id)
+    if (existingId) {
+      await dbRun(
+        db,
+        `UPDATE signal_engagement_ticks SET engagement = ?, observed_at = ? WHERE id = ?`,
+        [engagement, now, existingId],
+      )
     } else {
-      toInsert.push({ signal_id: s.id, engagement, observed_at: now })
+      await dbRun(
+        db,
+        `INSERT INTO signal_engagement_ticks (id, signal_id, engagement, observed_at)
+         VALUES (?, ?, ?, ?)`,
+        [newId(), s.id, engagement, now],
+      )
     }
   }
-  if (toInsert.length) {
-    await sb.from('signal_engagement_ticks').insert(toInsert)
-  }
 
-  return data as Signal[]
+  return out
 }
 
 export async function upsertLaunches(raw: RawLaunch[]): Promise<Launch[]> {
   const enriched = (await enrichLaunchMetadata(raw)) as RawLaunch[]
-  const sb = getSupabase()
-  if (!sb) return memoryUpsertLaunches(enriched)
+  const db = await getDb()
+  if (!db) return memoryUpsertLaunches(enriched)
 
-  const rows = enriched.map((r) => ({
-    venue: r.venue,
-    chain: r.chain,
-    address: r.address,
-    name: r.name,
-    symbol: r.symbol,
-    uri: r.uri ?? null,
-    lifecycle_stage: r.lifecycle_stage ?? 'launched',
-    launched_at: r.launched_at,
-  }))
-
-  const { data, error } = await sb
-    .from('launches')
-    .upsert(rows, { onConflict: 'venue,address' })
-    .select('*')
-
-  if (error || !data) return memoryUpsertLaunches(enriched)
-  return data as Launch[]
+  const out: Launch[] = []
+  for (const r of enriched) {
+    const existing = await dbFirst(
+      db,
+      `SELECT * FROM launches WHERE venue = ? AND address = ?`,
+      [r.venue, r.address],
+    )
+    if (existing) {
+      await dbRun(
+        db,
+        `UPDATE launches SET name = ?, symbol = ?, uri = ?, chain = ? WHERE id = ?`,
+        [r.name, r.symbol, r.uri ?? null, r.chain, existing.id],
+      )
+      out.push(
+        mapLaunch({
+          ...existing,
+          name: r.name,
+          symbol: r.symbol,
+          uri: r.uri ?? null,
+          chain: r.chain,
+        }),
+      )
+    } else {
+      const id = newId()
+      const created_at = nowIso()
+      const stage = r.lifecycle_stage ?? 'launched'
+      await dbRun(
+        db,
+        `INSERT INTO launches
+          (id, venue, chain, address, name, symbol, uri, lifecycle_stage, launched_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          id,
+          r.venue,
+          r.chain,
+          r.address,
+          r.name,
+          r.symbol,
+          r.uri ?? null,
+          stage,
+          r.launched_at,
+          created_at,
+        ],
+      )
+      out.push({
+        id,
+        venue: r.venue,
+        chain: r.chain,
+        address: r.address,
+        name: r.name,
+        symbol: r.symbol,
+        uri: r.uri ?? null,
+        lifecycle_stage: stage,
+        launched_at: r.launched_at,
+        graduated_at: null,
+        ath_usd: null,
+        ath_at: null,
+        dust_at: null,
+        first_price_usd: null,
+        final_price_usd: null,
+        final_mcap_usd: null,
+      })
+    }
+  }
+  return out
 }
 
 export async function listAllLaunches(): Promise<Launch[]> {
-  const sb = getSupabase()
-  if (!sb) return memoryListLaunches()
-  const { data } = await sb.from('launches').select('*')
-  const launches = (data as Launch[]) ?? []
-  // Refresh stub names from DexScreener without another Alchemy call.
+  const db = await getDb()
+  if (!db) return memoryListLaunches()
+  const launches = (await dbAll(db, `SELECT * FROM launches`)).map(mapLaunch)
   const enriched = (await enrichLaunchMetadata(launches)) as Launch[]
   const byId = new Map(launches.map((l) => [l.id, l]))
-  const changed = enriched.filter((e) => {
-    const o = byId.get(e.id)
-    return o && (o.name !== e.name || o.symbol !== e.symbol)
-  })
-  if (changed.length) {
-    for (const row of changed) {
-      await sb
-        .from('launches')
-        .update({ name: row.name, symbol: row.symbol })
-        .eq('id', row.id)
+  for (const row of enriched) {
+    const o = byId.get(row.id)
+    if (o && (o.name !== row.name || o.symbol !== row.symbol)) {
+      await dbRun(
+        db,
+        `UPDATE launches SET name = ?, symbol = ? WHERE id = ?`,
+        [row.name, row.symbol, row.id],
+      )
     }
   }
   return enriched
@@ -139,9 +235,9 @@ export async function writeClustersFromSignals(
 ): Promise<{ narratives: number; linked: number }> {
   const launches = await listAllLaunches()
   const drafts = clusterSignals(signals)
-  const sb = getSupabase()
+  const db = await getDb()
 
-  if (!sb) memoryClearNarratives()
+  if (!db) memoryClearNarratives()
 
   const payload: Array<{
     slug: string
@@ -190,71 +286,97 @@ export async function writeClustersFromSignals(
     })
   }
 
-  if (!sb) {
+  if (!db) {
     memoryUpsertNarratives(payload)
     const linked = await relinkLaunchesToNarratives()
     return { narratives: payload.length, linked }
   }
 
   for (const p of payload) {
-    const { data: narrative, error } = await sb
-      .from('narratives')
-      .upsert(
-        {
-          slug: p.slug,
-          title: p.title,
-          thesis: p.thesis,
-          category: p.category,
-          stage: p.stage,
-          attention: p.attention,
-          gap: p.gap,
-          velocity: p.velocity,
-          lore_score: p.lore_score ?? 0,
-          lore_type: p.lore_type ?? null,
-          coin_hook: p.coin_hook ?? null,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: 'slug' },
+    const existing = await dbFirst(
+      db,
+      `SELECT id FROM narratives WHERE slug = ?`,
+      [p.slug],
+    )
+    let narrativeId: string
+    const updated_at = nowIso()
+    if (existing) {
+      narrativeId = String(existing.id)
+      await dbRun(
+        db,
+        `UPDATE narratives SET
+          title = ?, thesis = ?, category = ?, stage = ?,
+          attention = ?, gap = ?, velocity = ?,
+          lore_score = ?, lore_type = ?, coin_hook = ?, updated_at = ?
+         WHERE id = ?`,
+        [
+          p.title,
+          p.thesis,
+          p.category,
+          p.stage,
+          p.attention,
+          p.gap,
+          p.velocity,
+          p.lore_score ?? 0,
+          p.lore_type ?? null,
+          p.coin_hook ?? null,
+          updated_at,
+          narrativeId,
+        ],
       )
-      .select('*')
-      .single()
-
-    if (error || !narrative) continue
-
-    if (p.signalIds.length) {
-      await sb.from('narrative_signals').upsert(
-        p.signalIds.map((signal_id) => ({
-          narrative_id: narrative.id,
-          signal_id,
-        })),
-        { onConflict: 'narrative_id,signal_id' },
+    } else {
+      narrativeId = newId()
+      await dbRun(
+        db,
+        `INSERT INTO narratives
+          (id, slug, title, thesis, category, stage, attention, gap, velocity,
+           lore_score, lore_type, coin_hook, updated_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          narrativeId,
+          p.slug,
+          p.title,
+          p.thesis,
+          p.category,
+          p.stage,
+          p.attention,
+          p.gap,
+          p.velocity,
+          p.lore_score ?? 0,
+          p.lore_type ?? null,
+          p.coin_hook ?? null,
+          updated_at,
+          updated_at,
+        ],
       )
     }
 
-    // Preserve pinned links when re-clustering; auto links come from relink after
-    await sb
-      .from('narrative_launches')
-      .delete()
-      .eq('narrative_id', narrative.id)
-      .eq('pinned', false)
-    if (p.launchIds.length) {
-      const { data: pinnedRows } = await sb
-        .from('narrative_launches')
-        .select('launch_id')
-        .eq('narrative_id', narrative.id)
-        .eq('pinned', true)
-      const pinnedIds = new Set(
-        (pinnedRows ?? []).map((r) => r.launch_id as string),
+    for (const signal_id of p.signalIds) {
+      await dbRun(
+        db,
+        `INSERT OR IGNORE INTO narrative_signals (narrative_id, signal_id) VALUES (?, ?)`,
+        [narrativeId, signal_id],
       )
-      await sb.from('narrative_launches').upsert(
-        p.launchIds
-          .filter((launch_id) => !pinnedIds.has(launch_id))
-          .map((launch_id) => ({
-            narrative_id: narrative.id,
-            launch_id,
-            pinned: false,
-          })),
-        { onConflict: 'narrative_id,launch_id' },
+    }
+
+    await dbRun(
+      db,
+      `DELETE FROM narrative_launches WHERE narrative_id = ? AND pinned = 0`,
+      [narrativeId],
+    )
+    const pinnedRows = await dbAll<{ launch_id: string }>(
+      db,
+      `SELECT launch_id FROM narrative_launches WHERE narrative_id = ? AND pinned = 1`,
+      [narrativeId],
+    )
+    const pinnedIds = new Set(pinnedRows.map((r) => r.launch_id))
+    for (const launch_id of p.launchIds) {
+      if (pinnedIds.has(launch_id)) continue
+      await dbRun(
+        db,
+        `INSERT OR IGNORE INTO narrative_launches (narrative_id, launch_id, pinned)
+         VALUES (?, ?, 0)`,
+        [narrativeId, launch_id],
       )
     }
   }
@@ -263,16 +385,12 @@ export async function writeClustersFromSignals(
   return { narratives: payload.length, linked }
 }
 
-/**
- * Rematch every indexed narrative against all launches.
- * Ensures newly ingested Creates attach to existing lore.
- */
 export async function relinkLaunchesToNarratives(): Promise<number> {
   const launches = await listAllLaunches()
-  const sb = getSupabase()
+  const db = await getDb()
   let linked = 0
 
-  if (!sb) {
+  if (!db) {
     const narratives = memoryListNarrativesLite()
     for (const n of narratives) {
       const matched = await matchLaunchesToNarrativeSmart(launches, {
@@ -312,40 +430,40 @@ export async function relinkLaunchesToNarratives(): Promise<number> {
     return linked
   }
 
-  const { data: narratives } = await sb
-    .from('narratives')
-    .select('id, slug, title, thesis, coin_hook, attention, velocity, stage')
-  if (!narratives?.length) return 0
+  const narratives = await dbAll<{
+    id: string
+    slug: string
+    title: string
+    thesis: string
+    coin_hook: string | null
+    attention: number
+    velocity: number
+    stage: Narrative['stage']
+  }>(
+    db,
+    `SELECT id, slug, title, thesis, coin_hook, attention, velocity, stage FROM narratives`,
+  )
+  if (!narratives.length) return 0
 
-  for (const n of narratives as Array<
-    Pick<
-      Narrative,
-      | 'id'
-      | 'slug'
-      | 'title'
-      | 'thesis'
-      | 'coin_hook'
-      | 'attention'
-      | 'velocity'
-      | 'stage'
-    >
-  >) {
-    const { data: nSignals } = await sb
-      .from('narrative_signals')
-      .select('signal_id')
-      .eq('narrative_id', n.id)
-    const signalIds = (nSignals ?? []).map((x) => x.signal_id)
+  for (const n of narratives) {
+    const nSignals = await dbAll<{ signal_id: string }>(
+      db,
+      `SELECT signal_id FROM narrative_signals WHERE narrative_id = ?`,
+      [n.id],
+    )
+    const signalIds = nSignals.map((x) => x.signal_id)
     let entities: string[] = []
     let bodies: string[] = []
     if (signalIds.length) {
-      const { data: signals } = await sb
-        .from('signals')
-        .select('body, entities')
-        .in('id', signalIds)
+      const signals = await dbAll<{ body: string; entities: string }>(
+        db,
+        `SELECT body, entities FROM signals WHERE id IN ${inClause(signalIds).sql}`,
+        signalIds,
+      )
       entities = [
-        ...new Set((signals ?? []).flatMap((s) => (s.entities as string[]) ?? [])),
+        ...new Set(signals.flatMap((s) => parseJsonArray(s.entities))),
       ]
-      bodies = (signals ?? []).map((s) => s.body as string)
+      bodies = signals.map((s) => s.body)
     }
 
     const matched = await matchLaunchesToNarrativeSmart(launches, {
@@ -356,31 +474,26 @@ export async function relinkLaunchesToNarratives(): Promise<number> {
       bodies,
     })
 
-    // Keep operator-pinned links; replace auto matches only
-    await sb
-      .from('narrative_launches')
-      .delete()
-      .eq('narrative_id', n.id)
-      .eq('pinned', false)
+    await dbRun(
+      db,
+      `DELETE FROM narrative_launches WHERE narrative_id = ? AND pinned = 0`,
+      [n.id],
+    )
+    const pinnedRows = await dbAll<{ launch_id: string }>(
+      db,
+      `SELECT launch_id FROM narrative_launches WHERE narrative_id = ? AND pinned = 1`,
+      [n.id],
+    )
+    const pinnedIds = new Set(pinnedRows.map((r) => r.launch_id))
 
-    const { data: pinnedRows } = await sb
-      .from('narrative_launches')
-      .select('launch_id')
-      .eq('narrative_id', n.id)
-      .eq('pinned', true)
-    const pinnedIds = new Set((pinnedRows ?? []).map((r) => r.launch_id as string))
-
-    const autoRows = matched
-      .filter((m) => !pinnedIds.has(m.launch.id))
-      .map((m) => ({
-        narrative_id: n.id,
-        launch_id: m.launch.id,
-        pinned: false,
-      }))
-    if (autoRows.length) {
-      await sb.from('narrative_launches').upsert(autoRows, {
-        onConflict: 'narrative_id,launch_id',
-      })
+    for (const m of matched) {
+      if (pinnedIds.has(m.launch.id)) continue
+      await dbRun(
+        db,
+        `INSERT OR IGNORE INTO narrative_launches (narrative_id, launch_id, pinned)
+         VALUES (?, ?, 0)`,
+        [n.id, m.launch.id],
+      )
     }
     if (matched.length || pinnedIds.size) linked += 1
 
@@ -413,10 +526,11 @@ export async function relinkLaunchesToNarratives(): Promise<number> {
       },
       uniqueLinked,
     )
-    await sb
-      .from('narratives')
-      .update({ gap: scored.gap, updated_at: new Date().toISOString() })
-      .eq('id', n.id)
+    await dbRun(
+      db,
+      `UPDATE narratives SET gap = ?, updated_at = ? WHERE id = ?`,
+      [scored.gap, nowIso(), n.id],
+    )
   }
 
   return linked

@@ -1,4 +1,4 @@
-import { getSupabase } from '#/data/server'
+import { dbAll, dbFirst, dbRun, getDb, newId, nowIso } from '#/data/db'
 import {
   memoryAddTick,
   memoryLatestTick,
@@ -7,56 +7,60 @@ import {
   memoryGetSettings,
   memoryListLaunches,
 } from '#/data/memory'
+import { mapLaunch, mapSettings } from '#/data/rows'
 import { fetchPumpfunGraduations } from '#/modules/chain/pumpfun'
 import { fetchPonsGraduations } from '#/modules/chain/pons'
 import { fetchLaunchPrice } from '#/modules/chain/prices'
 import type { Launch, LifecycleSettings } from '#/data/types'
 
 export async function getLifecycleSettings(): Promise<LifecycleSettings> {
-  const sb = getSupabase()
-  if (!sb) return memoryGetSettings()
-  const { data } = await sb
-    .from('lifecycle_settings')
-    .select('*')
-    .eq('id', 1)
-    .maybeSingle()
-  return (data as LifecycleSettings) ?? memoryGetSettings()
+  const db = await getDb()
+  if (!db) return memoryGetSettings()
+  const row = await dbFirst(db, `SELECT * FROM lifecycle_settings WHERE id = 1`)
+  return row ? mapSettings(row) : memoryGetSettings()
 }
 
 async function loadLaunches(): Promise<Launch[]> {
-  const sb = getSupabase()
-  if (!sb) return memoryListLaunches()
-  const { data } = await sb.from('launches').select('*')
-  return (data as Launch[]) ?? []
+  const db = await getDb()
+  if (!db) return memoryListLaunches()
+  return (await dbAll(db, `SELECT * FROM launches`)).map(mapLaunch)
 }
 
 async function patchLaunch(id: string, patch: Partial<Launch>) {
-  const sb = getSupabase()
-  if (!sb) return memoryUpdateLaunch(id, patch)
-  await sb.from('launches').update(patch).eq('id', id)
+  const db = await getDb()
+  if (!db) return memoryUpdateLaunch(id, patch)
+
+  const keys = Object.keys(patch) as Array<keyof Launch>
+  if (!keys.length) return
+  const sets = keys.map((k) => `${k} = ?`).join(', ')
+  const values = keys.map((k) => {
+    const v = patch[k]
+    return v === undefined ? null : v
+  })
+  await dbRun(db, `UPDATE launches SET ${sets} WHERE id = ?`, [...values, id])
 }
 
 async function addTick(launchId: string, price: number, mcap: number | null) {
-  const sb = getSupabase()
-  if (!sb) {
+  const db = await getDb()
+  if (!db) {
     memoryAddTick(launchId, price, mcap)
     return
   }
-  await sb.from('launch_ticks').insert({
-    launch_id: launchId,
-    price_usd: price,
-    mcap_usd: mcap,
-    observed_at: new Date().toISOString(),
-  })
+  await dbRun(
+    db,
+    `INSERT INTO launch_ticks (id, launch_id, price_usd, mcap_usd, observed_at)
+     VALUES (?, ?, ?, ?, ?)`,
+    [newId(), launchId, price, mcap, nowIso()],
+  )
 }
 
 export async function pruneTicks(launchId: string) {
-  const sb = getSupabase()
-  if (!sb) {
+  const db = await getDb()
+  if (!db) {
     memoryPruneTicks(launchId)
     return
   }
-  await sb.from('launch_ticks').delete().eq('launch_id', launchId)
+  await dbRun(db, `DELETE FROM launch_ticks WHERE launch_id = ?`, [launchId])
 }
 
 function shouldDust(

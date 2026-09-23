@@ -1,4 +1,12 @@
-import { getSupabase } from '#/data/server'
+import {
+  asBool,
+  dbAll,
+  dbFirst,
+  dbRun,
+  getDb,
+  newId,
+  nowIso,
+} from '#/data/db'
 import {
   memoryAddMatchExample,
   memoryDeleteMatchExample,
@@ -6,6 +14,7 @@ import {
   memoryListLaunches,
   memoryUpdateMatchBrain,
 } from '#/data/memory'
+import { mapLaunch, mapMatchExample } from '#/data/rows'
 import type { MatchBrain, MatchExample, MatchExampleLabel } from '#/data/types'
 import { DEFAULT_MATCH_PROMPT } from '#/modules/index/matchBrief'
 import {
@@ -17,60 +26,41 @@ import {
 import { isDemoLaunch } from '#/modules/index/demoLaunch'
 
 export async function getMatchBrain(): Promise<MatchBrain> {
-  const sb = getSupabase()
-  if (!sb) return memoryGetMatchBrain()
+  const db = await getDb()
+  if (!db) return memoryGetMatchBrain()
 
-  const [{ data: brain }, { data: examples }] = await Promise.all([
-    sb.from('match_brain').select('*').eq('id', 1).maybeSingle(),
-    sb
-      .from('match_examples')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(100),
-  ])
+  let brain = await dbFirst(db, `SELECT * FROM match_brain WHERE id = 1`)
+  const examples = (
+    await dbAll(
+      db,
+      `SELECT * FROM match_examples ORDER BY created_at DESC LIMIT 100`,
+    )
+  ).map(mapMatchExample)
 
   if (!brain) {
-    await sb.from('match_brain').upsert({
-      id: 1,
-      prompt: DEFAULT_MATCH_PROMPT,
-      min_score: 18,
-      use_gemini: true,
-      updated_at: new Date().toISOString(),
-    })
+    const updated_at = nowIso()
+    await dbRun(
+      db,
+      `INSERT INTO match_brain (id, prompt, min_score, use_gemini, updated_at)
+       VALUES (1, ?, 18, 1, ?)`,
+      [DEFAULT_MATCH_PROMPT, updated_at],
+    )
     return {
       prompt: DEFAULT_MATCH_PROMPT,
       min_score: 18,
       use_gemini: true,
-      examples: normalizeExamples(examples),
-      updated_at: new Date().toISOString(),
+      examples,
+      updated_at,
     }
   }
 
   return {
-    prompt: (brain.prompt as string) || DEFAULT_MATCH_PROMPT,
+    prompt: String(brain.prompt || DEFAULT_MATCH_PROMPT),
     min_score: Number(brain.min_score) || 18,
-    use_gemini: brain.use_gemini !== false,
-    examples: normalizeExamples(examples),
-    updated_at: (brain.updated_at as string) ?? new Date().toISOString(),
+    use_gemini: asBool(brain.use_gemini) || brain.use_gemini == null,
+    examples,
+    updated_at: String(brain.updated_at ?? nowIso()),
   }
-}
-
-function normalizeExamples(rows: unknown): MatchExample[] {
-  if (!Array.isArray(rows)) return []
-  return rows.map((raw) => {
-    const r = raw as Record<string, unknown>
-    return {
-      id: String(r.id),
-      label: (r.label === 'bad' ? 'bad' : 'good') as MatchExampleLabel,
-      lore_text: String(r.lore_text ?? ''),
-      coin_symbol: String(r.coin_symbol ?? ''),
-      coin_name: String(r.coin_name ?? ''),
-      coin_address: (r.coin_address as string | null) ?? null,
-      understanding: (r.understanding as string | null) ?? null,
-      note: (r.note as string | null) ?? null,
-      created_at: String(r.created_at ?? new Date().toISOString()),
-    }
-  })
 }
 
 export async function updateMatchBrain(patch: {
@@ -78,8 +68,8 @@ export async function updateMatchBrain(patch: {
   min_score?: number
   use_gemini?: boolean
 }): Promise<MatchBrain> {
-  const sb = getSupabase()
-  if (!sb) {
+  const db = await getDb()
+  if (!db) {
     const brain = memoryUpdateMatchBrain(patch)
     setMatchContext(contextFromBrain(brain))
     return brain
@@ -90,9 +80,19 @@ export async function updateMatchBrain(patch: {
     prompt: patch.prompt ?? current.prompt,
     min_score: patch.min_score ?? current.min_score,
     use_gemini: patch.use_gemini ?? current.use_gemini,
-    updated_at: new Date().toISOString(),
+    updated_at: nowIso(),
   }
-  await sb.from('match_brain').upsert({ id: 1, ...next })
+  await dbRun(
+    db,
+    `INSERT INTO match_brain (id, prompt, min_score, use_gemini, updated_at)
+     VALUES (1, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       prompt = excluded.prompt,
+       min_score = excluded.min_score,
+       use_gemini = excluded.use_gemini,
+       updated_at = excluded.updated_at`,
+    [next.prompt, next.min_score, next.use_gemini ? 1 : 0, next.updated_at],
+  )
   const brain = await getMatchBrain()
   setMatchContext(contextFromBrain(brain))
   return brain
@@ -107,43 +107,56 @@ export async function addMatchExample(input: {
   understanding?: string | null
   note?: string | null
 }): Promise<MatchExample> {
-  const sb = getSupabase()
-  if (!sb) {
+  const db = await getDb()
+  if (!db) {
     const row = memoryAddMatchExample(input)
     setMatchContext(contextFromBrain(memoryGetMatchBrain()))
     return row
   }
 
-  const { data, error } = await sb
-    .from('match_examples')
-    .insert({
-      label: input.label,
-      lore_text: input.lore_text.trim(),
-      coin_symbol: input.coin_symbol.trim().replace(/^\$/, '').toUpperCase(),
-      coin_name: (input.coin_name ?? '').trim(),
-      coin_address: input.coin_address?.trim() || null,
-      understanding: input.understanding?.trim() || null,
-      note: input.note?.trim() || null,
-    })
-    .select('*')
-    .single()
-  if (error || !data) throw new Error(error?.message ?? 'Failed to add example')
+  const row: MatchExample = {
+    id: newId(),
+    label: input.label,
+    lore_text: input.lore_text.trim(),
+    coin_symbol: input.coin_symbol.trim().replace(/^\$/, '').toUpperCase(),
+    coin_name: (input.coin_name ?? '').trim(),
+    coin_address: input.coin_address?.trim() || null,
+    understanding: input.understanding?.trim() || null,
+    note: input.note?.trim() || null,
+    created_at: nowIso(),
+  }
+  await dbRun(
+    db,
+    `INSERT INTO match_examples
+      (id, label, lore_text, coin_symbol, coin_name, coin_address, understanding, note, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      row.id,
+      row.label,
+      row.lore_text,
+      row.coin_symbol,
+      row.coin_name,
+      row.coin_address,
+      row.understanding,
+      row.note,
+      row.created_at,
+    ],
+  )
   setMatchContext(contextFromBrain(await getMatchBrain()))
-  return data as MatchExample
+  return row
 }
 
 export async function deleteMatchExample(exampleId: string): Promise<void> {
-  const sb = getSupabase()
-  if (!sb) {
+  const db = await getDb()
+  if (!db) {
     memoryDeleteMatchExample(exampleId)
     setMatchContext(contextFromBrain(memoryGetMatchBrain()))
     return
   }
-  await sb.from('match_examples').delete().eq('id', exampleId)
+  await dbRun(db, `DELETE FROM match_examples WHERE id = ?`, [exampleId])
   setMatchContext(contextFromBrain(await getMatchBrain()))
 }
 
-/** Load Settings brain into process-local matcher context. */
 export async function hydrateMatchContext(): Promise<MatchBrain> {
   const brain = await getMatchBrain()
   setMatchContext(contextFromBrain(brain))
@@ -164,7 +177,6 @@ export type MatchProbeResult = {
   }>
 }
 
-/** Live probe: score all coins against one lore card (or freeform text). */
 export async function probeMatch(input: {
   narrativeId?: string
   loreText?: string
@@ -202,21 +214,19 @@ export async function probeMatch(input: {
     }
   }
 
-  const sb = getSupabase()
-  const launches = sb
-    ? ((
-        await sb.from('launches').select('*').order('launched_at', {
-          ascending: false,
-        }).limit(80)
-      ).data ?? [])
+  const db = await getDb()
+  const launches = db
+    ? (
+        await dbAll(
+          db,
+          `SELECT * FROM launches ORDER BY launched_at DESC LIMIT 80`,
+        )
+      ).map(mapLaunch)
     : memoryListLaunches()
 
-  const real = (launches as import('#/data/types').Launch[]).filter(
-    (l) => !isDemoLaunch(l),
-  )
-
+  const real = launches.filter((l) => !isDemoLaunch(l))
   const matches = await matchLaunchesToNarrativeSmart(real, matchInput, {
-    minScore: 1, // show near-misses in the lab
+    minScore: 1,
     limit: 12,
     ctx: contextFromBrain(brain),
   })
@@ -249,16 +259,28 @@ export async function listMatchLabOptions(): Promise<{
   const { getPulseBoard } = await import('#/data/queries/pulse')
   const pulse = await getPulseBoard()
 
-  const sb = getSupabase()
-  const launches = sb
-    ? ((
-        await sb
-          .from('launches')
-          .select('id, symbol, name, venue, address')
-          .order('launched_at', { ascending: false })
-          .limit(120)
-      ).data ?? [])
-    : memoryListLaunches()
+  const db = await getDb()
+  const launches = db
+    ? (
+        await dbAll(
+          db,
+          `SELECT id, symbol, name, venue, address FROM launches
+           ORDER BY launched_at DESC LIMIT 120`,
+        )
+      ).map((r) => ({
+        id: String(r.id),
+        symbol: String(r.symbol),
+        name: String(r.name),
+        venue: String(r.venue),
+        address: String(r.address),
+      }))
+    : memoryListLaunches().map((l) => ({
+        id: l.id,
+        symbol: l.symbol,
+        name: l.name,
+        venue: l.venue,
+        address: l.address,
+      }))
 
   return {
     narratives: pulse.slice(0, 40).map((n) => ({
@@ -266,21 +288,7 @@ export async function listMatchLabOptions(): Promise<{
       title: n.title,
       coin_hook: n.coin_hook ?? null,
     })),
-    coins: (launches as Array<{
-      id: string
-      symbol: string
-      name: string
-      venue: string
-      address: string
-    }>)
-      .filter((l) => !isDemoLaunch(l))
-      .map((l) => ({
-        id: l.id,
-        symbol: l.symbol,
-        name: l.name,
-        venue: l.venue,
-        address: l.address,
-      })),
+    coins: launches.filter((l) => !isDemoLaunch(l)),
   }
 }
 
@@ -290,7 +298,7 @@ export type TeachCoinInput = {
   address?: string | null
 }
 
-/** Resolve a CA / ticker / name against indexed launches. */
+/** @deprecated use resolveLaunchCandidates — kept for Match Lab resolveTeachCoinFn */
 export async function resolveTeachCoin(query: string): Promise<{
   symbol: string
   name: string
@@ -302,7 +310,6 @@ export async function resolveTeachCoin(query: string): Promise<{
   const { resolveForPin } = await import('#/data/queries/resolveLaunch')
   const { candidates } = await resolveForPin(query)
   if (!candidates.length) return null
-  // Prefer Solana when ticker is ambiguous (most lore↔mint teaching is pump.fun)
   const preferred =
     candidates.find((c) => c.chain === 'solana' || c.venue === 'pumpfun') ??
     candidates[0]!
@@ -342,7 +349,6 @@ export async function draftTeachLine(input: {
   })
 }
 
-/** Save taught coins + approved understanding; optionally append ALIAS/BLOCK lines. */
 export async function saveTeachBatch(input: {
   label: MatchExampleLabel
   lore_text: string

@@ -2,6 +2,9 @@
  * Cloudflare D1 access for Hastur.
  * Binding name: DB (see wrangler.toml).
  * Falls back to null → in-memory store when D1 is unavailable.
+ *
+ * Uses `cloudflare:workers` env (Vite CF plugin + Workers runtime).
+ * Cron injects via `setDbOverride`. Do not import `wrangler` here — it breaks the Worker SSR bundle.
  */
 
 export type HasturDb = D1Database
@@ -28,18 +31,6 @@ export async function getDb(): Promise<HasturDb | null> {
     }
   } catch {
     /* not running inside Workers / CF vite env */
-  }
-
-  try {
-    const { getPlatformProxy } = await import('wrangler')
-    const proxy = await getPlatformProxy({ persist: true })
-    const db = (proxy.env as { DB?: HasturDb }).DB
-    if (db) {
-      cached = db
-      return db
-    }
-  } catch {
-    /* no local D1 / wrangler */
   }
 
   cached = null

@@ -1,4 +1,4 @@
-import { asBool, asNumber, parseJsonArray } from '#/data/db'
+import { asNumber, parseJsonArray } from '#/data/db'
 import type {
   Launch,
   LifecycleSettings,

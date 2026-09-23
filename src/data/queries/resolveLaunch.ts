@@ -1,5 +1,6 @@
-import { getSupabase } from '#/data/server'
+import { dbAll, getDb } from '#/data/db'
 import { memoryListLaunches, memoryUpsertLaunches } from '#/data/memory'
+import { mapLaunch } from '#/data/rows'
 import { isDemoLaunch, isLikelyRealMint } from '#/modules/index/demoLaunch'
 import { upsertLaunches } from '#/modules/index/upsert'
 import type { Launch, RawLaunch, Venue } from '#/data/types'
@@ -19,7 +20,6 @@ export function classifyLaunchQuery(query: string): QueryKind | null {
   const q = query.trim()
   if (!q) return null
   if (/^0x[a-fA-F0-9]{40}$/i.test(q)) return 'evm'
-  // Solana mint — base58, case-sensitive, not 0x
   if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(q)) return 'solana'
   const sym = q.replace(/^\$/, '')
   if (/^[A-Za-z0-9]{2,24}$/.test(sym)) return 'symbol'
@@ -38,13 +38,15 @@ function toResolved(l: Launch): ResolvedLaunch {
 }
 
 function addrKey(address: string, chainHint?: QueryKind | string): string {
-  if (chainHint === 'solana' || (!address.startsWith('0x') && !address.startsWith('0X'))) {
-    return address // base58 is case-sensitive
+  if (
+    chainHint === 'solana' ||
+    (!address.startsWith('0x') && !address.startsWith('0X'))
+  ) {
+    return address
   }
   return address.toLowerCase()
 }
 
-/** All indexed launches matching CA (exact) or ticker (may be multi-chain). */
 export async function resolveLaunchCandidates(
   query: string,
 ): Promise<ResolvedLaunch[]> {
@@ -52,41 +54,42 @@ export async function resolveLaunchCandidates(
   const kind = classifyLaunchQuery(q)
   if (!kind) return []
 
-  const sb = getSupabase()
+  const db = await getDb()
   let rows: Launch[] = []
 
-  if (sb) {
+  if (db) {
     if (kind === 'evm') {
-      const { data } = await sb
-        .from('launches')
-        .select('*')
-        .ilike('address', q)
-      rows = (data as Launch[]) ?? []
+      rows = (
+        await dbAll(
+          db,
+          `SELECT * FROM launches WHERE lower(address) = lower(?)`,
+          [q],
+        )
+      ).map(mapLaunch)
     } else if (kind === 'solana') {
-      // Exact first (case-sensitive), then scan recent if casing differs in store
-      const { data: exact } = await sb
-        .from('launches')
-        .select('*')
-        .eq('address', q)
-      rows = (exact as Launch[]) ?? []
+      rows = (
+        await dbAll(db, `SELECT * FROM launches WHERE address = ?`, [q])
+      ).map(mapLaunch)
       if (!rows.length) {
-        const { data: recent } = await sb
-          .from('launches')
-          .select('*')
-          .eq('chain', 'solana')
-          .order('launched_at', { ascending: false })
-          .limit(500)
-        rows = ((recent as Launch[]) ?? []).filter((l) => l.address === q)
+        const recent = (
+          await dbAll(
+            db,
+            `SELECT * FROM launches WHERE chain = 'solana'
+             ORDER BY launched_at DESC LIMIT 500`,
+          )
+        ).map(mapLaunch)
+        rows = recent.filter((l) => l.address === q)
       }
     } else {
       const sym = q.replace(/^\$/, '')
-      const { data } = await sb
-        .from('launches')
-        .select('*')
-        .ilike('symbol', sym)
-        .order('launched_at', { ascending: false })
-        .limit(40)
-      rows = (data as Launch[]) ?? []
+      rows = (
+        await dbAll(
+          db,
+          `SELECT * FROM launches WHERE upper(symbol) = upper(?)
+           ORDER BY launched_at DESC LIMIT 40`,
+          [sym],
+        )
+      ).map(mapLaunch)
     }
   } else {
     const all = memoryListLaunches()
@@ -110,7 +113,6 @@ type DexPair = {
   baseToken?: { address?: string; name?: string; symbol?: string }
 }
 
-/** Pull a missing CA from DexScreener and upsert into launches. */
 export async function importLaunchFromDex(
   address: string,
 ): Promise<ResolvedLaunch | null> {
@@ -148,7 +150,6 @@ export async function importLaunchFromDex(
     return null
   }
 
-  // Refuse cross-chain wrong pick: Solana CA must land on solana
   if (kind === 'solana' && chain !== 'solana') return null
   if (kind === 'evm' && chain === 'solana') return null
 
@@ -179,10 +180,6 @@ export async function importLaunchFromDex(
   return toResolved(row)
 }
 
-/**
- * Resolve pin target: exact CA (import if needed), or ticker candidates.
- * Never silently picks Robinhood when Solana also matches a ticker.
- */
 export async function resolveForPin(query: string): Promise<{
   kind: QueryKind | null
   candidates: ResolvedLaunch[]

@@ -1,10 +1,11 @@
-import { getSupabase } from '#/data/server'
+import { dbAll, dbFirst, getDb, inClause } from '#/data/db'
 import {
   memoryEngagementTicksForSignals,
   memoryLaunchById,
   memorySignalsForNarrative,
   memoryTicksForLaunch,
 } from '#/data/memory'
+import { mapLaunch, mapSignal } from '#/data/rows'
 import {
   buildNarrativeOverlay,
   type NarrativeOverlay,
@@ -15,9 +16,9 @@ export async function getNarrativeOverlay(
   narrativeId: string,
   launchId?: string | null,
 ): Promise<NarrativeOverlay> {
-  const sb = getSupabase()
+  const db = await getDb()
 
-  if (!sb) {
+  if (!db) {
     const signals = memorySignalsForNarrative(narrativeId)
     const launch = launchId ? memoryLaunchById(launchId) : null
     const ticks = launch ? memoryTicksForLaunch(launch.id) : []
@@ -39,68 +40,80 @@ export async function getNarrativeOverlay(
     })
   }
 
-  const { data: nSignals } = await sb
-    .from('narrative_signals')
-    .select('signal_id')
-    .eq('narrative_id', narrativeId)
-
-  const signalIds = (nSignals ?? []).map((x) => x.signal_id)
+  const nSignals = await dbAll<{ signal_id: string }>(
+    db,
+    `SELECT signal_id FROM narrative_signals WHERE narrative_id = ?`,
+    [narrativeId],
+  )
+  const signalIds = nSignals.map((x) => x.signal_id)
   let signals: Signal[] = []
   if (signalIds.length) {
-    const { data } = await sb.from('signals').select('*').in('id', signalIds)
-    signals = (data as Signal[]) ?? []
+    signals = (
+      await dbAll(
+        db,
+        `SELECT * FROM signals WHERE id IN ${inClause(signalIds).sql}`,
+        signalIds,
+      )
+    ).map(mapSignal)
   }
 
   let launch: Launch | null = null
   if (launchId) {
-    const { data } = await sb
-      .from('launches')
-      .select('*')
-      .eq('id', launchId)
-      .maybeSingle()
-    launch = (data as Launch) ?? null
+    const row = await dbFirst(db, `SELECT * FROM launches WHERE id = ?`, [
+      launchId,
+    ])
+    launch = row ? mapLaunch(row) : null
   } else {
-    const { data: links } = await sb
-      .from('narrative_launches')
-      .select('launch_id')
-      .eq('narrative_id', narrativeId)
-      .limit(1)
-    const lid = links?.[0]?.launch_id
-    if (lid) {
-      const { data } = await sb
-        .from('launches')
-        .select('*')
-        .eq('id', lid)
-        .maybeSingle()
-      launch = (data as Launch) ?? null
+    const link = await dbFirst<{ launch_id: string }>(
+      db,
+      `SELECT launch_id FROM narrative_launches WHERE narrative_id = ? LIMIT 1`,
+      [narrativeId],
+    )
+    if (link?.launch_id) {
+      const row = await dbFirst(db, `SELECT * FROM launches WHERE id = ?`, [
+        link.launch_id,
+      ])
+      launch = row ? mapLaunch(row) : null
     }
   }
 
   let ticks: Array<{ price_usd: number; observed_at: string }> = []
   if (launch) {
-    const { data } = await sb
-      .from('launch_ticks')
-      .select('price_usd, observed_at')
-      .eq('launch_id', launch.id)
-      .order('observed_at', { ascending: true })
-      .limit(500)
-    ticks = (data as Array<{ price_usd: number; observed_at: string }>) ?? []
+    ticks = (
+      await dbAll<{ price_usd: number; observed_at: string }>(
+        db,
+        `SELECT price_usd, observed_at FROM launch_ticks
+         WHERE launch_id = ? ORDER BY observed_at ASC LIMIT 500`,
+        [launch.id],
+      )
+    ).map((t) => ({
+      price_usd: Number(t.price_usd),
+      observed_at: String(t.observed_at),
+    }))
   }
 
   let engagementTicks: Array<{ t: number; engagement: number }> = []
   if (signalIds.length) {
-    const { data } = await sb
-      .from('signal_engagement_ticks')
-      .select('signal_id, engagement, observed_at')
-      .in('signal_id', signalIds)
-      .order('observed_at', { ascending: true })
-      .limit(1000)
-    engagementTicks = (data ?? []).map((t) => ({
-      t: new Date(t.observed_at as string).getTime(),
+    const rows = await dbAll<{
+      engagement: number
+      observed_at: string
+    }>(
+      db,
+      `SELECT engagement, observed_at FROM signal_engagement_ticks
+       WHERE signal_id IN ${inClause(signalIds).sql}
+       ORDER BY observed_at ASC LIMIT 1000`,
+      signalIds,
+    )
+    engagementTicks = rows.map((t) => ({
+      t: new Date(t.observed_at).getTime(),
       engagement: Number(t.engagement) || 0,
-      signalId: t.signal_id as string,
     }))
   }
 
-  return buildNarrativeOverlay({ signals, launch, ticks, engagementTicks })
+  return buildNarrativeOverlay({
+    signals,
+    launch,
+    ticks,
+    engagementTicks,
+  })
 }

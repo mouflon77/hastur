@@ -1,10 +1,11 @@
-import { getSupabase } from '#/data/server'
+import { dbAll, dbRun, getDb } from '#/data/db'
 import {
   memoryListLaunches,
   memoryNarrativeLaunchIds,
   memoryPinNarrativeLaunch,
   memoryUnpinNarrativeLaunch,
 } from '#/data/memory'
+import { mapLaunch } from '#/data/rows'
 import { getPulseBoard } from '#/data/queries/pulse'
 import { hydrateMatchContext, getMatchBrain } from '#/data/queries/match'
 import { isDemoLaunch } from '#/modules/index/demoLaunch'
@@ -12,7 +13,7 @@ import {
   contextFromBrain,
   matchLaunchesToNarrativeSmart,
 } from '#/modules/index/match'
-import type { Launch, NarrativeCard } from '#/data/types'
+import type { NarrativeCard } from '#/data/types'
 
 export type NarrativeCoinHit = {
   launchId: string
@@ -28,9 +29,7 @@ export type NarrativeCoinHit = {
 }
 
 /** Broader coin search for one Pulse narrative (near-misses included). */
-export async function searchNarrativeCoins(
-  narrativeId: string,
-): Promise<{
+export async function searchNarrativeCoins(narrativeId: string): Promise<{
   narrativeId: string
   title: string
   hits: NarrativeCoinHit[]
@@ -42,15 +41,14 @@ export async function searchNarrativeCoins(
   const narrative = pulse.find((n) => n.id === narrativeId)
   if (!narrative) throw new Error('Narrative not found')
 
-  const sb = getSupabase()
-  const launches = sb
-    ? ((
-        await sb
-          .from('launches')
-          .select('*')
-          .order('launched_at', { ascending: false })
-          .limit(200)
-      ).data as Launch[] | null) ?? []
+  const db = await getDb()
+  const launches = db
+    ? (
+        await dbAll(
+          db,
+          `SELECT * FROM launches ORDER BY launched_at DESC LIMIT 200`,
+        )
+      ).map(mapLaunch)
     : memoryListLaunches()
 
   const real = launches.filter((l) => !isDemoLaunch(l))
@@ -98,43 +96,18 @@ export async function attachNarrativeLaunch(
   narrativeId: string,
   launchId: string,
 ): Promise<NarrativeCard> {
-  const sb = getSupabase()
-  if (!sb) {
+  const db = await getDb()
+  if (!db) {
     memoryPinNarrativeLaunch(narrativeId, launchId, true)
-    const pulse = await getPulseBoard()
-    const n = pulse.find((x) => x.id === narrativeId)
-    if (!n) throw new Error('Narrative not found')
-    return n
-  }
-
-  let { error } = await sb.from('narrative_launches').upsert(
-    {
-      narrative_id: narrativeId,
-      launch_id: launchId,
-      pinned: true,
-    },
-    { onConflict: 'narrative_id,launch_id' },
-  )
-
-  // Migration 0007 may not be applied yet — fall back without pinned
-  if (error && /pinned/i.test(error.message)) {
-    const retry = await sb.from('narrative_launches').upsert(
-      {
-        narrative_id: narrativeId,
-        launch_id: launchId,
-      },
-      { onConflict: 'narrative_id,launch_id' },
+  } else {
+    await dbRun(
+      db,
+      `INSERT INTO narrative_launches (narrative_id, launch_id, pinned)
+       VALUES (?, ?, 1)
+       ON CONFLICT(narrative_id, launch_id) DO UPDATE SET pinned = 1`,
+      [narrativeId, launchId],
     )
-    error = retry.error
-  } else if (!error) {
-    await sb
-      .from('narrative_launches')
-      .update({ pinned: true })
-      .eq('narrative_id', narrativeId)
-      .eq('launch_id', launchId)
   }
-
-  if (error) throw new Error(error.message)
 
   const pulse = await getPulseBoard()
   const n = pulse.find((x) => x.id === narrativeId)
@@ -147,21 +120,16 @@ export async function detachNarrativeLaunch(
   narrativeId: string,
   launchId: string,
 ): Promise<NarrativeCard> {
-  const sb = getSupabase()
-  if (!sb) {
+  const db = await getDb()
+  if (!db) {
     memoryUnpinNarrativeLaunch(narrativeId, launchId)
-    const pulse = await getPulseBoard()
-    const n = pulse.find((x) => x.id === narrativeId)
-    if (!n) throw new Error('Narrative not found')
-    return n
+  } else {
+    await dbRun(
+      db,
+      `DELETE FROM narrative_launches WHERE narrative_id = ? AND launch_id = ?`,
+      [narrativeId, launchId],
+    )
   }
-
-  const { error } = await sb
-    .from('narrative_launches')
-    .delete()
-    .eq('narrative_id', narrativeId)
-    .eq('launch_id', launchId)
-  if (error) throw new Error(error.message)
 
   const pulse = await getPulseBoard()
   const n = pulse.find((x) => x.id === narrativeId)
@@ -176,7 +144,10 @@ export async function attachNarrativeLaunchByQuery(
   launchId?: string,
 ): Promise<
   | { status: 'pinned'; narrative: NarrativeCard }
-  | { status: 'ambiguous'; candidates: import('#/data/queries/resolveLaunch').ResolvedLaunch[] }
+  | {
+      status: 'ambiguous'
+      candidates: import('#/data/queries/resolveLaunch').ResolvedLaunch[]
+    }
 > {
   const { resolveForPin } = await import('#/data/queries/resolveLaunch')
 
@@ -205,14 +176,15 @@ export async function attachNarrativeLaunchByQuery(
 }
 
 export async function getNarrativeLinks(narrativeId: string) {
-  const sb = getSupabase()
-  if (!sb) return memoryNarrativeLaunchIds(narrativeId)
-  const { data } = await sb
-    .from('narrative_launches')
-    .select('launch_id, pinned')
-    .eq('narrative_id', narrativeId)
-  return (data ?? []).map((r) => ({
-    launch_id: r.launch_id as string,
+  const db = await getDb()
+  if (!db) return memoryNarrativeLaunchIds(narrativeId)
+  const rows = await dbAll<{ launch_id: string; pinned: number }>(
+    db,
+    `SELECT launch_id, pinned FROM narrative_launches WHERE narrative_id = ?`,
+    [narrativeId],
+  )
+  return rows.map((r) => ({
+    launch_id: r.launch_id,
     pinned: Boolean(r.pinned),
   }))
 }

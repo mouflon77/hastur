@@ -1,0 +1,18 @@
+/// <reference types="@cloudflare/workers-types" />
+
+declare namespace Cloudflare {
+  interface Env {
+    DB: D1Database
+    APP_NAME: string
+    ALCHEMY_API_KEY?: string
+    GEMINI_API_KEY?: string
+    GEMINI_MODEL?: string
+    X_BEARER_TOKEN?: string
+    RAPIDAPI_KEY?: string
+    RAPIDAPI_TIKTOK_HOSTS?: string
+    RAPIDAPI_TIKTOK_HOST?: string
+    RAPIDAPI_TIKTOK_SKIP?: string
+  }
+}
+
+interface Env extends Cloudflare.Env {}
