@@ -54,11 +54,16 @@ export async function runRefreshIndex(opts?: {
   await hydrateMatchContext()
   const chain = opts?.chain !== false
   const alchemy = Boolean(getAlchemyKey())
-  const hasRapid = Boolean(process.env.RAPIDAPI_KEY?.trim())
+  const hasX = Boolean(process.env.X_BEARER_TOKEN?.trim())
+  const tiktokOn =
+    process.env.TIKTOK_INGEST_ENABLED === '1' ||
+    process.env.TIKTOK_INGEST_ENABLED === 'true'
+  const hasRapid = tiktokOn && Boolean(process.env.RAPIDAPI_KEY?.trim())
+  const hasLiveSocial = hasX || hasRapid
 
   const [x, tt, news, sports, pump, pons] = await Promise.all([
     fetchXSignals(),
-    fetchTikTokSignals(),
+    tiktokOn ? fetchTikTokSignals() : Promise.resolve([]),
     fetchNewsSignals(),
     fetchSportsSignals(),
     chain ? fetchPumpfunLaunches() : Promise.resolve([]),
@@ -68,11 +73,11 @@ export async function runRefreshIndex(opts?: {
   let signals = [...x, ...tt, ...news, ...sports]
   let launches = [...pump, ...pons]
 
-  // Preview-only fill: no RapidAPI and no live social → sample lore.
-  if (chain && !hasRapid && x.length === 0 && tt.length === 0) {
+  // Preview-only fill: no live social keys → sample lore (never mix with live X).
+  if (chain && !hasLiveSocial && x.length === 0 && tt.length === 0) {
     signals = [...signals, ...demoSignals()]
   }
-  if (chain && signals.length === 0 && !hasRapid) signals = demoSignals()
+  if (chain && signals.length === 0 && !hasLiveSocial) signals = demoSignals()
   // Never inject demo mints when Alchemy is configured — empty is honest.
   if (chain && launches.length === 0 && !alchemy) launches = demoLaunches()
 

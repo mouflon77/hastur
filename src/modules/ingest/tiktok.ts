@@ -23,12 +23,22 @@ const LORE_SEED_KEYWORDS = [
  * Fan-out across configured RapidAPI TikTok hosts.
  * Creative Center path: trending keywords → videos by keyword (NOT ads).
  *
+ * DISABLED for now — Creative Center Trends return upstream `deprecated`,
+ * and optional hosts (api23 / Flai) are not subscribed. Re-enable via
+ * `TIKTOK_INGEST_ENABLED=1` once a working host is live.
+ *
  * Env:
+ *   TIKTOK_INGEST_ENABLED=1   (off by default)
  *   RAPIDAPI_KEY
  *   RAPIDAPI_TIKTOK_HOSTS=host1,host2,...  (preferred)
  *   RAPIDAPI_TIKTOK_HOST=single-host       (legacy fallback)
  */
 export async function fetchTikTokSignals(): Promise<RawSignal[]> {
+  const enabled =
+    process.env.TIKTOK_INGEST_ENABLED === '1' ||
+    process.env.TIKTOK_INGEST_ENABLED === 'true'
+  if (!enabled) return []
+
   const key = process.env.RAPIDAPI_KEY?.trim()
   if (!key) return []
 

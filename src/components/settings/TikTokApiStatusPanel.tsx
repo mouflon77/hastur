@@ -30,8 +30,9 @@ export function TikTokApiStatusPanel() {
         <div>
           <h2 className="text-sm font-semibold tracking-tight">TikTok API status</h2>
           <p className="mt-1 max-w-xl text-xs text-muted-foreground">
-            Live probe of each RapidAPI host (one light call each). Creative Center
-            Pro: 50k req/mo · 3 rps — Hastur uses ~2 calls every 5 minutes (~17k/mo).
+            Ingest is off by default (`TIKTOK_INGEST_ENABLED`). Probe still works for
+            debugging hosts. Creative Center Trends are deprecated upstream — need api23
+            or Flai before turning ingest back on.
           </p>
         </div>
         <button type="button" className="btn-glass" disabled={pending} onClick={run}>
