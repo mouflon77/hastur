@@ -19,7 +19,7 @@ export function getLaunchExplorer(
   if (launch.chain === 'solana' || launch.venue === 'pumpfun') {
     return {
       label: 'FOMO',
-      url: `https://fomo.family/sol/${address}`,
+      url: `https://fomo.family/tokens/solana/${address}`,
     }
   }
 
@@ -30,7 +30,7 @@ export function getLaunchExplorer(
   ) {
     return {
       label: 'FOMO',
-      url: `https://fomo.family/rh/${address.toLowerCase()}`,
+      url: `https://fomo.family/tokens/robinhood/${address.toLowerCase()}`,
     }
   }
 
