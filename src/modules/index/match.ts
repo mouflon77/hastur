@@ -1,0 +1,465 @@
+import type { Launch, MatchBrain, MatchExample } from '#/data/types'
+import { isDemoLaunch } from '#/modules/index/demoLaunch'
+import {
+  parseMatchDirectives,
+  type MatchDirective,
+} from '#/modules/index/matchBrief'
+
+/** Too common to count as a match signal. */
+const STOP = new Set([
+  'the',
+  'and',
+  'for',
+  'with',
+  'from',
+  'this',
+  'that',
+  'viral',
+  'meme',
+  'coin',
+  'token',
+  'pump',
+  'fun',
+  'just',
+  'like',
+  'about',
+  'into',
+  'over',
+  'have',
+  'been',
+  'will',
+  'your',
+  'what',
+  'when',
+  'cute',
+  'funny',
+  'going',
+  'again',
+  'people',
+  'would',
+  'clear',
+  'named',
+  'lore',
+  'trend',
+  'breaking',
+  'news',
+  'phrase',
+  'forming',
+  'across',
+  'coinable',
+  'hook',
+  'trenchers',
+  'opportunity',
+  'obvious',
+  'other',
+  'same',
+  'next',
+  'whether',
+  'ask',
+  'soft',
+  'power',
+  'language',
+  'culture',
+  'live',
+  'launch',
+  'launched',
+  'early',
+])
+
+function normalize(s: string) {
+  return s.toLowerCase().replace(/[^a-z0-9]/g, '')
+}
+
+function tokens(s: string): string[] {
+  return s
+    .toLowerCase()
+    .replace(/[^a-z0-9\s$]/g, ' ')
+    .split(/\s+/)
+    .map((t) => t.replace(/^\$/, ''))
+    .filter((t) => t.length > 2 && !STOP.has(t))
+}
+
+function hasWholeWord(haystack: string, word: string): boolean {
+  if (!word || word.length < 3) return false
+  const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`(?:^|[^a-z0-9$])\\$?${escaped}(?:[^a-z0-9]|$)`, 'i').test(
+    haystack,
+  )
+}
+
+function jaccard(a: string[], b: string[]): number {
+  if (!a.length || !b.length) return 0
+  const A = new Set(a)
+  const B = new Set(b)
+  let inter = 0
+  for (const x of A) if (B.has(x)) inter += 1
+  const union = A.size + B.size - inter
+  return union === 0 ? 0 : inter / union
+}
+
+export type NarrativeMatchInput = {
+  title: string
+  thesis?: string | null
+  coinHook?: string | null
+  entities?: string[]
+  bodies?: string[]
+}
+
+export type LaunchMatch = {
+  launch: Launch
+  score: number
+  reasons: string[]
+}
+
+export type MatchContext = {
+  prompt?: string
+  examples?: MatchExample[]
+  minScore?: number
+  useGemini?: boolean
+  directives?: MatchDirective[]
+}
+
+let cachedBrain: MatchContext | null = null
+
+/** Inject Settings match brain into subsequent match calls (cron / refresh). */
+export function setMatchContext(ctx: MatchContext | null) {
+  cachedBrain = ctx
+}
+
+export function getMatchContext(): MatchContext {
+  return cachedBrain ?? {}
+}
+
+export function contextFromBrain(brain: MatchBrain): MatchContext {
+  return {
+    prompt: brain.prompt,
+    examples: brain.examples,
+    minScore: brain.min_score,
+    useGemini: brain.use_gemini,
+    directives: parseMatchDirectives(brain.prompt),
+  }
+}
+
+/**
+ * Score how well a launch fits a narrative.
+ * Applies Settings brief directives + learned good/bad examples.
+ */
+export function scoreLaunchAgainstNarrative(
+  launch: Launch,
+  input: NarrativeMatchInput,
+  ctx: MatchContext = getMatchContext(),
+): LaunchMatch {
+  const reasons: string[] = []
+  let score = 0
+
+  const hook = (input.coinHook ?? '').replace(/^\$/, '').trim()
+  const hookNorm = normalize(hook)
+  const sym = normalize(launch.symbol)
+  const name = normalize(launch.name)
+  const nameToks = tokens(launch.name)
+  const hookToks = tokens(hook)
+  const directives = ctx.directives ?? parseMatchDirectives(ctx.prompt ?? '')
+
+  const corpus = [
+    input.title,
+    input.thesis ?? '',
+    hook,
+    ...(input.bodies ?? []),
+  ]
+    .join(' ')
+    .toLowerCase()
+  const loreToks = tokens(corpus)
+
+  const entityNorms = (input.entities ?? [])
+    .map((e) => e.trim())
+    .filter((e) => {
+      if (e.length < 3) return false
+      if (/^\$?[A-Z0-9]{2,12}$/.test(e)) return true
+      if (/^[A-Z]/.test(e) && e.length >= 4) return true
+      if (e.startsWith('#')) return true
+      return false
+    })
+    .map(normalize)
+    .filter((e) => e.length >= 3 && !STOP.has(e))
+
+  // Directives from editable prompt
+  for (const d of directives) {
+    if (d.kind === 'alias') {
+      const fromNorm = normalize(d.from)
+      if (
+        fromNorm.length >= 3 &&
+        (normalize(launch.symbol) === normalize(d.toSymbol) ||
+          normalize(launch.name) === normalize(d.toSymbol)) &&
+        (corpus.includes(d.from.toLowerCase()) ||
+          hookNorm.includes(fromNorm) ||
+          hasWholeWord(corpus, d.from))
+      ) {
+        score += 28
+        reasons.push(`ALIAS ${d.from} => $${d.toSymbol}`)
+      }
+    }
+    if (d.kind === 'boost' && hasWholeWord(corpus, d.phrase)) {
+      // Soft lore cue only — does not alone clear threshold
+      score += 4
+      reasons.push(`BOOST ${d.phrase}`)
+    }
+    if (d.kind === 'block' && normalize(d.symbol) === sym) {
+      const tickerInLore = hasWholeWord(corpus, launch.symbol)
+      if (!tickerInLore) {
+        return {
+          launch,
+          score: 0,
+          reasons: [`BLOCK $${d.symbol} — ticker not in lore`],
+        }
+      }
+    }
+  }
+
+  if (sym.length >= 3) {
+    const tickerEntity = entityNorms.includes(sym)
+    const tickerText = hasWholeWord(corpus, launch.symbol)
+    if (tickerEntity || tickerText) {
+      score += 24
+      reasons.push(`ticker $${launch.symbol}`)
+    }
+  }
+
+  if (hookNorm.length >= 3) {
+    if (hookNorm === name || hookNorm === sym) {
+      score += 26
+      reasons.push(`coin hook equals ${launch.symbol}`)
+    } else if (hookToks.length >= 2 && nameToks.length >= 1) {
+      const overlap = hookToks.filter((t) => nameToks.includes(t) && t.length >= 4)
+      if (overlap.length >= 2) {
+        score += 18
+        reasons.push(`hook tokens: ${overlap.slice(0, 3).join(',')}`)
+      } else if (overlap.length === 1 && overlap[0]!.length >= 6) {
+        score += 14
+        reasons.push(`strong hook token: ${overlap[0]}`)
+      }
+    }
+  }
+
+  if (name.length >= 4 && hasWholeWord(corpus, launch.name)) {
+    score += 20
+    reasons.push(`name in narrative text`)
+  }
+
+  if (name.length >= 4 && entityNorms.includes(name)) {
+    score += 16
+    reasons.push(`entity equals name`)
+  }
+  if (sym.length >= 3 && entityNorms.includes(sym)) {
+    score += 16
+    reasons.push(`entity equals ticker`)
+  }
+
+  // Learned examples from Settings feed
+  for (const ex of ctx.examples ?? []) {
+    const exSym = normalize(ex.coin_symbol)
+    const addrHit =
+      !!ex.coin_address &&
+      ex.coin_address.toLowerCase() === launch.address.toLowerCase()
+    if (!addrHit && exSym !== sym && normalize(ex.coin_name) !== name) continue
+    const teachCorpus = [ex.lore_text, ex.understanding ?? '', ex.note ?? ''].join(
+      ' ',
+    )
+    const sim = jaccard(loreToks, tokens(teachCorpus))
+    if (ex.label === 'bad' && (sim >= 0.2 || addrHit)) {
+      score -= 32
+      reasons.push(`learned BAD (${Math.round(sim * 100)}% lore overlap)`)
+    }
+    if (ex.label === 'good' && (sim >= 0.25 || addrHit)) {
+      score += addrHit && sim < 0.25 ? 18 : 14
+      reasons.push(
+        ex.understanding
+          ? `learned: ${ex.understanding.slice(0, 72)}`
+          : `learned GOOD (${Math.round(sim * 100)}% lore overlap)`,
+      )
+    }
+  }
+
+  if (launch.lifecycle_stage === 'dust') {
+    score = Math.max(0, score - 6)
+    reasons.push('dust')
+  }
+
+  if (isDemoLaunch(launch)) {
+    score = Math.max(0, score - 8)
+    reasons.push('demo')
+  }
+
+  return { launch, score: Math.max(0, score), reasons }
+}
+
+export function matchLaunchesToEntities(
+  entities: string[],
+  title: string,
+  launches: Launch[],
+  coinHook?: string | null,
+  extra?: { thesis?: string | null; bodies?: string[] },
+): Launch[] {
+  return matchLaunchesToNarrative(launches, {
+    title,
+    thesis: extra?.thesis,
+    coinHook,
+    entities,
+    bodies: extra?.bodies,
+  }).map((m) => m.launch)
+}
+
+export function matchLaunchesToNarrative(
+  launches: Launch[],
+  input: NarrativeMatchInput,
+  opts?: {
+    minScore?: number
+    limit?: number
+    liveOnly?: boolean
+    ctx?: MatchContext
+  },
+): LaunchMatch[] {
+  const ctx = opts?.ctx ?? getMatchContext()
+  const minScore = opts?.minScore ?? ctx.minScore ?? 18
+  const limit = opts?.limit ?? 3
+  const liveOnly =
+    opts?.liveOnly ?? launches.some((l) => !isDemoLaunch(l))
+
+  const pool = liveOnly ? launches.filter((l) => !isDemoLaunch(l)) : launches
+
+  const scored = pool
+    .map((l) => scoreLaunchAgainstNarrative(l, input, ctx))
+    .filter((x) => x.score >= minScore)
+    .sort((a, b) => b.score - a.score)
+
+  const seen = new Set<string>()
+  const out: LaunchMatch[] = []
+  for (const m of scored) {
+    const key = `${m.launch.venue}:${m.launch.address.toLowerCase()}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(m)
+    if (out.length >= limit) break
+  }
+  return out
+}
+
+/**
+ * Rules first, then optional Gemini (when GEMINI_API_KEY + use_gemini).
+ * Gemini can promote borderline coins or fill gaps when rules find nothing.
+ */
+export async function matchLaunchesToNarrativeSmart(
+  launches: Launch[],
+  input: NarrativeMatchInput,
+  opts?: {
+    minScore?: number
+    limit?: number
+    liveOnly?: boolean
+    ctx?: MatchContext
+    useGemini?: boolean
+  },
+): Promise<LaunchMatch[]> {
+  const { getGeminiKey, geminiPickMatches } = await import('#/modules/index/gemini')
+  const ctx = opts?.ctx ?? getMatchContext()
+  const minScore = opts?.minScore ?? ctx.minScore ?? 18
+  const limit = opts?.limit ?? 3
+  const wantGemini =
+    (opts?.useGemini ?? ctx.useGemini ?? true) && Boolean(getGeminiKey())
+
+  const rulesStrict = matchLaunchesToNarrative(launches, input, {
+    ...opts,
+    ctx,
+    minScore,
+    limit,
+  })
+
+  if (!wantGemini) return rulesStrict
+
+  try {
+    const liveOnly =
+      opts?.liveOnly ?? launches.some((l) => !isDemoLaunch(l))
+    const pool = (liveOnly ? launches.filter((l) => !isDemoLaunch(l)) : launches)
+      .slice(0, 40)
+
+    const picks = await geminiPickMatches({
+      brief: ctx.prompt ?? '',
+      loreTitle: input.title,
+      loreThesis: input.thesis ?? '',
+      coinHook: input.coinHook ?? null,
+      examples: (ctx.examples ?? []).map((e) => ({
+        label: e.label,
+        lore_text: e.lore_text,
+        coin_symbol: e.coin_symbol,
+        coin_name: e.coin_name,
+        note: e.note,
+        understanding: e.understanding,
+      })),
+      candidates: pool.map((l) => ({
+        address: l.address,
+        symbol: l.symbol,
+        name: l.name,
+        venue: l.venue,
+      })),
+    })
+
+    const byAddr = new Map(pool.map((l) => [l.address.toLowerCase(), l]))
+    const geminiMatches: LaunchMatch[] = []
+    for (const p of picks) {
+      const launch = byAddr.get(p.address.toLowerCase())
+      if (!launch) continue
+      if (p.score < Math.max(50, minScore)) continue
+      geminiMatches.push({
+        launch,
+        score: p.score,
+        reasons: [p.reason],
+      })
+    }
+
+    const merged = new Map<string, LaunchMatch>()
+    for (const m of [...rulesStrict, ...geminiMatches]) {
+      const key = m.launch.address.toLowerCase()
+      const prev = merged.get(key)
+      if (!prev || m.score > prev.score) {
+        merged.set(key, {
+          launch: m.launch,
+          score: m.score,
+          reasons: prev
+            ? [...new Set([...prev.reasons, ...m.reasons])]
+            : m.reasons,
+        })
+      } else {
+        prev.reasons = [...new Set([...prev.reasons, ...m.reasons])]
+      }
+    }
+
+    return [...merged.values()]
+      .filter((m) => m.score >= minScore)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, limit)
+  } catch {
+    return rulesStrict
+  }
+}
+
+export function matchLaunchToNarratives(
+  launch: Launch,
+  narratives: Array<NarrativeMatchInput & { id: string }>,
+  opts?: { minScore?: number; ctx?: MatchContext },
+): Array<{ narrativeId: string; score: number; reasons: string[] }> {
+  const ctx = opts?.ctx ?? getMatchContext()
+  const minScore = opts?.minScore ?? ctx.minScore ?? 18
+  return narratives
+    .map((n) => {
+      const m = scoreLaunchAgainstNarrative(launch, n, ctx)
+      return { narrativeId: n.id, score: m.score, reasons: m.reasons }
+    })
+    .filter((x) => x.score >= minScore)
+    .sort((a, b) => b.score - a.score)
+}
+
+export function liveSaturation(launches: Launch[]): number {
+  const live = launches.filter(
+    (l) => l.lifecycle_stage !== 'dust' && !isDemoLaunch(l),
+  )
+  if (live.length === 0) return 0
+  return Math.min(100, live.length * 28)
+}

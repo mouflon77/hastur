@@ -1,0 +1,59 @@
+import { ContractLink } from '#/components/pulse/ContractLink'
+import { LifecycleChip } from '#/components/pulse/LifecycleChip'
+import { ageLabel } from '#/modules/ingest/trends'
+import type { CoinRow } from '#/data/types'
+
+/** Coin row for Pulse → Coins tab (real mints + matched lore). */
+export function CoinCard({
+  coin,
+  onOpenNarrative,
+}: {
+  coin: CoinRow
+  onOpenNarrative?: (narrativeId: string) => void
+}) {
+  return (
+    <div className="panel w-full p-4 text-left md:p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-lg font-semibold tracking-tight">{coin.name}</h3>
+            <span className="font-mono text-sm font-bold text-brand">${coin.symbol}</span>
+          </div>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {coin.venue} · {coin.chain} · {ageLabel(coin.launched_at)}
+          </p>
+          <div className="mt-1">
+            <ContractLink launch={coin} />
+          </div>
+        </div>
+        <LifecycleChip
+          stage={coin.lifecycle_stage}
+          symbol={coin.symbol}
+          venue={coin.venue}
+        />
+      </div>
+
+      {coin.narratives.length > 0 ? (
+        <div className="mt-3 flex flex-wrap gap-1.5">
+          <span className="self-center text-[10px] font-bold tracking-wide text-muted-foreground uppercase">
+            Matched lore
+          </span>
+          {coin.narratives.slice(0, 4).map((n) => (
+            <button
+              key={n.id}
+              type="button"
+              onClick={() => onOpenNarrative?.(n.id)}
+              className="rounded-full border border-brand/25 bg-brand/10 px-2.5 py-0.5 text-[11px] font-semibold text-brand transition-colors hover:border-brand/50"
+            >
+              {n.title}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <p className="mt-3 text-xs text-muted-foreground">
+          No narrative match yet — waiting on next match pass.
+        </p>
+      )}
+    </div>
+  )
+}

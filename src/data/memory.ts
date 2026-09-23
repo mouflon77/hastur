@@ -1,0 +1,559 @@
+import type {
+  FeedItem,
+  Launch,
+  LifecycleSettings,
+  MatchBrain,
+  MatchExample,
+  MatchExampleLabel,
+  Narrative,
+  NarrativeCard,
+  RawLaunch,
+  RawSignal,
+  Signal,
+} from '#/data/types'
+import { DEFAULT_MATCH_PROMPT } from '#/modules/index/matchBrief'
+
+/** In-memory store used when Supabase env is missing. */
+const store = {
+  signals: [] as Signal[],
+  narratives: [] as Narrative[],
+  launches: [] as Launch[],
+  narrativeSignals: [] as { narrative_id: string; signal_id: string }[],
+  narrativeLaunches: [] as {
+    narrative_id: string
+    launch_id: string
+    pinned: boolean
+  }[],
+  ticks: [] as {
+    id: string
+    launch_id: string
+    price_usd: number
+    mcap_usd: number | null
+    observed_at: string
+  }[],
+  engagementTicks: [] as {
+    id: string
+    signal_id: string
+    engagement: number
+    observed_at: string
+  }[],
+  settings: {
+    id: 1,
+    ath_multiple: 2,
+    dust_drawdown_pct: 90,
+    dust_idle_hours: 24,
+    dust_max_mcap_usd: 1000,
+    tick_interval_minutes: 15,
+    updated_at: new Date().toISOString(),
+  } as LifecycleSettings,
+  matchPrompt: DEFAULT_MATCH_PROMPT,
+  matchMinScore: 18,
+  matchUseGemini: true,
+  matchUpdatedAt: new Date().toISOString(),
+  matchExamples: [] as MatchExample[],
+}
+
+function id() {
+  return crypto.randomUUID()
+}
+
+export function memoryGetSettings(): LifecycleSettings {
+  return { ...store.settings }
+}
+
+export function memoryUpdateSettings(
+  patch: Partial<Omit<LifecycleSettings, 'id' | 'updated_at'>>,
+): LifecycleSettings {
+  store.settings = {
+    ...store.settings,
+    ...patch,
+    updated_at: new Date().toISOString(),
+  }
+  return memoryGetSettings()
+}
+
+export function memoryUpsertSignals(raw: RawSignal[]): Signal[] {
+  const out: Signal[] = []
+  const now = new Date().toISOString()
+  for (const r of raw) {
+    const existing = store.signals.find(
+      (s) => s.source === r.source && s.source_id === r.source_id,
+    )
+    if (existing) {
+      existing.body = r.body
+      existing.url = r.url ?? null
+      existing.entities = r.entities ?? []
+      existing.engagement = r.engagement ?? 0
+      // Keep original post time; virality over time comes from engagement ticks.
+      out.push(existing)
+      memoryAddEngagementTick(existing.id, existing.engagement, now)
+    } else {
+      const row: Signal = {
+        id: id(),
+        source: r.source,
+        source_id: r.source_id,
+        body: r.body,
+        url: r.url ?? null,
+        entities: r.entities ?? [],
+        engagement: r.engagement ?? 0,
+        occurred_at: r.occurred_at,
+      }
+      store.signals.push(row)
+      out.push(row)
+      // Seed virality from discovery time, not a week-old upload stamp.
+      const postMs = new Date(r.occurred_at).getTime()
+      const nowMs = Date.now()
+      if (Number.isFinite(postMs) && nowMs - postMs <= 6 * 3600_000) {
+        memoryAddEngagementTick(row.id, Math.max(1, row.engagement * 0.25), r.occurred_at)
+      } else {
+        memoryAddEngagementTick(
+          row.id,
+          Math.max(1, row.engagement * 0.35),
+          new Date(nowMs - 20 * 60_000).toISOString(),
+        )
+      }
+      memoryAddEngagementTick(row.id, row.engagement, now)
+    }
+  }
+  return out
+}
+
+export function memoryAddEngagementTick(
+  signalId: string,
+  engagement: number,
+  observedAt = new Date().toISOString(),
+) {
+  const nowMs = new Date(observedAt).getTime()
+  const WINDOW = 5 * 60_000
+  const recent = store.engagementTicks
+    .filter((t) => t.signal_id === signalId)
+    .sort(
+      (a, b) =>
+        new Date(b.observed_at).getTime() - new Date(a.observed_at).getTime(),
+    )[0]
+  if (
+    recent &&
+    nowMs - new Date(recent.observed_at).getTime() < WINDOW
+  ) {
+    // One sample per 5m bucket — update in place so mass can rise and fall.
+    recent.engagement = engagement
+    recent.observed_at = observedAt
+    return
+  }
+  store.engagementTicks.push({
+    id: id(),
+    signal_id: signalId,
+    engagement,
+    observed_at: observedAt,
+  })
+  // Keep last ~200 ticks per signal
+  const forSignal = store.engagementTicks.filter((t) => t.signal_id === signalId)
+  if (forSignal.length > 200) {
+    const drop = forSignal.length - 200
+    const removeIds = new Set(forSignal.slice(0, drop).map((t) => t.id))
+    store.engagementTicks = store.engagementTicks.filter((t) => !removeIds.has(t.id))
+  }
+}
+
+export function memoryEngagementTicksForSignals(signalIds: string[]) {
+  const set = new Set(signalIds)
+  return store.engagementTicks
+    .filter((t) => set.has(t.signal_id))
+    .sort(
+      (a, b) =>
+        new Date(a.observed_at).getTime() - new Date(b.observed_at).getTime(),
+    )
+}
+
+export function memoryUpsertLaunches(raw: RawLaunch[]): Launch[] {
+  const out: Launch[] = []
+  for (const r of raw) {
+    const existing = store.launches.find(
+      (l) => l.venue === r.venue && l.address.toLowerCase() === r.address.toLowerCase(),
+    )
+    if (existing) {
+      existing.name = r.name
+      existing.symbol = r.symbol
+      existing.uri = r.uri ?? null
+      out.push(existing)
+    } else {
+      const row: Launch = {
+        id: id(),
+        venue: r.venue,
+        chain: r.chain,
+        address: r.address,
+        name: r.name,
+        symbol: r.symbol,
+        uri: r.uri ?? null,
+        lifecycle_stage: r.lifecycle_stage ?? 'launched',
+        launched_at: r.launched_at,
+        graduated_at: null,
+        ath_usd: null,
+        ath_at: null,
+        dust_at: null,
+        first_price_usd: null,
+        final_price_usd: null,
+        final_mcap_usd: null,
+      }
+      store.launches.push(row)
+      out.push(row)
+    }
+  }
+  return out
+}
+
+export function memoryUpsertNarratives(
+  rows: Array<
+    Omit<Narrative, 'id' | 'updated_at'> & {
+      updated_at?: string
+      signalIds?: string[]
+      launchIds?: string[]
+    }
+  >,
+): Narrative[] {
+  const out: Narrative[] = []
+  for (const r of rows) {
+    let row = store.narratives.find((n) => n.slug === r.slug)
+    if (!row) {
+      row = {
+        id: id(),
+        slug: r.slug,
+        title: r.title,
+        thesis: r.thesis,
+        category: r.category,
+        stage: r.stage,
+        attention: r.attention,
+        gap: r.gap,
+        velocity: r.velocity,
+        lore_score: r.lore_score ?? 0,
+        lore_type: r.lore_type ?? null,
+        coin_hook: r.coin_hook ?? null,
+        updated_at: r.updated_at ?? new Date().toISOString(),
+      }
+      store.narratives.push(row)
+    } else {
+      Object.assign(row, {
+        title: r.title,
+        thesis: r.thesis,
+        category: r.category,
+        stage: r.stage,
+        attention: r.attention,
+        gap: r.gap,
+        velocity: r.velocity,
+        lore_score: r.lore_score ?? 0,
+        lore_type: r.lore_type ?? null,
+        coin_hook: r.coin_hook ?? null,
+        updated_at: r.updated_at ?? new Date().toISOString(),
+      })
+    }
+    if (r.signalIds) {
+      for (const sid of r.signalIds) {
+        if (
+          !store.narrativeSignals.some(
+            (x) => x.narrative_id === row!.id && x.signal_id === sid,
+          )
+        ) {
+          store.narrativeSignals.push({
+            narrative_id: row.id,
+            signal_id: sid,
+          })
+        }
+      }
+    }
+    if (r.launchIds) {
+      store.narrativeLaunches = store.narrativeLaunches.filter(
+        (x) => x.narrative_id !== row!.id,
+      )
+      for (const lid of r.launchIds) {
+        store.narrativeLaunches.push({
+          narrative_id: row.id,
+          launch_id: lid,
+          pinned: false,
+        })
+      }
+    }
+    out.push(row)
+  }
+  return out
+}
+
+/** Reset narrative index (used before re-cluster so blocked lore disappears). */
+export function memoryClearNarratives() {
+  store.narratives = []
+  store.narrativeSignals = []
+  store.narrativeLaunches = []
+}
+
+export function memoryListPulse(): NarrativeCard[] {
+  return [...store.narratives]
+    .sort(
+      (a, b) =>
+        (b.lore_score ?? 0) - (a.lore_score ?? 0) ||
+        b.attention - a.attention ||
+        b.gap - a.gap,
+    )
+    .map((n) => {
+      const links = store.narrativeLaunches.filter((x) => x.narrative_id === n.id)
+      const pinnedById = new Map(links.map((x) => [x.launch_id, x.pinned]))
+      const launchIds = links.map((x) => x.launch_id)
+      const signalIds = store.narrativeSignals
+        .filter((x) => x.narrative_id === n.id)
+        .map((x) => x.signal_id)
+      const launches = store.launches
+        .filter((l) => launchIds.includes(l.id))
+        .map((l) => ({ ...l, pinned: pinnedById.get(l.id) ?? false }))
+      const linkedSignals = store.signals.filter((s) => signalIds.includes(s.id))
+      const sources = [...new Set(linkedSignals.map((s) => s.source))]
+      const source_meta = sources.map((source) => ({
+        source,
+        live: linkedSignals
+          .filter((s) => s.source === source)
+          .some((s) => !String(s.source_id).startsWith('demo-')),
+      }))
+      return { ...n, launches, sources, source_meta }
+    })
+}
+
+export function memoryListFeed(): FeedItem[] {
+  return [...store.signals]
+    .sort(
+      (a, b) =>
+        new Date(b.occurred_at).getTime() - new Date(a.occurred_at).getTime(),
+    )
+    .slice(0, 80)
+    .map((s) => {
+      const narrativeId = store.narrativeSignals.find(
+        (x) => x.signal_id === s.id,
+      )?.narrative_id
+      const narrative = store.narratives.find((n) => n.id === narrativeId)
+      const launchIds = narrative
+        ? store.narrativeLaunches
+            .filter((x) => x.narrative_id === narrative.id)
+            .map((x) => x.launch_id)
+        : []
+      return {
+        ...s,
+        launches: store.launches.filter((l) => launchIds.includes(l.id)),
+        narrative_title: narrative?.title ?? null,
+      }
+    })
+}
+
+export function memoryListLaunches(): Launch[] {
+  return [...store.launches]
+}
+
+export function memoryUpdateLaunch(
+  launchId: string,
+  patch: Partial<Launch>,
+): Launch | null {
+  const row = store.launches.find((l) => l.id === launchId)
+  if (!row) return null
+  Object.assign(row, patch)
+  return row
+}
+
+export function memoryAddTick(
+  launchId: string,
+  price_usd: number,
+  mcap_usd: number | null,
+) {
+  store.ticks.push({
+    id: id(),
+    launch_id: launchId,
+    price_usd,
+    mcap_usd,
+    observed_at: new Date().toISOString(),
+  })
+}
+
+export function memoryPruneTicks(launchId: string) {
+  store.ticks = store.ticks.filter((t) => t.launch_id !== launchId)
+}
+
+export function memoryLatestTick(launchId: string) {
+  return [...store.ticks]
+    .filter((t) => t.launch_id === launchId)
+    .sort(
+      (a, b) =>
+        new Date(b.observed_at).getTime() - new Date(a.observed_at).getTime(),
+    )[0]
+}
+
+export function memoryTicksForLaunch(launchId: string) {
+  return [...store.ticks]
+    .filter((t) => t.launch_id === launchId)
+    .sort(
+      (a, b) =>
+        new Date(a.observed_at).getTime() - new Date(b.observed_at).getTime(),
+    )
+}
+
+export function memorySignalsForNarrative(narrativeId: string): Signal[] {
+  const signalIds = store.narrativeSignals
+    .filter((x) => x.narrative_id === narrativeId)
+    .map((x) => x.signal_id)
+  return store.signals.filter((s) => signalIds.includes(s.id))
+}
+
+export function memoryLaunchById(id: string): Launch | null {
+  return store.launches.find((l) => l.id === id) ?? null
+}
+
+export function memoryListNarrativesLite(): Array<{
+  id: string
+  slug: string
+  title: string
+  thesis: string
+  coin_hook: string | null
+  entities: string[]
+  bodies: string[]
+}> {
+  return store.narratives.map((n) => {
+    const signalIds = store.narrativeSignals
+      .filter((x) => x.narrative_id === n.id)
+      .map((x) => x.signal_id)
+    const signals = store.signals.filter((s) => signalIds.includes(s.id))
+    return {
+      id: n.id,
+      slug: n.slug,
+      title: n.title,
+      thesis: n.thesis,
+      coin_hook: n.coin_hook ?? null,
+      entities: [...new Set(signals.flatMap((s) => s.entities))],
+      bodies: signals.map((s) => s.body),
+    }
+  })
+}
+
+export function memorySetNarrativeLaunches(
+  narrativeId: string,
+  launchIds: string[],
+  opts?: { preservePinned?: boolean },
+) {
+  const preserve = opts?.preservePinned !== false
+  const pinned = preserve
+    ? store.narrativeLaunches.filter(
+        (x) => x.narrative_id === narrativeId && x.pinned,
+      )
+    : []
+  const pinnedIds = new Set(pinned.map((x) => x.launch_id))
+  store.narrativeLaunches = store.narrativeLaunches.filter(
+    (x) => x.narrative_id !== narrativeId,
+  )
+  for (const row of pinned) {
+    store.narrativeLaunches.push(row)
+  }
+  for (const launch_id of launchIds) {
+    if (pinnedIds.has(launch_id)) continue
+    store.narrativeLaunches.push({
+      narrative_id: narrativeId,
+      launch_id,
+      pinned: false,
+    })
+  }
+}
+
+export function memoryPinNarrativeLaunch(
+  narrativeId: string,
+  launchId: string,
+  pinned = true,
+) {
+  const existing = store.narrativeLaunches.find(
+    (x) => x.narrative_id === narrativeId && x.launch_id === launchId,
+  )
+  if (existing) {
+    existing.pinned = pinned
+    return
+  }
+  store.narrativeLaunches.push({
+    narrative_id: narrativeId,
+    launch_id: launchId,
+    pinned,
+  })
+}
+
+export function memoryUnpinNarrativeLaunch(
+  narrativeId: string,
+  launchId: string,
+) {
+  store.narrativeLaunches = store.narrativeLaunches.filter(
+    (x) => !(x.narrative_id === narrativeId && x.launch_id === launchId),
+  )
+}
+
+export function memoryNarrativeLaunchIds(
+  narrativeId: string,
+): Array<{ launch_id: string; pinned: boolean }> {
+  return store.narrativeLaunches.filter((x) => x.narrative_id === narrativeId)
+}
+
+export function memoryPatchNarrativeScores(
+  narrativeId: string,
+  patch: Partial<Pick<Narrative, 'attention' | 'gap' | 'velocity' | 'stage'>>,
+) {
+  const row = store.narratives.find((n) => n.id === narrativeId)
+  if (!row) return
+  Object.assign(row, patch, { updated_at: new Date().toISOString() })
+}
+
+export function memoryGetMatchBrain(): MatchBrain {
+  return {
+    prompt: store.matchPrompt,
+    min_score: store.matchMinScore,
+    use_gemini: store.matchUseGemini,
+    examples: [...store.matchExamples].sort(
+      (a, b) =>
+        new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+    ),
+    updated_at: store.matchUpdatedAt,
+  }
+}
+
+export function memoryUpdateMatchBrain(patch: {
+  prompt?: string
+  min_score?: number
+  use_gemini?: boolean
+}): MatchBrain {
+  if (typeof patch.prompt === 'string') store.matchPrompt = patch.prompt
+  if (typeof patch.min_score === 'number') store.matchMinScore = patch.min_score
+  if (typeof patch.use_gemini === 'boolean') store.matchUseGemini = patch.use_gemini
+  store.matchUpdatedAt = new Date().toISOString()
+  return memoryGetMatchBrain()
+}
+
+export function memoryAddMatchExample(input: {
+  label: MatchExampleLabel
+  lore_text: string
+  coin_symbol: string
+  coin_name?: string
+  coin_address?: string | null
+  understanding?: string | null
+  note?: string | null
+}): MatchExample {
+  const row: MatchExample = {
+    id: id(),
+    label: input.label,
+    lore_text: input.lore_text.trim(),
+    coin_symbol: input.coin_symbol.trim().replace(/^\$/, '').toUpperCase(),
+    coin_name: (input.coin_name ?? '').trim(),
+    coin_address: input.coin_address?.trim() || null,
+    understanding: input.understanding?.trim() || null,
+    note: input.note?.trim() || null,
+    created_at: new Date().toISOString(),
+  }
+  store.matchExamples.unshift(row)
+  store.matchExamples = store.matchExamples.slice(0, 200)
+  store.matchUpdatedAt = new Date().toISOString()
+  return row
+}
+
+export function memoryDeleteMatchExample(exampleId: string): boolean {
+  const before = store.matchExamples.length
+  store.matchExamples = store.matchExamples.filter((e) => e.id !== exampleId)
+  if (store.matchExamples.length !== before) {
+    store.matchUpdatedAt = new Date().toISOString()
+    return true
+  }
+  return false
+}

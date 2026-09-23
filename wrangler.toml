@@ -1,0 +1,12 @@
+name = "hastur"
+main = "src/server/worker.ts"
+compatibility_date = "2026-03-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+APP_NAME = "hastur"
+
+# */5  — social mention pass (no Alchemy)
+# */15 — Alchemy: pump.fun + Pons ingest + lifecycle prices (free-tier safe)
+[triggers]
+crons = ["*/5 * * * *", "*/15 * * * *"]
