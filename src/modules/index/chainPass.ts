@@ -19,25 +19,48 @@ export type ChainPassResult = {
 
 /**
  * Launch ingest + rematch with Settings match brain + lifecycle prices.
+ * Never throw out of cron — log and return zeros so the trigger stays healthy.
  */
 export async function runChainPass(): Promise<ChainPassResult> {
-  await hydrateMatchContext()
-  const [pump, pons] = await Promise.all([
-    fetchPumpfunLaunches(),
-    fetchPonsLaunches(),
-  ])
-  const raw = [...pump, ...pons]
-  const saved = raw.length ? await upsertLaunches(raw) : []
-  const linked = await relinkLaunchesToNarratives()
-  const life = await runLifecyclePass()
+  try {
+    await hydrateMatchContext()
+    const [pump, pons] = await Promise.all([
+      fetchPumpfunLaunches().catch((e) => {
+        console.error('[chain] pumpfun failed', e)
+        return [] as Awaited<ReturnType<typeof fetchPumpfunLaunches>>
+      }),
+      fetchPonsLaunches().catch((e) => {
+        console.error('[chain] pons failed', e)
+        return [] as Awaited<ReturnType<typeof fetchPonsLaunches>>
+      }),
+    ])
+    const raw = [...pump, ...pons]
+    const saved = raw.length ? await upsertLaunches(raw) : []
+    const linked = await relinkLaunchesToNarratives().catch((e) => {
+      console.error('[chain] relink failed', e)
+      return 0
+    })
+    const life = await runLifecyclePass()
 
-  return {
-    pumpfun: pump.length,
-    pons: pons.length,
-    launches: saved.length,
-    linked,
-    graduated: life.graduated,
-    ticked: life.ticked,
-    dusted: life.dusted,
+    return {
+      pumpfun: pump.length,
+      pons: pons.length,
+      launches: saved.length,
+      linked,
+      graduated: life.graduated,
+      ticked: life.ticked,
+      dusted: life.dusted,
+    }
+  } catch (e) {
+    console.error('[chain] pass failed', e)
+    return {
+      pumpfun: 0,
+      pons: 0,
+      launches: 0,
+      linked: 0,
+      graduated: 0,
+      ticked: 0,
+      dusted: 0,
+    }
   }
 }

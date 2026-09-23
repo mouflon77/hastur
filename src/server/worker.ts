@@ -26,6 +26,7 @@ const ENV_KEYS = [
   'RAPIDAPI_TIKTOK_HOSTS',
   'RAPIDAPI_TIKTOK_HOST',
   'RAPIDAPI_TIKTOK_SKIP',
+  'TIKTOK_INGEST_ENABLED',
   'SUPER_ADMIN_EMAIL',
   'ADMIN_PASSWORD',
   'ADMIN_SESSION_SECRET',
@@ -51,6 +52,15 @@ function applyWorkerEnv(env: WorkerEnv) {
   }
 }
 
+function isSocialCron(cron: string): boolean {
+  // Exact match only — never use includes('*/5') (ambiguous with other schedules).
+  return cron === '*/5 * * * *'
+}
+
+function isChainCron(cron: string): boolean {
+  return cron === '*/15 * * * *'
+}
+
 export default {
   fetch(
     request: Request,
@@ -64,19 +74,31 @@ export default {
   async scheduled(
     controller: ScheduledController,
     env: WorkerEnv,
-    _ctx: { waitUntil: (p: Promise<unknown>) => void },
+    ctx: { waitUntil: (p: Promise<unknown>) => void },
   ) {
     applyWorkerEnv(env)
 
     const cron = controller.cron ?? ''
-    if (cron === '*/5 * * * *' || cron.includes('*/5')) {
-      await runRefreshIndex({ chain: false })
-    }
-    if (cron === '*/15 * * * *' || cron.includes('*/15')) {
-      await runChainPass()
-    }
-    if (!cron) {
-      await runRefreshIndex({ chain: false })
-    }
+    const job = (async () => {
+      try {
+        if (isSocialCron(cron) || !cron) {
+          await runRefreshIndex({ chain: false })
+        }
+        if (isChainCron(cron)) {
+          const r = await runChainPass()
+          console.log(
+            '[cron:chain]',
+            `launches=${r.launches} ticked=${r.ticked} pump=${r.pumpfun} pons=${r.pons}`,
+          )
+        }
+      } catch (e) {
+        console.error('[cron] failed', cron, e)
+        throw e
+      }
+    })()
+
+    // Keep the isolate alive for the full Alchemy pass (can exceed default wall budget).
+    ctx.waitUntil(job)
+    await job
   },
 }

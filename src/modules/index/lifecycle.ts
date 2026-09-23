@@ -109,66 +109,98 @@ export async function runLifecyclePass(): Promise<{
   let ticked = 0
   let dusted = 0
 
+  // Price-fetch in parallel — sequential Alchemy calls were blowing the cron wall clock
+  // (~64 launches × multi-second fetches → stall; last ticks froze for an hour+).
+  const PRICE_CONCURRENCY = 8
+  const priceById = new Map<string, Awaited<ReturnType<typeof fetchLaunchPrice>>>()
+  for (let i = 0; i < active.length; i += PRICE_CONCURRENCY) {
+    const slice = active.slice(i, i + PRICE_CONCURRENCY)
+    const prices = await Promise.all(
+      slice.map(async (launch) => {
+        try {
+          return [launch.id, await fetchLaunchPrice(launch)] as const
+        } catch {
+          return [launch.id, null] as const
+        }
+      }),
+    )
+    for (const [id, tick] of prices) priceById.set(id, tick)
+  }
+
   for (const launch of active) {
-    // Graduate
-    if (
-      launch.lifecycle_stage === 'launched' &&
-      (gradSet.has(launch.address.toLowerCase()) ||
-        (launch.venue === 'pons' && launch.chain === 'robinhood' && launch.first_price_usd))
-    ) {
-      await patchLaunch(launch.id, {
-        lifecycle_stage: 'graduated',
-        graduated_at: new Date().toISOString(),
-      })
-      launch.lifecycle_stage = 'graduated'
-      graduated += 1
-    }
+    try {
+      // Graduate
+      if (
+        launch.lifecycle_stage === 'launched' &&
+        (gradSet.has(launch.address.toLowerCase()) ||
+          (launch.venue === 'pons' &&
+            launch.chain === 'robinhood' &&
+            launch.first_price_usd))
+      ) {
+        await patchLaunch(launch.id, {
+          lifecycle_stage: 'graduated',
+          graduated_at: new Date().toISOString(),
+        })
+        launch.lifecycle_stage = 'graduated'
+        graduated += 1
+      }
 
-    const tick = await fetchLaunchPrice(launch)
-    if (!tick) continue
-    await addTick(launch.id, tick.price_usd, tick.mcap_usd)
-    ticked += 1
+      const tick = priceById.get(launch.id) ?? null
+      if (!tick) continue
+      await addTick(launch.id, tick.price_usd, tick.mcap_usd)
+      ticked += 1
 
-    const now = new Date().toISOString()
-    const first = launch.first_price_usd ?? tick.price_usd
-    let ath = launch.ath_usd ?? tick.price_usd
-    let athAt = launch.ath_at
-    if (tick.price_usd >= (ath ?? 0)) {
-      ath = tick.price_usd
-      athAt = now
-    }
+      const now = new Date().toISOString()
+      const first = launch.first_price_usd ?? tick.price_usd
+      let ath = launch.ath_usd ?? tick.price_usd
+      let athAt = launch.ath_at
+      if (tick.price_usd >= (ath ?? 0)) {
+        ath = tick.price_usd
+        athAt = now
+      }
 
-    let stage = launch.lifecycle_stage
-    if (
-      stage !== 'dust' &&
-      first > 0 &&
-      (ath ?? 0) >= first * Number(settings.ath_multiple)
-    ) {
-      stage = 'ath'
-    } else if (stage === 'launched' && launch.graduated_at) {
-      stage = 'graduated'
-    }
+      let stage = launch.lifecycle_stage
+      if (
+        stage !== 'dust' &&
+        first > 0 &&
+        (ath ?? 0) >= first * Number(settings.ath_multiple)
+      ) {
+        stage = 'ath'
+      } else if (stage === 'launched' && launch.graduated_at) {
+        stage = 'graduated'
+      }
 
-    const patch: Partial<Launch> = {
-      first_price_usd: first,
-      ath_usd: ath,
-      ath_at: athAt,
-      lifecycle_stage: stage,
-    }
+      const patch: Partial<Launch> = {
+        first_price_usd: first,
+        ath_usd: ath,
+        ath_at: athAt,
+        lifecycle_stage: stage,
+      }
 
-    const latestTickAt = now
-    if (shouldDust({ ...launch, ath_usd: ath }, settings, tick.price_usd, tick.mcap_usd, latestTickAt)) {
-      patch.lifecycle_stage = 'dust'
-      patch.dust_at = now
-      patch.final_price_usd = tick.price_usd
-      patch.final_mcap_usd = tick.mcap_usd
+      const latestTickAt = now
+      if (
+        shouldDust(
+          { ...launch, ath_usd: ath },
+          settings,
+          tick.price_usd,
+          tick.mcap_usd,
+          latestTickAt,
+        )
+      ) {
+        patch.lifecycle_stage = 'dust'
+        patch.dust_at = now
+        patch.final_price_usd = tick.price_usd
+        patch.final_mcap_usd = tick.mcap_usd
+        await patchLaunch(launch.id, patch)
+        await pruneTicks(launch.id)
+        dusted += 1
+        continue
+      }
+
       await patchLaunch(launch.id, patch)
-      await pruneTicks(launch.id)
-      dusted += 1
-      continue
+    } catch (e) {
+      console.error('[lifecycle] launch failed', launch.id, e)
     }
-
-    await patchLaunch(launch.id, patch)
   }
 
   return { graduated, ticked, dusted }
