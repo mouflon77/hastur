@@ -22,13 +22,14 @@ import {
   readAdminSession,
   sessionFromAdmin,
 } from '#/server/session.server'
+import { getServerEnv } from '#/server/env.server'
 
-function adminPasswordConfigured(): boolean {
-  return Boolean(process.env.ADMIN_PASSWORD?.trim())
+async function adminPasswordConfigured(): Promise<boolean> {
+  return Boolean(await getServerEnv('ADMIN_PASSWORD'))
 }
 
-function passwordMatches(input: string): boolean {
-  const expected = process.env.ADMIN_PASSWORD?.trim() ?? ''
+async function passwordMatches(input: string): Promise<boolean> {
+  const expected = (await getServerEnv('ADMIN_PASSWORD')) ?? ''
   if (!expected) return false
   if (input.length !== expected.length) return false
   let out = 0
@@ -72,11 +73,11 @@ export async function loginAdmin(input: {
   email: string
   password: string
 }): Promise<AdminSession> {
-  if (!adminPasswordConfigured()) {
+  if (!(await adminPasswordConfigured())) {
     throw new Error('ADMIN_PASSWORD is not configured on the server')
   }
   const admin = await findAdminByEmail(input.email)
-  const ok = Boolean(admin) && passwordMatches(input.password)
+  const ok = Boolean(admin) && (await passwordMatches(input.password))
   if (!ok || !admin) {
     throw new Error('Invalid email or password')
   }

@@ -42,9 +42,15 @@ function mapAdmin(row: Record<string, unknown>): AdminUser {
   }
 }
 
-function envSuperEmail(): string | null {
-  const e = process.env.SUPER_ADMIN_EMAIL?.trim()
-  return e ? normalizeEmail(e) : null
+async function envSuperEmailAsync(): Promise<string | null> {
+  try {
+    const { getServerEnv } = await import('#/server/env.server')
+    const e = await getServerEnv('SUPER_ADMIN_EMAIL')
+    return e ? normalizeEmail(e) : null
+  } catch {
+    const e = process.env.SUPER_ADMIN_EMAIL?.trim()
+    return e ? normalizeEmail(e) : null
+  }
 }
 
 /** Resolve allowlisted admin by email (env super or DB/memory row). */
@@ -54,7 +60,7 @@ export async function findAdminByEmail(
   const normalized = normalizeEmail(email)
   if (!normalized) return null
 
-  const envSuper = envSuperEmail()
+  const envSuper = await envSuperEmailAsync()
   const db = await getDb()
 
   let row: AdminUser | null = null
@@ -96,7 +102,7 @@ export async function findAdminByEmail(
 }
 
 export async function listAdmins(): Promise<AdminUser[]> {
-  const envSuper = envSuperEmail()
+  const envSuper = await envSuperEmailAsync()
   const db = await getDb()
   const rows = !db
     ? memoryListAdmins()
@@ -143,7 +149,7 @@ export async function upsertAdmin(input: {
     throw new Error('Valid email required')
   }
 
-  const envSuper = envSuperEmail()
+  const envSuper = await envSuperEmailAsync()
   if (envSuper && email === envSuper) {
     throw new Error('Env super admin is managed via SUPER_ADMIN_EMAIL')
   }
@@ -207,7 +213,7 @@ export async function upsertAdmin(input: {
 
 export async function deleteAdmin(email: string): Promise<void> {
   const normalized = normalizeEmail(email)
-  const envSuper = envSuperEmail()
+  const envSuper = await envSuperEmailAsync()
   if (envSuper && normalized === envSuper) {
     throw new Error('Cannot remove the env super admin')
   }

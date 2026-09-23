@@ -10,14 +10,15 @@ import {
 } from '@tanstack/react-start/server'
 import type { AdminRole, AdminSession } from '#/data/adminTypes'
 import { defaultPermissions, parsePermissions } from '#/data/adminTypes'
+import { getServerEnv } from '#/server/env.server'
 
 const COOKIE = 'hastur_admin'
 const TTL_SEC = 60 * 60 * 24 * 14 // 14 days
 
-function sessionSecret(): string {
+async function sessionSecret(): Promise<string> {
   return (
-    process.env.ADMIN_SESSION_SECRET?.trim() ||
-    process.env.ADMIN_PASSWORD?.trim() ||
+    (await getServerEnv('ADMIN_SESSION_SECRET')) ||
+    (await getServerEnv('ADMIN_PASSWORD')) ||
     'hastur-dev-insecure-session'
   )
 }
@@ -25,7 +26,7 @@ function sessionSecret(): string {
 async function hmac(payload: string): Promise<string> {
   const key = await crypto.subtle.importKey(
     'raw',
-    new TextEncoder().encode(sessionSecret()),
+    new TextEncoder().encode(await sessionSecret()),
     { name: 'HMAC', hash: 'SHA-256' },
     false,
     ['sign'],
