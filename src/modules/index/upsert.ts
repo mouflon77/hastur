@@ -21,7 +21,7 @@ import {
   memoryNarrativeLaunchIds,
 } from '#/data/memory'
 import { mapLaunch, mapSignal } from '#/data/rows'
-import { enrichLaunchMetadata } from '#/modules/chain/enrich'
+import { enrichLaunchMetadata, preferLaunchMeta } from '#/modules/chain/enrich'
 import { clusterSignals } from '#/modules/ingest/cluster'
 import { matchLaunchesToNarrativeSmart } from '#/modules/index/match'
 import { scoreNarrative } from '#/modules/index/score'
@@ -152,16 +152,21 @@ export async function upsertLaunches(raw: RawLaunch[]): Promise<Launch[]> {
       [r.venue, r.address],
     )
     if (existing) {
+      const meta = preferLaunchMeta(r, {
+        name: String(existing.name ?? ''),
+        symbol: String(existing.symbol ?? ''),
+        address: r.address,
+      })
       await dbRun(
         db,
         `UPDATE launches SET name = ?, symbol = ?, uri = ?, chain = ? WHERE id = ?`,
-        [r.name, r.symbol, r.uri ?? null, r.chain, existing.id],
+        [meta.name, meta.symbol, r.uri ?? null, r.chain, existing.id],
       )
       out.push(
         mapLaunch({
           ...existing,
-          name: r.name,
-          symbol: r.symbol,
+          name: meta.name,
+          symbol: meta.symbol,
           uri: r.uri ?? null,
           chain: r.chain,
         }),

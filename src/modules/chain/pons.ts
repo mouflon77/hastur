@@ -97,7 +97,7 @@ async function fetchPonsFromDex(limit: number): Promise<RawLaunch[]> {
     }
   }
 
-  // Profiles without pairs yet — still index so Coins isn't empty.
+  // Profiles without pairs yet — still index; enrich will fill ticker later.
   for (const addr of addrs) {
     const key = addr.toLowerCase()
     if (byAddr.has(key)) continue
@@ -113,12 +113,11 @@ async function fetchPonsFromDex(limit: number): Promise<RawLaunch[]> {
     })
   }
 
-  return [...byAddr.values()]
-    .sort(
-      (a, b) =>
-        new Date(b.launched_at).getTime() - new Date(a.launched_at).getTime(),
-    )
-    .slice(0, limit)
+  const list = [...byAddr.values()].sort(
+    (a, b) =>
+      new Date(b.launched_at).getTime() - new Date(a.launched_at).getTime(),
+  )
+  return list.slice(0, limit)
 }
 
 async function fetchPonsFromAlchemy(lookbackBlocks: number): Promise<RawLaunch[]> {

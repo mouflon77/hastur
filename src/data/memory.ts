@@ -11,6 +11,7 @@ import type {
   RawSignal,
   Signal,
 } from '#/data/types'
+import { preferLaunchMeta } from '#/modules/chain/enrich'
 import { DEFAULT_MATCH_PROMPT } from '#/modules/index/matchBrief'
 
 /** In-memory store used when D1 is unavailable. */
@@ -173,8 +174,9 @@ export function memoryUpsertLaunches(raw: RawLaunch[]): Launch[] {
       (l) => l.venue === r.venue && l.address.toLowerCase() === r.address.toLowerCase(),
     )
     if (existing) {
-      existing.name = r.name
-      existing.symbol = r.symbol
+      const meta = preferLaunchMeta(r, existing)
+      existing.name = meta.name
+      existing.symbol = meta.symbol
       existing.uri = r.uri ?? null
       out.push(existing)
     } else {
