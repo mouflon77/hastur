@@ -4,14 +4,24 @@ import type { RawSignal } from '#/data/types'
 type TikTokVideo = Record<string, unknown>
 
 const DEFAULT_HOSTS = [
-  // Default: Creative Center Pro only — early hashtag momentum (~2 calls / refresh).
-  // Optional extras (separate RapidAPI subscriptions): Flai viral, api23 discover.
+  // Creative Center: Get Trending Keywords → Get Trending Videos by Keyword
   'tiktok-creative-center-api.p.rapidapi.com',
+  // Same Lundehund provider — keyword discover when Creative Center Trends are deprecated upstream
+  'tiktok-api23.p.rapidapi.com',
+]
+
+const LORE_SEED_KEYWORDS = [
+  'DCA',
+  'meme',
+  'viral',
+  'funny',
+  'capybara',
+  'aura',
 ]
 
 /**
  * Fan-out across configured RapidAPI TikTok hosts.
- * Default is Creative Center hashtags (early lore). Add Flai / api23 via env if subscribed.
+ * Creative Center path: trending keywords → videos by keyword (NOT ads).
  *
  * Env:
  *   RAPIDAPI_KEY
@@ -19,20 +29,39 @@ const DEFAULT_HOSTS = [
  *   RAPIDAPI_TIKTOK_HOST=single-host       (legacy fallback)
  */
 export async function fetchTikTokSignals(): Promise<RawSignal[]> {
-  const key = process.env.RAPIDAPI_KEY
+  const key = process.env.RAPIDAPI_KEY?.trim()
   if (!key) return []
 
   const hosts = resolveHosts()
   if (!hosts.length) return []
 
   const seeds = await fetchTrendSeeds().catch(() => ['viral', 'meme', 'funny'])
-  const keyword = seeds[0] ?? 'viral'
+  const keywords = mergeKeywords(seeds, LORE_SEED_KEYWORDS).slice(0, 6)
 
-  const batches = await Promise.all(
-    hosts.map((host) => fetchFromHost(host, key, keyword).catch(() => [] as RawSignal[])),
-  )
+  const batches: RawSignal[][] = []
+  for (const host of hosts) {
+    try {
+      batches.push(await fetchFromHost(host, key, keywords))
+    } catch {
+      batches.push([])
+    }
+  }
 
   return dedupeSignals(batches.flat()).slice(0, 40)
+}
+
+function mergeKeywords(a: string[], b: string[]): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const k of [...a, ...b]) {
+    const t = k.trim()
+    if (!t) continue
+    const key = t.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(t)
+  }
+  return out
 }
 
 function resolveHosts(): string[] {
@@ -56,36 +85,31 @@ function resolveHosts(): string[] {
 async function fetchFromHost(
   host: string,
   key: string,
-  keyword: string,
+  keywords: string[],
 ): Promise<RawSignal[]> {
   if (host.includes('tiktok-creative-center')) {
-    return fetchCreativeCenterHashtags(host, key)
+    return fetchCreativeCenterKeywordVideos(host, key, keywords)
   }
   if (host.includes('tiktok-most-trending-and-viral-content')) {
     const videos = await fetchJsonLists(host, key, [
       `/video?sorting=rise&days=1&order=desc&skip=0`,
       `/video?sorting=rate&days=1&order=desc&skip=0`,
-      `/sound?sorting=rise&days=1&order=desc&skip=0`,
     ])
     return videos.slice(0, 12).map((v, i) => mapVideo(v, i, 'viral-rise'))
   }
   if (host.includes('tiktok-api23') || host.includes('tikfly')) {
-    const videos = await fetchJsonLists(host, key, [
-      `/api/post/discover?keyword=${encodeURIComponent(keyword)}&page=1`,
-      `/api/search/video?keyword=${encodeURIComponent(keyword)}&cursor=0&search_id=0`,
-      `/api/post/discover?keyword=${encodeURIComponent(seedsFallback(keyword))}&page=1`,
-    ])
-    return videos.slice(0, 12).map((v, i) => mapVideo(v, i, 'discover'))
+    return fetchApi23KeywordVideos(host, key, keywords)
   }
   // Legacy scraper7-style
+  const kw = keywords[0] ?? 'viral'
   const videos = await fetchJsonLists(host, key, [
-    `/feed/search?keywords=${encodeURIComponent(keyword)}&count=12&region=US`,
+    `/feed/search?keywords=${encodeURIComponent(kw)}&count=12&region=US`,
   ])
   return videos.slice(0, 12).map((v, i) => mapVideo(v, i, 'search'))
 }
 
-function seedsFallback(keyword: string) {
-  return keyword.toLowerCase() === 'viral' ? 'funny' : 'viral'
+async function sleep(ms: number) {
+  await new Promise((r) => setTimeout(r, ms))
 }
 
 async function fetchJsonLists(
@@ -114,83 +138,11 @@ async function fetchJsonLists(
   return out
 }
 
-async function fetchCreativeCenterHashtags(
+async function rapidGet(
   host: string,
   key: string,
-): Promise<RawSignal[]> {
-  // Hashtag Trends: RapidAPI still lists these, but TikTok upstream often returns
-  // `{ msg: "deprecated", data: null }` — fall back to Top Ads when empty.
-  const paths = [
-    `/api/trending/hashtag?page=1&limit=20&period=7&country=US&sort_by=popular`,
-    `/api/trending/hashtag?page=1&limit=20&period=7&country=US&sort_by=popular&filter_by=new_on_board`,
-  ]
-  const rows: TikTokVideo[] = []
-  for (const path of paths) {
-    const res = await fetch(`https://${host}${path}`, {
-      headers: {
-        'x-rapidapi-key': key,
-        'x-rapidapi-host': host,
-        'Content-Type': 'application/json',
-      },
-      signal: AbortSignal.timeout(18000),
-    })
-    if (res.status === 429 || res.status === 403) break
-    if (!res.ok) continue
-    const json = (await res.json()) as unknown
-    rows.push(...extractHashtags(json))
-  }
-
-  if (rows.length) {
-    return rows.slice(0, 15).map((h, i) => mapCreativeCenterHashtag(h, i))
-  }
-
-  // Trends hashtags/videos currently return msg=deprecated upstream; Top Ads still works.
-  return fetchCreativeCenterAds(host, key)
-}
-
-function mapCreativeCenterHashtag(h: TikTokVideo, i: number): RawSignal {
-  const name = str(h.hashtag_name, h.hashtagName, h.name, h.title, h.challenges)
-    .replace(/^#/, '')
-  // Signed: cooling ranks (negative) pull engagement down so 5m series can peak then fall.
-  const rankDiff = signedNum(h.rank_diff, h.rankDiff, h.rank_diff_str)
-  const views = num(h.video_views, h.videoViews, h.views, h.totalViews)
-  const posts = num(
-    h.publish_cnt,
-    h.publishCnt,
-    h.video_count,
-    h.videoCount,
-    h.posts,
-  )
-  const label = name ? `#${name}` : `hashtag-${i}`
-  const momentum =
-    rankDiff > 0
-      ? `rising (+${rankDiff} ranks)`
-      : rankDiff < 0
-        ? `cooling (${rankDiff} ranks)`
-        : 'stable'
-  const body = `TikTok hashtag ${label} is ${momentum} on Creative Center — early narrative seed.`
-  const engagement = Math.max(
-    1,
-    posts * 0.02 + views / 500_000 + rankDiff * 40 + 80,
-  )
-  return {
-    source: 'tiktok',
-    source_id: `cc-hashtag-${name || i}`,
-    body,
-    url: name ? `https://www.tiktok.com/tag/${encodeURIComponent(name)}` : null,
-    entities: extractEntities(`${label} ${body}`),
-    engagement,
-    occurred_at: new Date().toISOString(),
-  }
-}
-
-/** Creative Center Top Ads — still live while Trends hashtags return deprecated. */
-async function fetchCreativeCenterAds(
-  host: string,
-  key: string,
-): Promise<RawSignal[]> {
-  const path =
-    `/api/trending/ads?page=1&order_by=ctr&limit=20&country=US&period=7`
+  path: string,
+): Promise<{ ok: boolean; status: number; json: unknown }> {
   const res = await fetch(`https://${host}${path}`, {
     headers: {
       'x-rapidapi-key': key,
@@ -199,65 +151,130 @@ async function fetchCreativeCenterAds(
     },
     signal: AbortSignal.timeout(18000),
   })
-  if (!res.ok) return []
-  const json = (await res.json()) as unknown
-  const materials = extractAds(json)
-  return materials.slice(0, 15).map((ad, i) => {
-    const title = str(ad.ad_title, ad.title, ad.name, ad.desc)
-    const brand = str(ad.brand_name, ad.brandName, ad.advertiser)
-    const likes = num(ad.like, ad.likes, ad.like_cnt)
-    const ctr = num(ad.ctr)
-    const id = str(ad.id, ad.ad_id, ad.material_id) || String(i)
-    const label = title || `ad-${i}`
-    const body = brand
-      ? `TikTok Creative Center top ad: “${label}” (${brand}) — high-CTR creative heat.`
-      : `TikTok Creative Center top ad: “${label}” — high-CTR creative heat.`
-    return {
-      source: 'tiktok' as const,
-      source_id: `cc-ad-${id}`,
-      body,
-      url: null,
-      entities: extractEntities(`${label} ${brand} ${body}`),
-      engagement: Math.max(1, likes * 0.5 + ctr * 200 + 60),
-      occurred_at: new Date().toISOString(),
-    }
-  })
-}
-
-function isDeprecatedPayload(json: unknown): boolean {
-  if (!json || typeof json !== 'object') return false
-  const msg = String((json as { msg?: unknown }).msg ?? '').toLowerCase()
-  return msg.includes('deprecated')
-}
-
-function extractAds(json: unknown): TikTokVideo[] {
-  if (!json || typeof json !== 'object') return []
-  const root = json as Record<string, unknown>
-  const data = root.data
-  if (data && typeof data === 'object') {
-    const d = data as Record<string, unknown>
-    for (const k of ['materials', 'list', 'ads', 'items', 'rows']) {
-      if (Array.isArray(d[k])) return d[k] as TikTokVideo[]
-    }
+  if (res.status === 429 || res.status === 403) {
+    return { ok: false, status: res.status, json: null }
   }
+  if (!res.ok) return { ok: false, status: res.status, json: null }
+  const json = (await res.json()) as unknown
+  return { ok: true, status: res.status, json }
+}
+
+/**
+ * Creative Center Pro — Get Trending Keywords → Get Trending Videos by Keyword.
+ * Never uses Top Ads. If Trends return upstream `deprecated`, returns [] so api23 can fill.
+ */
+async function fetchCreativeCenterKeywordVideos(
+  host: string,
+  key: string,
+  seedKeywords: string[],
+): Promise<RawSignal[]> {
+  const trending = await fetchTrendingKeywords(host, key)
+  const keywords = mergeKeywords(trending, seedKeywords).slice(0, 5)
+  if (!keywords.length) return []
+
+  const out: RawSignal[] = []
+  for (const keyword of keywords) {
+    // Stay under Creative Center PRO 3 req/s
+    await sleep(400)
+    const videos = await fetchVideosByKeyword(host, key, keyword)
+    if (!videos.length) continue
+    for (let i = 0; i < videos.length && i < 8; i++) {
+      out.push(mapVideo(videos[i]!, out.length + i, `kw:${keyword}`))
+    }
+    if (out.length >= 24) break
+  }
+  return out
+}
+
+async function fetchTrendingKeywords(
+  host: string,
+  key: string,
+): Promise<string[]> {
+  const path = `/api/trending/keyword?page=1&limit=20&period=7&country=US`
+  const { ok, json } = await rapidGet(host, key, path)
+  if (!ok || !json || isDeprecatedPayload(json)) return []
+  return extractKeywordNames(json)
+}
+
+async function fetchVideosByKeyword(
+  host: string,
+  key: string,
+  keyword: string,
+): Promise<TikTokVideo[]> {
+  const path =
+    `/api/trending/keyword/posts?page=1&limit=10&period=7&country=US&keyword=${encodeURIComponent(keyword)}`
+  const { ok, json } = await rapidGet(host, key, path)
+  if (!ok || !json || isDeprecatedPayload(json)) return []
   return extractRows(json)
 }
 
-function extractHashtags(json: unknown): TikTokVideo[] {
+/** Lundehund TikTok API23 — keyword discover + search (real video posts). */
+async function fetchApi23KeywordVideos(
+  host: string,
+  key: string,
+  keywords: string[],
+): Promise<RawSignal[]> {
+  const out: RawSignal[] = []
+  for (const keyword of keywords.slice(0, 4)) {
+    await sleep(350)
+    const videos = await fetchJsonLists(host, key, [
+      `/api/post/discover?keyword=${encodeURIComponent(keyword)}&page=1`,
+      `/api/search/video?keyword=${encodeURIComponent(keyword)}&cursor=0&search_id=0`,
+    ])
+    for (let i = 0; i < videos.length && i < 8; i++) {
+      out.push(mapVideo(videos[i]!, out.length + i, `discover:${keyword}`))
+    }
+    if (out.length >= 24) break
+  }
+  return out
+}
+
+function extractKeywordNames(json: unknown): string[] {
+  const rows = extractKeywordRows(json)
+  const names: string[] = []
+  for (const row of rows) {
+    const name = str(
+      row.keyword,
+      row.keyword_name,
+      row.keywordName,
+      row.name,
+      row.title,
+      row.query,
+      row.text,
+    )
+    if (name) names.push(name)
+  }
+  return names
+}
+
+function extractKeywordRows(json: unknown): TikTokVideo[] {
   if (!json || typeof json !== 'object') return []
   const root = json as Record<string, unknown>
   const data = root.data
   if (Array.isArray(data)) return data as TikTokVideo[]
   if (data && typeof data === 'object') {
     const d = data as Record<string, unknown>
-    for (const k of ['list', 'hashtags', 'items', 'challenge_list', 'itemList']) {
+    for (const k of [
+      'list',
+      'keywords',
+      'keyword_list',
+      'items',
+      'rows',
+      'materials',
+    ]) {
       if (Array.isArray(d[k])) return d[k] as TikTokVideo[]
     }
   }
-  for (const k of ['list', 'hashtags', 'items']) {
+  for (const k of ['list', 'keywords', 'items']) {
     if (Array.isArray(root[k])) return root[k] as TikTokVideo[]
   }
   return extractRows(json)
+}
+
+function isDeprecatedPayload(json: unknown): boolean {
+  if (!json || typeof json !== 'object') return false
+  const msg = String((json as { msg?: unknown }).msg ?? '').toLowerCase()
+  return msg.includes('deprecated')
 }
 
 function extractRows(json: unknown): TikTokVideo[] {
@@ -304,18 +321,6 @@ function num(...vals: unknown[]): number {
   for (const v of vals) {
     const n = typeof v === 'number' ? v : Number(String(v).replace(/[^\d.-]/g, ''))
     if (Number.isFinite(n) && n !== 0) return n
-  }
-  return 0
-}
-
-/** Like num(), but keeps zeros and negatives (rank cooling). */
-function signedNum(...vals: unknown[]): number {
-  for (const v of vals) {
-    if (typeof v === 'number' && Number.isFinite(v)) return v
-    if (typeof v === 'string' && v.trim()) {
-      const n = Number(v.replace(/[^\d.-]/g, ''))
-      if (Number.isFinite(n)) return n
-    }
   }
   return 0
 }
@@ -416,24 +421,24 @@ function dedupeSignals(signals: RawSignal[]): RawSignal[] {
   return out.sort((a, b) => (b.engagement ?? 0) - (a.engagement ?? 0))
 }
 
-/** Hosts we recommend. Default plan = Creative Center Pro only. */
+/** Hosts we recommend. Creative Center keywords + api23 for real video posts. */
 export const TIKTOK_HOST_RECOMMENDATIONS = [
   {
     host: 'tiktok-creative-center-api.p.rapidapi.com',
-    role: 'hashtag momentum (default)',
-    why: 'Creative Center Pro. Hashtag Trends may be deprecated upstream; we fall back to Top Ads. Optional: add viral-content host for real clips.',
+    role: 'trending keywords → videos by keyword',
+    why: 'Get Trending Keywords + Get Trending Videos by Keyword. TikTok upstream may return deprecated — then api23 fills.',
+    required: true,
+  },
+  {
+    host: 'tiktok-api23.p.rapidapi.com',
+    role: 'keyword discover / search videos (required while Trends deprecated)',
+    why: 'Same Lundehund provider. Real TikTok posts by keyword when Creative Center Trends return deprecated.',
     required: true,
   },
   {
     host: 'tiktok-most-trending-and-viral-content.p.rapidapi.com',
     role: 'viral / daily rise (optional)',
-    why: 'Fastest-growing already-tracked videos + sounds. Late confirmation, not default.',
-    required: false,
-  },
-  {
-    host: 'tiktok-api23.p.rapidapi.com',
-    role: 'discover / keyword (optional)',
-    why: 'Keyword discover + search — messier mid-funnel clips. Extra subscription.',
+    why: 'Fastest-growing already-tracked videos. Extra Flai subscription.',
     required: false,
   },
 ] as const
@@ -497,14 +502,14 @@ function resolveHostsIncludingSkipped(): string[] {
 
 function probePath(host: string): string {
   if (host.includes('creative-center')) {
-    // Trends hashtags return deprecated upstream; Top Ads is the live probe.
-    return `/api/trending/ads?page=1&order_by=ctr&limit=5&country=US&period=7`
+    // Get Trending Keywords — NOT ads
+    return `/api/trending/keyword?page=1&limit=5&period=7&country=US`
   }
   if (host.includes('tiktok-most-trending')) {
     return `/video?sorting=rise&days=1&order=desc&skip=0`
   }
   if (host.includes('tiktok-api23') || host.includes('tikfly')) {
-    return `/api/post/discover?keyword=funny&page=1`
+    return `/api/post/discover?keyword=DCA&page=1`
   }
   return `/feed/search?keywords=funny&count=5&region=US`
 }
@@ -623,7 +628,8 @@ export async function probeTikTokHosts(): Promise<{
         const json = await res.json().catch(() => null)
         if (json && isDeprecatedPayload(json)) {
           rows = 0
-          note = 'Upstream deprecated (Trends) — ads fallback used on refresh'
+          note =
+            'Upstream deprecated (Trends) — subscribe tiktok-api23 for keyword videos'
         } else {
           rows = json ? countRows(json) : 0
           if (rows === 0 && json && typeof json === 'object') {
