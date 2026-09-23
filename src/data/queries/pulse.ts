@@ -1,4 +1,4 @@
-import { getSupabase } from '#/data/server'
+import { dbAll, dbFirst, dbRun, getDb, inClause, nowIso } from '#/data/db'
 import {
   memoryGetSettings,
   memoryListFeed,
@@ -6,6 +6,7 @@ import {
   memoryListPulse,
   memoryUpdateSettings,
 } from '#/data/memory'
+import { mapLaunch, mapNarrative, mapSettings, mapSignal } from '#/data/rows'
 import { isDemoLaunch } from '#/modules/index/demoLaunch'
 import type {
   CoinRow,
@@ -17,74 +18,72 @@ import type {
 
 function stripDemoLaunches(launches: Launch[]): Launch[] {
   const live = launches.filter((l) => !isDemoLaunch(l))
-  // If Alchemy is live we never show demos; if only demos exist, show nothing.
   if (process.env.ALCHEMY_API_KEY) return live
   return live.length ? live : launches
 }
 
 export async function getPulseBoard(): Promise<NarrativeCard[]> {
-  const sb = getSupabase()
-  if (!sb) {
+  const db = await getDb()
+  if (!db) {
     return memoryListPulse().map((n) => ({
       ...n,
       launches: stripDemoLaunches(n.launches),
     }))
   }
 
-  const { data: narratives, error } = await sb
-    .from('narratives')
-    .select('*')
-    .order('lore_score', { ascending: false })
-    .order('attention', { ascending: false })
-    .limit(40)
+  const narratives = (
+    await dbAll(
+      db,
+      `SELECT * FROM narratives
+       ORDER BY lore_score DESC, attention DESC
+       LIMIT 40`,
+    )
+  ).map(mapNarrative)
 
-  if (error || !narratives) return []
-
+  if (!narratives.length) return []
   const ids = narratives.map((n) => n.id)
-  if (ids.length === 0) return []
+  const { sql: inSql, binds } = inClause(ids)
 
-  const { data: nSignals } = await sb
-    .from('narrative_signals')
-    .select('narrative_id, signal_id')
-    .in('narrative_id', ids)
-
-  let linkRows: Array<{
+  const nSignals = await dbAll<{ narrative_id: string; signal_id: string }>(
+    db,
+    `SELECT narrative_id, signal_id FROM narrative_signals WHERE narrative_id IN ${inSql}`,
+    binds,
+  )
+  const linkRows = await dbAll<{
     narrative_id: string
     launch_id: string
-    pinned?: boolean
-  }> = []
-  {
-    const withPinned = await sb
-      .from('narrative_launches')
-      .select('narrative_id, launch_id, pinned')
-      .in('narrative_id', ids)
-    if (withPinned.error && /pinned/i.test(withPinned.error.message)) {
-      const fallback = await sb
-        .from('narrative_launches')
-        .select('narrative_id, launch_id')
-        .in('narrative_id', ids)
-      linkRows = fallback.data ?? []
-    } else {
-      linkRows = withPinned.data ?? []
-    }
-  }
+    pinned: number
+  }>(
+    db,
+    `SELECT narrative_id, launch_id, pinned FROM narrative_launches WHERE narrative_id IN ${inSql}`,
+    binds,
+  )
 
-  const signalIds = [...new Set((nSignals ?? []).map((x) => x.signal_id))]
+  const signalIds = [...new Set(nSignals.map((x) => x.signal_id))]
   const launchIds = [...new Set(linkRows.map((x) => x.launch_id))]
 
-  const [{ data: signals }, { data: launches }] = await Promise.all([
-    signalIds.length
-      ? sb.from('signals').select('id, source, source_id').in('id', signalIds)
-      : Promise.resolve({
-          data: [] as { id: string; source: string; source_id: string }[],
-        }),
-    launchIds.length
-      ? sb.from('launches').select('*').in('id', launchIds)
-      : Promise.resolve({ data: [] as Launch[] }),
-  ])
+  const signals = signalIds.length
+    ? (
+        await dbAll(
+          db,
+          `SELECT id, source, source_id FROM signals WHERE id IN ${inClause(signalIds).sql}`,
+          signalIds,
+        )
+      ).map((r) => ({
+        id: String(r.id),
+        source: r.source as NarrativeCard['sources'][number],
+        source_id: String(r.source_id),
+      }))
+    : []
+
+  const launches = launchIds.length
+    ? (await dbAll(db, `SELECT * FROM launches WHERE id IN ${inClause(launchIds).sql}`, launchIds)).map(
+        mapLaunch,
+      )
+    : []
 
   return narratives.map((n) => {
-    const sIds = (nSignals ?? [])
+    const sIds = nSignals
       .filter((x) => x.narrative_id === n.id)
       .map((x) => x.signal_id)
     const links = linkRows.filter((x) => x.narrative_id === n.id)
@@ -92,7 +91,7 @@ export async function getPulseBoard(): Promise<NarrativeCard[]> {
       links.map((x) => [x.launch_id, Boolean(x.pinned)]),
     )
     const lIds = links.map((x) => x.launch_id)
-    const linked = (signals ?? []).filter((s) => sIds.includes(s.id))
+    const linked = signals.filter((s) => sIds.includes(s.id))
     const sources = [...new Set(linked.map((s) => s.source))] as NarrativeCard['sources']
     const source_meta = sources.map((source) => ({
       source,
@@ -103,21 +102,19 @@ export async function getPulseBoard(): Promise<NarrativeCard[]> {
     return {
       ...n,
       launches: stripDemoLaunches(
-        (launches ?? [])
+        launches
           .filter((l) => lIds.includes(l.id))
           .map((l) => ({ ...l, pinned: pinnedById.get(l.id) ?? false })),
       ),
       sources,
       source_meta,
-    } as NarrativeCard
+    }
   })
 }
 
-/** Real launches with any matched narratives (Coins tab). */
 export async function getCoinsBoard(): Promise<CoinRow[]> {
-  const sb = getSupabase()
-
-  if (!sb) {
+  const db = await getDb()
+  if (!db) {
     const launches = stripDemoLaunches(memoryListLaunches())
     const narratives = memoryListPulse()
     return launches
@@ -133,33 +130,36 @@ export async function getCoinsBoard(): Promise<CoinRow[]> {
       }))
   }
 
-  const { data: launches } = await sb
-    .from('launches')
-    .select('*')
-    .order('launched_at', { ascending: false })
-    .limit(80)
+  const launches = stripDemoLaunches(
+    (
+      await dbAll(
+        db,
+        `SELECT * FROM launches ORDER BY launched_at DESC LIMIT 80`,
+      )
+    ).map(mapLaunch),
+  )
+  if (!launches.length) return []
 
-  const real = stripDemoLaunches((launches as Launch[]) ?? [])
-  if (!real.length) return []
+  const ids = launches.map((l) => l.id)
+  const links = await dbAll<{ narrative_id: string; launch_id: string }>(
+    db,
+    `SELECT narrative_id, launch_id FROM narrative_launches WHERE launch_id IN ${inClause(ids).sql}`,
+    ids,
+  )
+  const narrativeIds = [...new Set(links.map((x) => x.narrative_id))]
+  const narratives = narrativeIds.length
+    ? await dbAll<{ id: string; title: string; attention: number }>(
+        db,
+        `SELECT id, title, attention FROM narratives WHERE id IN ${inClause(narrativeIds).sql}`,
+        narrativeIds,
+      )
+    : []
 
-  const ids = real.map((l) => l.id)
-  const { data: links } = await sb
-    .from('narrative_launches')
-    .select('narrative_id, launch_id')
-    .in('launch_id', ids)
-
-  const narrativeIds = [...new Set((links ?? []).map((x) => x.narrative_id))]
-  const { data: narratives } = narrativeIds.length
-    ? await sb.from('narratives').select('id, title, attention').in('id', narrativeIds)
-    : { data: [] as Array<{ id: string; title: string; attention: number }> }
-
-  return real.map((l) => {
-    const nIds = (links ?? [])
-      .filter((x) => x.launch_id === l.id)
-      .map((x) => x.narrative_id)
+  return launches.map((l) => {
+    const nIds = links.filter((x) => x.launch_id === l.id).map((x) => x.narrative_id)
     return {
       ...l,
-      narratives: (narratives ?? [])
+      narratives: narratives
         .filter((n) => nIds.includes(n.id))
         .map((n) => ({
           id: n.id,
@@ -171,94 +171,103 @@ export async function getCoinsBoard(): Promise<CoinRow[]> {
 }
 
 export async function getFeedTape(): Promise<FeedItem[]> {
-  const sb = getSupabase()
-  if (!sb) return memoryListFeed()
+  const db = await getDb()
+  if (!db) return memoryListFeed()
 
-  const { data: signals, error } = await sb
-    .from('signals')
-    .select('*')
-    .order('occurred_at', { ascending: false })
-    .limit(80)
+  const signals = (
+    await dbAll(
+      db,
+      `SELECT * FROM signals ORDER BY occurred_at DESC LIMIT 80`,
+    )
+  ).map(mapSignal)
 
-  if (error || !signals) return []
-
+  if (!signals.length) return []
   const signalIds = signals.map((s) => s.id)
-  const { data: nSignals } = await sb
-    .from('narrative_signals')
-    .select('narrative_id, signal_id')
-    .in('signal_id', signalIds)
-
-  const narrativeIds = [...new Set((nSignals ?? []).map((x) => x.narrative_id))]
-  const [{ data: narratives }, { data: nLaunches }] = await Promise.all([
-    narrativeIds.length
-      ? sb.from('narratives').select('id, title').in('id', narrativeIds)
-      : Promise.resolve({ data: [] as { id: string; title: string }[] }),
-    narrativeIds.length
-      ? sb
-          .from('narrative_launches')
-          .select('narrative_id, launch_id')
-          .in('narrative_id', narrativeIds)
-      : Promise.resolve({
-          data: [] as { narrative_id: string; launch_id: string }[],
-        }),
-  ])
-
-  const launchIds = [...new Set((nLaunches ?? []).map((x) => x.launch_id))]
-  const { data: launches } = launchIds.length
-    ? await sb.from('launches').select('*').in('id', launchIds)
-    : { data: [] as Launch[] }
+  const nSignals = await dbAll<{ narrative_id: string; signal_id: string }>(
+    db,
+    `SELECT narrative_id, signal_id FROM narrative_signals WHERE signal_id IN ${inClause(signalIds).sql}`,
+    signalIds,
+  )
+  const narrativeIds = [...new Set(nSignals.map((x) => x.narrative_id))]
+  const narratives = narrativeIds.length
+    ? await dbAll<{ id: string; title: string }>(
+        db,
+        `SELECT id, title FROM narratives WHERE id IN ${inClause(narrativeIds).sql}`,
+        narrativeIds,
+      )
+    : []
+  const nLaunches = narrativeIds.length
+    ? await dbAll<{ narrative_id: string; launch_id: string }>(
+        db,
+        `SELECT narrative_id, launch_id FROM narrative_launches WHERE narrative_id IN ${inClause(narrativeIds).sql}`,
+        narrativeIds,
+      )
+    : []
+  const launchIds = [...new Set(nLaunches.map((x) => x.launch_id))]
+  const launches = launchIds.length
+    ? (await dbAll(db, `SELECT * FROM launches WHERE id IN ${inClause(launchIds).sql}`, launchIds)).map(
+        mapLaunch,
+      )
+    : []
 
   return signals.map((s) => {
-    const narrativeId = (nSignals ?? []).find((x) => x.signal_id === s.id)
-      ?.narrative_id
-    const narrative = (narratives ?? []).find((n) => n.id === narrativeId)
+    const narrativeId = nSignals.find((x) => x.signal_id === s.id)?.narrative_id
+    const narrative = narratives.find((n) => n.id === narrativeId)
     const lIds = narrative
-      ? (nLaunches ?? [])
-          .filter((x) => x.narrative_id === narrative.id)
-          .map((x) => x.launch_id)
+      ? nLaunches.filter((x) => x.narrative_id === narrative.id).map((x) => x.launch_id)
       : []
     return {
       ...s,
-      entities: s.entities ?? [],
-      launches: stripDemoLaunches(
-        (launches ?? []).filter((l) => lIds.includes(l.id)),
-      ),
+      launches: stripDemoLaunches(launches.filter((l) => lIds.includes(l.id))),
       narrative_title: narrative?.title ?? null,
-    } as FeedItem
+    }
   })
 }
 
 export async function getSettings(): Promise<LifecycleSettings> {
-  const sb = getSupabase()
-  if (!sb) return memoryGetSettings()
-  const { data } = await sb
-    .from('lifecycle_settings')
-    .select('*')
-    .eq('id', 1)
-    .maybeSingle()
-  return (data as LifecycleSettings) ?? memoryGetSettings()
+  const db = await getDb()
+  if (!db) return memoryGetSettings()
+  const row = await dbFirst(db, `SELECT * FROM lifecycle_settings WHERE id = 1`)
+  return row ? mapSettings(row) : memoryGetSettings()
 }
 
 export async function updateSettings(
   patch: Partial<Omit<LifecycleSettings, 'id' | 'updated_at'>>,
 ): Promise<LifecycleSettings> {
-  const sb = getSupabase()
-  if (!sb) return memoryUpdateSettings(patch)
-  const { data, error } = await sb
-    .from('lifecycle_settings')
-    .update({ ...patch, updated_at: new Date().toISOString() })
-    .eq('id', 1)
-    .select('*')
-    .single()
-  if (error || !data) throw new Error(error?.message ?? 'Failed to update settings')
-  return data as LifecycleSettings
+  const db = await getDb()
+  if (!db) return memoryUpdateSettings(patch)
+
+  const current = await getSettings()
+  const next = {
+    ath_multiple: patch.ath_multiple ?? current.ath_multiple,
+    dust_drawdown_pct: patch.dust_drawdown_pct ?? current.dust_drawdown_pct,
+    dust_idle_hours: patch.dust_idle_hours ?? current.dust_idle_hours,
+    dust_max_mcap_usd: patch.dust_max_mcap_usd ?? current.dust_max_mcap_usd,
+    tick_interval_minutes:
+      patch.tick_interval_minutes ?? current.tick_interval_minutes,
+    updated_at: nowIso(),
+  }
+  await dbRun(
+    db,
+    `UPDATE lifecycle_settings SET
+      ath_multiple = ?, dust_drawdown_pct = ?, dust_idle_hours = ?,
+      dust_max_mcap_usd = ?, tick_interval_minutes = ?, updated_at = ?
+     WHERE id = 1`,
+    [
+      next.ath_multiple,
+      next.dust_drawdown_pct,
+      next.dust_idle_hours,
+      next.dust_max_mcap_usd,
+      next.tick_interval_minutes,
+      next.updated_at,
+    ],
+  )
+  return { id: 1, ...next }
 }
 
 export async function listLaunches(): Promise<Launch[]> {
-  const sb = getSupabase()
-  if (!sb) return stripDemoLaunches(memoryListLaunches())
-  const { data } = await sb.from('launches').select('*').order('launched_at', {
-    ascending: false,
-  })
-  return stripDemoLaunches((data as Launch[]) ?? [])
+  const db = await getDb()
+  if (!db) return stripDemoLaunches(memoryListLaunches())
+  const rows = await dbAll(db, `SELECT * FROM launches ORDER BY launched_at DESC`)
+  return stripDemoLaunches(rows.map(mapLaunch))
 }

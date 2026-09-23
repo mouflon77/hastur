@@ -1,0 +1,90 @@
+import { asBool, asNumber, parseJsonArray } from '#/data/db'
+import type {
+  Launch,
+  LifecycleSettings,
+  MatchExample,
+  MatchExampleLabel,
+  Narrative,
+  Signal,
+  SignalSource,
+  Venue,
+} from '#/data/types'
+
+export function mapLaunch(row: Record<string, unknown>): Launch {
+  return {
+    id: String(row.id),
+    venue: row.venue as Venue,
+    chain: String(row.chain),
+    address: String(row.address),
+    name: String(row.name),
+    symbol: String(row.symbol),
+    uri: row.uri == null ? null : String(row.uri),
+    lifecycle_stage: row.lifecycle_stage as Launch['lifecycle_stage'],
+    launched_at: String(row.launched_at),
+    graduated_at: row.graduated_at == null ? null : String(row.graduated_at),
+    ath_usd: asNumber(row.ath_usd),
+    ath_at: row.ath_at == null ? null : String(row.ath_at),
+    dust_at: row.dust_at == null ? null : String(row.dust_at),
+    first_price_usd: asNumber(row.first_price_usd),
+    final_price_usd: asNumber(row.final_price_usd),
+    final_mcap_usd: asNumber(row.final_mcap_usd),
+  }
+}
+
+export function mapSignal(row: Record<string, unknown>): Signal {
+  return {
+    id: String(row.id),
+    source: row.source as SignalSource,
+    source_id: String(row.source_id),
+    body: String(row.body),
+    url: row.url == null ? null : String(row.url),
+    entities: parseJsonArray(row.entities),
+    engagement: Number(row.engagement) || 0,
+    occurred_at: String(row.occurred_at),
+  }
+}
+
+export function mapNarrative(row: Record<string, unknown>): Narrative {
+  return {
+    id: String(row.id),
+    slug: String(row.slug),
+    title: String(row.title),
+    thesis: String(row.thesis),
+    category: row.category as Narrative['category'],
+    stage: row.stage as Narrative['stage'],
+    attention: Number(row.attention) || 0,
+    gap: Number(row.gap) || 0,
+    velocity: Number(row.velocity) || 0,
+    lore_score: Number(row.lore_score) || 0,
+    lore_type: row.lore_type == null ? null : String(row.lore_type),
+    coin_hook: row.coin_hook == null ? null : String(row.coin_hook),
+    updated_at: String(row.updated_at),
+  }
+}
+
+export function mapSettings(row: Record<string, unknown>): LifecycleSettings {
+  return {
+    id: 1,
+    ath_multiple: Number(row.ath_multiple) || 2,
+    dust_drawdown_pct: Number(row.dust_drawdown_pct) || 90,
+    dust_idle_hours: Number(row.dust_idle_hours) || 24,
+    dust_max_mcap_usd: Number(row.dust_max_mcap_usd) || 1000,
+    tick_interval_minutes: Number(row.tick_interval_minutes) || 15,
+    updated_at: String(row.updated_at),
+  }
+}
+
+export function mapMatchExample(row: Record<string, unknown>): MatchExample {
+  return {
+    id: String(row.id),
+    label: (row.label === 'bad' ? 'bad' : 'good') as MatchExampleLabel,
+    lore_text: String(row.lore_text ?? ''),
+    coin_symbol: String(row.coin_symbol ?? ''),
+    coin_name: String(row.coin_name ?? ''),
+    coin_address: row.coin_address == null ? null : String(row.coin_address),
+    understanding:
+      row.understanding == null ? null : String(row.understanding),
+    note: row.note == null ? null : String(row.note),
+    created_at: String(row.created_at ?? new Date().toISOString()),
+  }
+}
