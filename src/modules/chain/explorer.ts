@@ -1,11 +1,15 @@
 import type { Launch } from '#/data/types'
 
 export type LaunchExplorer = {
-  label: 'Solscan' | 'Robinscan'
+  /** Trading platform label (FOMO). */
+  label: 'FOMO'
   url: string
 }
 
-/** Explorer link for a launch CA — Solscan (Solana) or Robinscan (Robinhood). */
+/**
+ * Open the coin on FOMO (trade UI) — Solana pump.fun mints and Robinhood/Pons.
+ * Replaces block explorers so the CA goes straight to the trading platform.
+ */
 export function getLaunchExplorer(
   launch: Pick<Launch, 'address' | 'chain' | 'venue'>,
 ): LaunchExplorer | null {
@@ -14,8 +18,8 @@ export function getLaunchExplorer(
 
   if (launch.chain === 'solana' || launch.venue === 'pumpfun') {
     return {
-      label: 'Solscan',
-      url: `https://solscan.io/token/${address}`,
+      label: 'FOMO',
+      url: `https://fomo.family/sol/${address}`,
     }
   }
 
@@ -24,10 +28,9 @@ export function getLaunchExplorer(
     launch.venue === 'pons' ||
     address.startsWith('0x')
   ) {
-    // Prefer /address — /token 404s until Robinscan indexes the ERC-20.
     return {
-      label: 'Robinscan',
-      url: `https://robinscan.io/address/${address.toLowerCase()}`,
+      label: 'FOMO',
+      url: `https://fomo.family/rh/${address.toLowerCase()}`,
     }
   }
 

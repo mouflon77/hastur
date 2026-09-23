@@ -6,7 +6,7 @@ import {
 import { cn } from '#/lib/cn'
 import type { Launch } from '#/data/types'
 
-/** Truncated CA → Solscan / Robinscan; hover shows full address + explorer. */
+/** Truncated CA → FOMO (Solana / Robinhood); hover shows full address. */
 export function ContractLink({
   launch,
   className,
