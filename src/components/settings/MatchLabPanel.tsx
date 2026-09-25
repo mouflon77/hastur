@@ -246,7 +246,7 @@ export function MatchLabPanel({ initial }: { initial: MatchBrain }) {
       <div>
         <h2 className="text-sm font-semibold tracking-tight">Match lab · lore ↔ coins</h2>
         <p className="mt-1 max-w-2xl text-xs text-muted-foreground">
-          Rules + Gemini score TikTok/news lore against pump.fun / Pons mints. Teach with
+          Rules + Gemini score X/news lore against pump.fun / Pons mints. Teach with
           CA + notes; Gemini drafts a one-line understanding for you to approve.
         </p>
       </div>
@@ -390,7 +390,7 @@ export function MatchLabPanel({ initial }: { initial: MatchBrain }) {
           <textarea
             value={customLore}
             onChange={(e) => setCustomLore(e.target.value)}
-            placeholder="Paste TikTok hashtag / lore text…"
+            placeholder="Paste lore / post text…"
             rows={3}
             className="mt-3 w-full rounded-2xl border border-white/10 bg-black/40 px-4 py-3 text-sm outline-none focus:border-brand"
           />

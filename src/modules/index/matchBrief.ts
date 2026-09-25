@@ -3,7 +3,7 @@
  * Editable in Settings. Lines starting with ALIAS / BOOST / BLOCK are machine-read.
  */
 export const DEFAULT_MATCH_PROMPT = `# Hastur match brief
-Goal: link TikTok / news lore to real pump.fun or Pons coins — only when a trencher
+Goal: link X / news lore to real pump.fun or Pons coins — only when a trencher
 would agree the coin is *that* story.
 
 ## Core rules
@@ -14,8 +14,8 @@ would agree the coin is *that* story.
 4. Never attach a mint because both sides say "viral", "culture", "news", or "phrase".
 5. One coin must not glue onto every narrative — prefer no match over a weak one.
 
-## How TikTok feeds into this
-- Creative Center hashtags / hooks become the narrative coin_hook and title.
+## How social lore feeds into this
+- X posts and news hooks become the narrative coin_hook and title.
 - We match that text against indexed launch name + symbol from DexScreener / chain.
 - Rematch runs on every 15-minute chain pass and on Refresh.
 

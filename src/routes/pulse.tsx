@@ -13,7 +13,7 @@ import type { CoinRow, NarrativeCard } from '#/data/types'
 import { cn } from '#/lib/cn'
 
 type MainTab = 'lore' | 'coins'
-type SourceFilter = 'all' | 'tiktok' | 'news'
+type SourceFilter = 'all' | 'news' | 'x'
 
 const MENTION_TICK_MS = 5 * 60_000
 const CHAIN_TICK_MS = 15 * 60_000
@@ -76,13 +76,13 @@ function PulsePage() {
     return narratives.filter((n) => narrativeHasLiveSource(n, sourceFilter))
   }, [narratives, sourceFilter])
 
-  const tiktokCount = useMemo(
-    () => narratives.filter((n) => narrativeHasLiveSource(n, 'tiktok')).length,
+  const newsCount = useMemo(
+    () => narratives.filter((n) => narrativeHasLiveSource(n, 'news')).length,
     [narratives],
   )
 
-  const newsCount = useMemo(
-    () => narratives.filter((n) => narrativeHasLiveSource(n, 'news')).length,
+  const xCount = useMemo(
+    () => narratives.filter((n) => narrativeHasLiveSource(n, 'x')).length,
     [narratives],
   )
 
@@ -196,22 +196,19 @@ function PulsePage() {
                     id: 'all' as const,
                     label: 'All',
                     count: narratives.length,
-                    active:
-                      'border-brand/40 bg-brand/15 text-brand',
-                  },
-                  {
-                    id: 'tiktok' as const,
-                    label: 'TikTok',
-                    count: tiktokCount,
-                    active:
-                      'border-signal/40 bg-signal/15 text-signal',
+                    active: 'border-brand/40 bg-brand/15 text-brand',
                   },
                   {
                     id: 'news' as const,
                     label: 'News',
                     count: newsCount,
-                    active:
-                      'border-cool/40 bg-cool/15 text-cool',
+                    active: 'border-cool/40 bg-cool/15 text-cool',
+                  },
+                  {
+                    id: 'x' as const,
+                    label: 'X',
+                    count: xCount,
+                    active: 'border-cool/40 bg-cool/15 text-cool',
                   },
                 ] as const
               ).map((t) => (
@@ -230,22 +227,16 @@ function PulsePage() {
                   <span className="ml-1.5 opacity-70">{t.count}</span>
                 </button>
               ))}
-              <span
-                className="rounded-full border border-dashed border-white/15 bg-black/20 px-3.5 py-1.5 text-xs font-bold tracking-wide text-muted-foreground/70"
-                title="X ingest coming soon"
-              >
-                X · Coming soon
-              </span>
             </div>
 
             {filtered.length === 0 ? (
               <div className="panel p-8 text-sm text-muted-foreground">
                 {narratives.length === 0
-                  ? 'No lore yet. Refresh to pull TikTok and Google News.'
-                  : sourceFilter === 'tiktok'
-                    ? 'No live TikTok stories in this batch.'
-                    : sourceFilter === 'news'
-                      ? 'No live News stories in this batch. Refresh to pull Google News RSS.'
+                  ? 'No lore yet. Refresh to pull Google News and X (when configured).'
+                  : sourceFilter === 'news'
+                    ? 'No live News stories in this batch. Refresh to pull Google News RSS.'
+                    : sourceFilter === 'x'
+                      ? 'No live X stories in this batch. Set X_BEARER_TOKEN and Refresh.'
                       : 'No stories match this filter.'}
               </div>
             ) : (

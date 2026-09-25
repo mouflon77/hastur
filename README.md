@@ -34,7 +34,7 @@ Missing API keys are fine: adapters return empty and **Refresh** loads demo sign
 | `ALCHEMY_API_KEY` | Solana + Robinhood RPC / prices |
 | `GEMINI_API_KEY` | Match Lab AI |
 | `X_BEARER_TOKEN` | X API v2 recent search |
-| `RAPIDAPI_KEY` | Shared RapidAPI key |
+| `RAPIDAPI_KEY` | Admin Settings host probe only (not product ingest) |
 | `SUPER_ADMIN_EMAIL` | Bootstrap super admin (Settings allowlist) |
 | `ADMIN_PASSWORD` | Shared admin login password |
 | `ADMIN_SESSION_SECRET` | Optional cookie HMAC secret |

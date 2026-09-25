@@ -7,7 +7,7 @@ const FALLBACK_TRENDS = [
   'NFL',
   'F1',
   'meme coin',
-  'viral tiktok',
+  'viral meme',
 ]
 
 /** Google Trends-style seed terms. No key required; falls back to curated list. */

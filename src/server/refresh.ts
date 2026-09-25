@@ -7,7 +7,7 @@ export const refreshIndexFn = createServerFn({ method: 'POST' }).handler(
 )
 
 /**
- * 5-minute mention cadence — TikTok (Creative Center) + social only.
+ * 5-minute mention cadence — X + news/sports only.
  * Skips Alchemy so scheduled ticks do not burn RPC quota.
  */
 export const tickMentionsFn = createServerFn({ method: 'POST' }).handler(

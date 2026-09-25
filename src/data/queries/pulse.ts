@@ -25,10 +25,12 @@ function stripDemoLaunches(launches: Launch[]): Launch[] {
 export async function getPulseBoard(): Promise<NarrativeCard[]> {
   const db = await getDb()
   if (!db) {
-    return memoryListPulse().map((n) => ({
-      ...n,
-      launches: stripDemoLaunches(n.launches),
-    }))
+    return memoryListPulse()
+      .map((n) => ({
+        ...n,
+        launches: stripDemoLaunches(n.launches),
+      }))
+      .filter(withoutTikTokSource)
   }
 
   const narratives = (
@@ -82,34 +84,41 @@ export async function getPulseBoard(): Promise<NarrativeCard[]> {
       )
     : []
 
-  return narratives.map((n) => {
-    const sIds = nSignals
-      .filter((x) => x.narrative_id === n.id)
-      .map((x) => x.signal_id)
-    const links = linkRows.filter((x) => x.narrative_id === n.id)
-    const pinnedById = new Map(
-      links.map((x) => [x.launch_id, Boolean(x.pinned)]),
-    )
-    const lIds = links.map((x) => x.launch_id)
-    const linked = signals.filter((s) => sIds.includes(s.id))
-    const sources = [...new Set(linked.map((s) => s.source))] as NarrativeCard['sources']
-    const source_meta = sources.map((source) => ({
-      source,
-      live: linked
-        .filter((s) => s.source === source)
-        .some((s) => !String(s.source_id).startsWith('demo-')),
-    }))
-    return {
-      ...n,
-      launches: stripDemoLaunches(
-        launches
-          .filter((l) => lIds.includes(l.id))
-          .map((l) => ({ ...l, pinned: pinnedById.get(l.id) ?? false })),
-      ),
-      sources,
-      source_meta,
-    }
-  })
+  return narratives
+    .map((n) => {
+      const sIds = nSignals
+        .filter((x) => x.narrative_id === n.id)
+        .map((x) => x.signal_id)
+      const links = linkRows.filter((x) => x.narrative_id === n.id)
+      const pinnedById = new Map(
+        links.map((x) => [x.launch_id, Boolean(x.pinned)]),
+      )
+      const lIds = links.map((x) => x.launch_id)
+      const linked = signals.filter((s) => sIds.includes(s.id))
+      const sources = [...new Set(linked.map((s) => s.source))] as NarrativeCard['sources']
+      const source_meta = sources.map((source) => ({
+        source,
+        live: linked
+          .filter((s) => s.source === source)
+          .some((s) => !String(s.source_id).startsWith('demo-')),
+      }))
+      return {
+        ...n,
+        launches: stripDemoLaunches(
+          launches
+            .filter((l) => lIds.includes(l.id))
+            .map((l) => ({ ...l, pinned: pinnedById.get(l.id) ?? false })),
+        ),
+        sources,
+        source_meta,
+      }
+    })
+    .filter(withoutTikTokSource)
+}
+
+/** Product UI no longer surfaces TikTok lore (legacy rows stay in D1). */
+function withoutTikTokSource(n: NarrativeCard): boolean {
+  return !n.sources.includes('tiktok')
 }
 
 export async function getCoinsBoard(): Promise<CoinRow[]> {
@@ -177,7 +186,7 @@ export async function getFeedTape(): Promise<FeedItem[]> {
   const signals = (
     await dbAll(
       db,
-      `SELECT * FROM signals ORDER BY occurred_at DESC LIMIT 80`,
+      `SELECT * FROM signals WHERE source != 'tiktok' ORDER BY occurred_at DESC LIMIT 80`,
     )
   ).map(mapSignal)
 

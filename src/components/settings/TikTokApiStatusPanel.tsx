@@ -30,9 +30,8 @@ export function TikTokApiStatusPanel() {
         <div>
           <h2 className="text-sm font-semibold tracking-tight">TikTok API status</h2>
           <p className="mt-1 max-w-xl text-xs text-muted-foreground">
-            Ingest is off by default (`TIKTOK_INGEST_ENABLED`). Probe still works for
-            debugging hosts. Creative Center Trends are deprecated upstream — need api23
-            or Flai before turning ingest back on.
+            Admin diagnostic only — product ingest does not use these hosts. Probe each
+            RapidAPI host (one light call) to check key, quota, and upstream health.
           </p>
         </div>
         <button type="button" className="btn-glass" disabled={pending} onClick={run}>

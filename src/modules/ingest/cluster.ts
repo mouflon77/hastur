@@ -36,7 +36,7 @@ function categoryFor(signals: Array<RawSignal | Signal>): Category {
       return 'sports'
     }
   }
-  if (sources.includes('news') && !sources.includes('x') && !sources.includes('tiktok')) {
+  if (sources.includes('news') && !sources.includes('x')) {
     return 'news'
   }
   return 'social'
@@ -63,14 +63,11 @@ export function clusterSignals(signals: Signal[]): ClusterDraft[] {
     })
     if (!pre.safe) continue
 
-    // TikTok clips are already distinct posts — keep one narrative per video
-    // so RapidAPI rows don't collapse into a single Feed card.
+    // Prefer per-post identity for high-engagement clips so rows don't collapse.
     const key =
-      s.source === 'tiktok'
-        ? `tt:${s.source_id}`
-        : s.entities.find((e) => e.length > 2 && e === e.toUpperCase()) ||
-          s.entities.find((e) => e.length > 4 && !isLaneTag(e)) ||
-          s.body.split(/\s+/).slice(0, 3).join(' ').toLowerCase()
+      s.entities.find((e) => e.length > 2 && e === e.toUpperCase()) ||
+      s.entities.find((e) => e.length > 4 && !isLaneTag(e)) ||
+      s.body.split(/\s+/).slice(0, 3).join(' ').toLowerCase()
     const k = key.toLowerCase()
     const list = buckets.get(k) ?? []
     list.push(s)
@@ -146,8 +143,7 @@ export function clusterSignals(signals: Signal[]): ClusterDraft[] {
 
   return drafts
     .sort((a, b) => {
-      // Prefer live social (TikTok) lore over headline fill so Refresh isn't
-      // 23 news cards + 1 TikTok.
+      // Prefer live social lore over headline fill.
       const aSocial = a.category === 'social' ? 1 : 0
       const bSocial = b.category === 'social' ? 1 : 0
       if (aSocial !== bSocial) return bSocial - aSocial

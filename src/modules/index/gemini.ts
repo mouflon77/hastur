@@ -160,7 +160,7 @@ export async function geminiPickMatches(input: {
     )
     .join('\n')
 
-  const prompt = `You are Hastur's lore↔coin matcher for TikTok/news narratives and pump.fun/Pons mints.
+  const prompt = `You are Hastur's lore↔coin matcher for X/news narratives and pump.fun/Pons mints.
 
 ## Match brief (operator-edited — follow it)
 ${input.brief}
@@ -258,7 +258,7 @@ export async function geminiDraftTeachLine(input: {
     )
     .join('\n')
 
-  const prompt = `You help train Hastur's lore↔coin matcher (TikTok/news lore → pump.fun/Pons mints).
+  const prompt = `You help train Hastur's lore↔coin matcher (X/news lore → pump.fun/Pons mints).
 
 Operator is teaching a ${input.label.toUpperCase()} example.
 

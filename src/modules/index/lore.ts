@@ -81,7 +81,6 @@ const COIN_PHRASE =
 
 const SOURCE_WEIGHT: Record<string, number> = {
   x: 12,
-  tiktok: 10,
   news: 6,
   sports: 7,
 }
@@ -178,14 +177,7 @@ export function evaluateLore(input: {
   }
 
   const loreScore = Math.min(100, Math.max(0, Math.round(score)))
-  // Live TikTok: hashtag / hook is enough — don't demand demo-level coin phrases.
-  const tiktokOk =
-    input.source === 'tiktok' &&
-    safe &&
-    loreScore >= 42 &&
-    Boolean(coinHook || (input.entities ?? []).some((e) => e.length > 3))
-  const worthFollowing =
-    tiktokOk || (safe && loreScore >= 52 && Boolean(coinHook))
+  const worthFollowing = safe && loreScore >= 52 && Boolean(coinHook)
 
   return {
     safe,
@@ -207,9 +199,9 @@ export function extractCoinHook(
     text.match(/"([^"]{2,40})"/)?.[1] || text.match(/'([^']{2,40})'/)?.[1]
   if (quoted) return quoted.trim()
 
-  // TikTok / social hashtags are the usual coinable surface
+  // Social hashtags are a common coinable surface
   const tags = [...text.matchAll(/#([\w\u00c0-\u024f]{2,32})/g)].map((m) => m[1]!)
-  const skipTag = /^(fyp|foryou|foryoupage|viral|xyzbca|fy|capcut|tiktok)$/i
+  const skipTag = /^(fyp|foryou|foryoupage|viral|xyzbca|fy|capcut)$/i
   const goodTag = tags.find((t) => !skipTag.test(t))
   if (goodTag) return `#${goodTag}`
 
@@ -232,7 +224,7 @@ export function extractCoinHook(
     (e) =>
       e.length > 3 &&
       e !== e.toUpperCase() &&
-      !/^(viral-rise|discover|search|tiktok)$/i.test(e),
+      !/^(viral-rise|discover|search)$/i.test(e),
   )
   return strongEntity ?? null
 }
@@ -245,7 +237,7 @@ export function classifyLoreType(text: string): LoreType {
     return 'crypto_personality'
   if (/\b(cat|dog|frog|capybara|hamster|animal)\b/i.test(text))
     return 'person_or_animal'
-  if (/\b(meme|viral video|tiktok|clip)\b/i.test(text)) return 'meme_or_video'
+  if (/\b(meme|viral video|clip)\b/i.test(text)) return 'meme_or_video'
   if (/\b(charity|donate|fundraiser)\b/i.test(text)) return 'charity'
   if (/\b(rediscover|throwback|old tweet|from 20\d\d)\b/i.test(text))
     return 'rediscovered'

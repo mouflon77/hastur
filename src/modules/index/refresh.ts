@@ -1,6 +1,5 @@
 import { getAlchemyKey } from '#/modules/chain/client'
 import { fetchNewsSignals, fetchSportsSignals } from '#/modules/ingest/news'
-import { fetchTikTokSignals } from '#/modules/ingest/tiktok'
 import { fetchXSignals } from '#/modules/ingest/x'
 import { demoLaunches, demoSignals } from '#/modules/ingest/demo'
 import { fetchPumpfunLaunches } from '#/modules/chain/pumpfun'
@@ -35,7 +34,6 @@ export type RefreshIndexResult = {
   linked: number
   sources: {
     x: number
-    tiktok: number
     news: number
     sports: number
     pumpfun: number
@@ -55,36 +53,30 @@ export async function runRefreshIndex(opts?: {
   const chain = opts?.chain !== false
   const alchemy = Boolean(getAlchemyKey())
   const hasX = Boolean(process.env.X_BEARER_TOKEN?.trim())
-  const tiktokOn =
-    process.env.TIKTOK_INGEST_ENABLED === '1' ||
-    process.env.TIKTOK_INGEST_ENABLED === 'true'
-  const hasRapid = tiktokOn && Boolean(process.env.RAPIDAPI_KEY?.trim())
-  const hasLiveSocial = hasX || hasRapid
 
-  const [x, tt, news, sports, pump, pons] = await Promise.all([
+  const [x, news, sports, pump, pons] = await Promise.all([
     fetchXSignals(),
-    tiktokOn ? fetchTikTokSignals() : Promise.resolve([]),
     fetchNewsSignals(),
     fetchSportsSignals(),
     chain ? fetchPumpfunLaunches() : Promise.resolve([]),
     chain ? fetchPonsLaunches() : Promise.resolve([]),
   ])
 
-  let signals = [...x, ...tt, ...news, ...sports]
+  let signals = [...x, ...news, ...sports]
   let launches = [...pump, ...pons]
 
-  // Preview-only fill: no live social keys → sample lore (never mix with live X).
-  if (chain && !hasLiveSocial && x.length === 0 && tt.length === 0) {
+  // Preview-only fill: no live X → sample lore (never mix with live social).
+  if (chain && !hasX && x.length === 0) {
     signals = [...signals, ...demoSignals()]
   }
-  if (chain && signals.length === 0 && !hasLiveSocial) signals = demoSignals()
+  if (chain && signals.length === 0 && !hasX) signals = demoSignals()
   // Never inject demo mints when Alchemy is configured — empty is honest.
   if (chain && launches.length === 0 && !alchemy) launches = demoLaunches()
 
   signals = gateSafeSignals(signals)
 
   const newsish = signals.filter((s) => s.source === 'news' || s.source === 'sports')
-  const social = signals.filter((s) => s.source === 'x' || s.source === 'tiktok')
+  const social = signals.filter((s) => s.source === 'x')
   const capped =
     social.length >= 8
       ? [
@@ -109,7 +101,6 @@ export async function runRefreshIndex(opts?: {
     linked,
     sources: {
       x: x.length,
-      tiktok: tt.length,
       news: news.length,
       sports: sports.length,
       pumpfun: pump.length,
