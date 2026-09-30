@@ -10,8 +10,11 @@ import {
 import { mapLaunch, mapSettings } from '#/data/rows'
 import { fetchPumpfunGraduations } from '#/modules/chain/pumpfun'
 import { fetchPonsGraduations } from '#/modules/chain/pons'
-import { fetchLaunchPrice } from '#/modules/chain/prices'
+import { fetchLaunchPrices } from '#/modules/chain/prices'
 import type { Launch, LifecycleSettings } from '#/data/types'
+
+/** Cap price ticks per pass — CF Workers subrequest budget (~1000) is shared with D1. */
+const MAX_PRICE_TICKS = 48
 
 export async function getLifecycleSettings(): Promise<LifecycleSettings> {
   const db = await getDb()
@@ -92,9 +95,16 @@ export async function runLifecyclePass(): Promise<{
 }> {
   const settings = await getLifecycleSettings()
   const launches = await loadLaunches()
-  const active = launches.filter((l) => l.lifecycle_stage !== 'dust')
+  const active = launches
+    .filter((l) => l.lifecycle_stage !== 'dust')
+    .sort(
+      (a, b) =>
+        new Date(b.launched_at).getTime() - new Date(a.launched_at).getTime(),
+    )
+  // Newest first; cap so price+D1 writes stay under CF subrequest limits.
+  const toTick = active.slice(0, MAX_PRICE_TICKS)
 
-  const pumpMints = active
+  const pumpMints = toTick
     .filter((l) => l.venue === 'pumpfun')
     .map((l) => l.address)
   const [pumpGrads, ponsGrads] = await Promise.all([
@@ -109,25 +119,9 @@ export async function runLifecyclePass(): Promise<{
   let ticked = 0
   let dusted = 0
 
-  // Price-fetch in parallel — sequential Alchemy calls were blowing the cron wall clock
-  // (~64 launches × multi-second fetches → stall; last ticks froze for an hour+).
-  const PRICE_CONCURRENCY = 8
-  const priceById = new Map<string, Awaited<ReturnType<typeof fetchLaunchPrice>>>()
-  for (let i = 0; i < active.length; i += PRICE_CONCURRENCY) {
-    const slice = active.slice(i, i + PRICE_CONCURRENCY)
-    const prices = await Promise.all(
-      slice.map(async (launch) => {
-        try {
-          return [launch.id, await fetchLaunchPrice(launch)] as const
-        } catch {
-          return [launch.id, null] as const
-        }
-      }),
-    )
-    for (const [id, tick] of prices) priceById.set(id, tick)
-  }
+  const priceById = await fetchLaunchPrices(toTick)
 
-  for (const launch of active) {
+  for (const launch of toTick) {
     try {
       // Graduate
       if (

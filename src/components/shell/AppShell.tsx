@@ -11,7 +11,7 @@ export function AppShell({
   refreshing?: boolean
 }) {
   return (
-    <div className="relative min-h-screen overflow-x-hidden bg-background text-foreground">
+    <div className="relative min-h-screen bg-background text-foreground">
       <AtmosphereShader />
       <div className="relative z-10 flex min-h-screen flex-col">
         <TopNav onRefresh={onRefresh} refreshing={refreshing} />

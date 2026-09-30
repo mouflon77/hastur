@@ -6,6 +6,12 @@ function fmtPrice(n: number) {
   return `$${n.toExponential(2)}`
 }
 
+function fmtMentions(n: number) {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`
+  return String(Math.round(n))
+}
+
 type TimeScale = 'minutes' | 'hours' | 'days'
 
 function timeScale(spanMs: number): TimeScale {
@@ -14,7 +20,6 @@ function timeScale(spanMs: number): TimeScale {
   return 'days'
 }
 
-/** Labels relative to window start — minutes → hours → days after 72h. */
 function fmtTime(t: number, t0: number, scale: TimeScale) {
   const delta = Math.max(0, t - t0)
   if (scale === 'minutes') {
@@ -36,105 +41,109 @@ function axisTitle(scale: TimeScale) {
   return 'Time (days since first sight)'
 }
 
-/** Dual-axis: virality + token price. Adaptive time grain for early lore. */
-export function PriceMentionsChart({
-  overlay,
+/** Impressions now vs ~1 hour earlier on the series. */
+export function impressionsHourDelta(points: OverlayPoint[]): {
+  now: number
+  then: number | null
+  delta: number | null
+} {
+  const withM = points.filter((p) => p.mentions > 0)
+  if (!withM.length) return { now: 0, then: null, delta: null }
+  const last = withM[withM.length - 1]!
+  const target = last.t - 3600_000
+  let then: OverlayPoint | null = null
+  for (const p of withM) {
+    if (p.t <= target) then = p
+  }
+  if (!then || last.t - then.t < 45 * 60_000) {
+    return { now: last.mentions, then: null, delta: null }
+  }
+  return {
+    now: last.mentions,
+    then: then.mentions,
+    delta: last.mentions - then.mentions,
+  }
+}
+
+function polyline(
+  pts: OverlayPoint[],
+  xf: (p: OverlayPoint) => number,
+  yf: (p: OverlayPoint) => number,
+): string | null {
+  if (pts.length < 2) return null
+  return pts
+    .map(
+      (p, i) =>
+        `${i === 0 ? 'M' : 'L'} ${xf(p).toFixed(1)} ${yf(p).toFixed(1)}`,
+    )
+    .join(' ')
+}
+
+function SingleSeriesChart({
+  points,
+  valueOf,
+  color,
+  label,
+  formatY,
+  emptyHint,
 }: {
-  overlay: NarrativeOverlay
+  points: OverlayPoint[]
+  valueOf: (p: OverlayPoint) => number | null
+  color: string
+  label: string
+  formatY: (n: number) => string
+  emptyHint: string
 }) {
-  const points = overlay.points
-  if (points.length === 0) {
+  const series = points.filter((p) => {
+    const v = valueOf(p)
+    return v != null && v > 0
+  })
+  if (series.length === 0) {
     return (
       <div className="rounded-2xl border border-white/8 bg-black/25 px-4 py-10 text-center text-sm text-muted-foreground">
-        No mention or price samples yet for this lore.
-        {overlay.isDemo ? (
-          <span className="mt-2 block text-brand">
-            Linked launch is a demo mint — not live market data.
-          </span>
-        ) : null}
+        {emptyHint}
       </div>
     )
   }
 
   const W = 720
-  const H = 360
-  const pad = { l: 52, r: 56, t: 28, b: 52 }
+  const H = 280
+  const pad = { l: 52, r: 20, t: 24, b: 48 }
   const innerW = W - pad.l - pad.r
   const innerH = H - pad.t - pad.b
 
-  const t0 = points[0]!.t
-  const t1 = points[points.length - 1]!.t
+  const t0 = series[0]!.t
+  const t1 = series[series.length - 1]!.t
   const span = Math.max(1, t1 - t0)
   const scale = timeScale(span)
-  const maxM = Math.max(1, ...points.map((p) => p.mentions))
-  const prices = points
-    .map((p) => p.price_usd)
-    .filter((p): p is number => p != null && p > 0)
-  const minP = prices.length ? Math.min(...prices) : 0
-  const maxP = prices.length ? Math.max(...prices) : 1
-  const pSpan = Math.max(maxP - minP, maxP * 0.05, 1e-12)
+  const vals = series.map((p) => valueOf(p)!)
+  const minV = Math.min(...vals)
+  const maxV = Math.max(...vals)
+  const vSpan = Math.max(maxV - minV, maxV * 0.05, 1e-12)
 
   const x = (t: number) => pad.l + ((t - t0) / span) * innerW
-  const yM = (m: number) => pad.t + innerH - (m / maxM) * innerH
-  const yP = (p: number) => pad.t + innerH - ((p - minP) / pSpan) * innerH
-
-  const mentionLine = points.filter((p) => p.mentions > 0)
-  const priceLine = points.filter((p) => p.price_usd != null && p.price_usd > 0)
-
-  const mentionPath = polyline(mentionLine, (p) => x(p.t), (p) => yM(p.mentions))
-  const pricePath = polyline(priceLine, (p) => x(p.t), (p) => yP(p.price_usd!))
-
-  // Fewer dots when dense; always show ends
-  const showDots = mentionLine.length <= 12
-
+  const y = (v: number) => pad.t + innerH - ((v - minV) / vSpan) * innerH
+  const path = polyline(series, (p) => x(p.t), (p) => y(valueOf(p)!))
+  const showDots = series.length <= 14
   const xLabels = [0, 0.25, 0.5, 0.75, 1].map((u) => t0 + span * u)
 
   return (
     <div className="w-full">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-        <div className="flex flex-wrap gap-3">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-full bg-brand" />
-            Virality (mentions / 5m)
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-full bg-cool" />
-            Token price (USD)
-          </span>
-        </div>
-        <span>
-          Scale · {scale}
-          {' · '}
-          {overlay.mentionSource === 'engagement_ticks'
-            ? '5m snapshots'
-            : overlay.mentionSource === 'synthetic'
-              ? 'early estimate'
-              : overlay.mentionSource === 'signals'
-                ? 'post times'
-                : 'none'}
-          {' · '}
-          {overlay.isDemo
-            ? 'demo mint'
-            : overlay.priceSource === 'geckoterminal'
-              ? 'GeckoTerminal'
-              : overlay.priceSource === 'ticks'
-                ? 'price ticks'
-                : 'no price yet'}
-          {overlay.latestPriceUsd != null
-            ? ` · ${fmtPrice(overlay.latestPriceUsd)}`
-            : ''}
-        </span>
+      <div className="mb-2 flex items-center gap-1.5 text-xs text-muted-foreground">
+        <span
+          className="h-2 w-2 rounded-full"
+          style={{ backgroundColor: color }}
+        />
+        {label}
+        <span className="ml-auto opacity-70">Scale · {scale}</span>
       </div>
-
       <div className="w-full overflow-x-auto">
         <svg
           viewBox={`0 0 ${W} ${H}`}
-          className="h-auto w-full min-w-[320px]"
+          className="h-auto w-full min-w-[280px]"
           role="img"
-          aria-label="Token price versus virality over time"
+          aria-label={label}
         >
-          <rect x="0" y="0" width={W} height={H} fill="transparent" />
-
           {[0, 0.25, 0.5, 0.75, 1].map((u) => {
             const yy = pad.t + innerH * (1 - u)
             return (
@@ -148,91 +157,54 @@ export function PriceMentionsChart({
               />
             )
           })}
-
-          {mentionPath ? (
+          {path ? (
             <path
-              d={mentionPath}
+              d={path}
               fill="none"
-              stroke="#fbca37"
+              stroke={color}
               strokeWidth="2.25"
               strokeLinejoin="round"
               strokeLinecap="round"
             />
           ) : null}
-          {pricePath && !overlay.isDemo ? (
-            <path
-              d={pricePath}
-              fill="none"
-              stroke="#4e95ff"
-              strokeWidth="2.25"
-              strokeLinejoin="round"
-              strokeLinecap="round"
-            />
-          ) : null}
-
           {showDots
-            ? mentionLine.map((p) => (
+            ? series.map((p) => (
                 <circle
-                  key={`m-${p.t}`}
+                  key={p.t}
                   cx={x(p.t)}
-                  cy={yM(p.mentions)}
+                  cy={y(valueOf(p)!)}
                   r={2.4}
-                  fill="#fbca37"
+                  fill={color}
                 />
               ))
             : null}
-          {!overlay.isDemo && showDots
-            ? priceLine.map((p) => (
-                <circle
-                  key={`p-${p.t}`}
-                  cx={x(p.t)}
-                  cy={yP(p.price_usd!)}
-                  r={2.2}
-                  fill="#4e95ff"
-                />
-              ))
-            : null}
-
           <text
             x={pad.l - 8}
             y={pad.t + 4}
             textAnchor="end"
-            fill="rgba(251,202,55,0.85)"
+            fill={color}
+            fillOpacity={0.85}
             fontSize="10"
             fontFamily="Plus Jakarta Sans, sans-serif"
           >
-            {maxM >= 1000 ? `${(maxM / 1000).toFixed(1)}k` : Math.round(maxM)}
+            {formatY(maxV)}
           </text>
-          {!overlay.isDemo && prices.length > 0 ? (
-            <>
-              <text
-                x={W - pad.r + 8}
-                y={pad.t + 4}
-                textAnchor="start"
-                fill="rgba(78,149,255,0.9)"
-                fontSize="10"
-                fontFamily="Plus Jakarta Sans, sans-serif"
-              >
-                {fmtPrice(maxP)}
-              </text>
-              <text
-                x={W - pad.r + 8}
-                y={pad.t + innerH}
-                textAnchor="start"
-                fill="rgba(78,149,255,0.7)"
-                fontSize="10"
-                fontFamily="Plus Jakarta Sans, sans-serif"
-              >
-                {fmtPrice(minP)}
-              </text>
-            </>
-          ) : null}
-
+          <text
+            x={pad.l - 8}
+            y={pad.t + innerH}
+            textAnchor="end"
+            fill={color}
+            fillOpacity={0.55}
+            fontSize="10"
+            fontFamily="Plus Jakarta Sans, sans-serif"
+          >
+            {formatY(minV)}
+          </text>
           {xLabels.map((t) => (
             <text
               key={t}
               x={x(t)}
-              y={H - 28}
+              y={H - 24}
               textAnchor="middle"
               fill="rgba(227,225,233,0.55)"
               fontSize="10"
@@ -241,34 +213,11 @@ export function PriceMentionsChart({
               {fmtTime(t, t0, scale)}
             </text>
           ))}
-
-          <text
-            x={18}
-            y={H / 2}
-            fill="rgba(251,202,55,0.75)"
-            fontSize="11"
-            transform={`rotate(-90 18 ${H / 2})`}
-            textAnchor="middle"
-            fontFamily="Plus Jakarta Sans, sans-serif"
-          >
-            Virality
-          </text>
-          <text
-            x={W - 14}
-            y={H / 2}
-            fill="rgba(78,149,255,0.75)"
-            fontSize="11"
-            transform={`rotate(90 ${W - 14} ${H / 2})`}
-            textAnchor="middle"
-            fontFamily="Plus Jakarta Sans, sans-serif"
-          >
-            Price USD
-          </text>
           <text
             x={W / 2}
-            y={H - 8}
+            y={H - 6}
             textAnchor="middle"
-            fill="rgba(227,225,233,0.55)"
+            fill="rgba(227,225,233,0.45)"
             fontSize="10"
             fontFamily="Plus Jakarta Sans, sans-serif"
           >
@@ -280,13 +229,137 @@ export function PriceMentionsChart({
   )
 }
 
-function polyline(
-  pts: OverlayPoint[],
-  xf: (p: OverlayPoint) => number,
-  yf: (p: OverlayPoint) => number,
-): string | null {
-  if (pts.length < 2) return null
-  return pts
-    .map((p, i) => `${i === 0 ? 'M' : 'L'} ${xf(p).toFixed(1)} ${yf(p).toFixed(1)}`)
-    .join(' ')
+/**
+ * Virality / price charts.
+ * Admin + coin → side-by-side panels so impressions stay readable.
+ */
+export function PriceMentionsChart({
+  overlay,
+  split = false,
+}: {
+  overlay: NarrativeOverlay
+  /** Admin compare mode: impressions | price side by side */
+  split?: boolean
+}) {
+  const points = overlay.points
+  const hour = impressionsHourDelta(points)
+
+  if (points.length === 0) {
+    return (
+      <div className="rounded-2xl border border-white/8 bg-black/25 px-4 py-10 text-center text-sm text-muted-foreground">
+        No mention or price samples yet for this lore.
+        {overlay.isDemo ? (
+          <span className="mt-2 block text-brand">
+            Linked launch is a demo mint — not live market data.
+          </span>
+        ) : null}
+      </div>
+    )
+  }
+
+  const deltaLabel =
+    hour.delta == null
+      ? 'Δ1h · need ≥1h of samples'
+      : `${hour.delta >= 0 ? '+' : ''}${fmtMentions(hour.delta)} vs 1h ago`
+
+  const stats = (
+    <div className="mb-3 flex flex-wrap gap-2 text-xs">
+      <div className="rounded-full border border-brand/25 bg-brand/10 px-3 py-1.5">
+        <span className="text-muted-foreground">Impressions · </span>
+        <span className="num font-semibold text-brand">
+          {fmtMentions(hour.now)}
+        </span>
+      </div>
+      <div
+        className={`rounded-full border px-3 py-1.5 ${
+          hour.delta == null
+            ? 'border-white/10 bg-black/25 text-muted-foreground'
+            : hour.delta >= 0
+              ? 'border-signal/30 bg-signal/10 text-signal'
+              : 'border-risk/30 bg-risk/10 text-risk'
+        }`}
+      >
+        <span className="num font-semibold">{deltaLabel}</span>
+      </div>
+      <span className="self-center text-[10px] text-muted-foreground">
+        {overlay.mentionSource === 'engagement_ticks'
+          ? '5m snapshots'
+          : overlay.mentionSource === 'synthetic'
+            ? 'early estimate'
+            : overlay.mentionSource === 'signals'
+              ? 'post times'
+              : 'none'}
+        {overlay.isDemo
+          ? ' · demo mint'
+          : overlay.priceSource === 'geckoterminal'
+            ? ' · GeckoTerminal'
+            : overlay.priceSource === 'ticks'
+              ? ' · stored ticks'
+              : ' · no live price'}
+      </span>
+    </div>
+  )
+
+  if (split && !overlay.isDemo && overlay.launch) {
+    return (
+      <div className="w-full">
+        {stats}
+        <div className="grid gap-4 md:grid-cols-2">
+          <div className="rounded-2xl border border-white/8 bg-black/20 p-3">
+            <SingleSeriesChart
+              points={points}
+              valueOf={(p) => (p.mentions > 0 ? p.mentions : null)}
+              color="#fbca37"
+              label="Narrative impressions"
+              formatY={fmtMentions}
+              emptyHint="No impression samples yet for this lore."
+            />
+          </div>
+          <div className="rounded-2xl border border-white/8 bg-black/20 p-3">
+            <SingleSeriesChart
+              points={points}
+              valueOf={(p) => p.price_usd}
+              color="#4e95ff"
+              label="Token price (USD)"
+              formatY={fmtPrice}
+              emptyHint="No price samples yet for this mint."
+            />
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  // Public / no coin — impressions-focused single chart (price omitted when missing)
+  const hasPrice =
+    !overlay.isDemo &&
+    points.some((p) => p.price_usd != null && p.price_usd > 0)
+
+  return (
+    <div className="w-full">
+      {stats}
+      <div className="rounded-2xl border border-white/8 bg-black/20 p-3">
+        <SingleSeriesChart
+          points={points}
+          valueOf={(p) => (p.mentions > 0 ? p.mentions : null)}
+          color="#fbca37"
+          label="Narrative impressions"
+          formatY={fmtMentions}
+          emptyHint="No impression samples yet for this lore."
+        />
+      </div>
+      {hasPrice ? (
+        <div className="mt-3 rounded-2xl border border-white/8 bg-black/20 p-3">
+          <SingleSeriesChart
+            points={points}
+            valueOf={(p) => p.price_usd}
+            color="#4e95ff"
+            label="Token price (USD)"
+            formatY={fmtPrice}
+            emptyHint="No price samples yet."
+          />
+        </div>
+      ) : null}
+    </div>
+  )
 }

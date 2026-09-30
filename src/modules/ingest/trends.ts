@@ -64,20 +64,20 @@ export function ageLabel(iso: string): string {
   return `${Math.round(hrs / 24)}d ago`
 }
 
-/** First seen + last sync for narrative cards. */
+/** Last sync first — first-seen alone made live rematches look “2d stale”. */
 export function seenUpdatedLabel(createdAt: string, updatedAt: string): string {
   const first = ageLabel(createdAt)
+  const updated = ageLabel(updatedAt)
   const updatedMs = new Date(updatedAt).getTime()
   const createdMs = new Date(createdAt).getTime()
-  // Same minute → no need for a second stamp
   if (
     !Number.isFinite(updatedMs) ||
     !Number.isFinite(createdMs) ||
     Math.abs(updatedMs - createdMs) < 60_000
   ) {
-    return first
+    return updated
   }
-  return `${first} · upd ${ageLabel(updatedAt)}`
+  return `${updated} · first ${first}`
 }
 
 export type { RawSignal }

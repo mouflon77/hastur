@@ -83,6 +83,27 @@ export function inClause(ids: string[]): { sql: string; binds: string[] } {
   }
 }
 
+/** D1 rejects very large bind lists — chunk IN queries (safe under 100). */
+const D1_IN_CHUNK = 80
+
+export async function dbAllInChunks<T extends Record<string, unknown>>(
+  db: HasturDb,
+  buildSql: (inSql: string) => string,
+  ids: string[],
+  extraBinds: unknown[] = [],
+): Promise<T[]> {
+  if (!ids.length) return []
+  const out: T[] = []
+  for (let i = 0; i < ids.length; i += D1_IN_CHUNK) {
+    const chunk = ids.slice(i, i + D1_IN_CHUNK)
+    const { sql, binds } = inClause(chunk)
+    out.push(
+      ...(await dbAll<T>(db, buildSql(sql), [...binds, ...extraBinds])),
+    )
+  }
+  return out
+}
+
 export async function dbAll<T extends Record<string, unknown>>(
   db: HasturDb,
   sql: string,

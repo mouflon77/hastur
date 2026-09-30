@@ -1,4 +1,5 @@
 import type { LifecycleStage } from '#/data/types'
+import { VenueLogo } from '#/components/pulse/VenueLogo'
 import { cn } from '#/lib/cn'
 
 const labels: Record<LifecycleStage, string> = {
@@ -26,7 +27,7 @@ export function LifecycleChip({
         demo
           ? 'bg-risk/10 text-risk'
           : stage === 'dust'
-            ? 'bg-risk/15 text-risk'
+            ? 'border border-red-500/45 bg-red-500/15 text-red-400'
             : stage === 'ath'
               ? 'bg-brand/15 text-brand'
               : stage === 'graduated'
@@ -34,23 +35,9 @@ export function LifecycleChip({
                 : 'bg-white/5 text-muted-foreground',
       )}
     >
-      <span
-        className={cn(
-          'h-1.5 w-1.5 rounded-full',
-          demo
-            ? 'bg-risk'
-            : stage === 'dust'
-              ? 'bg-risk'
-              : stage === 'ath'
-                ? 'bg-brand shadow-[0_0_6px_#fbca37]'
-                : stage === 'graduated'
-                  ? 'bg-signal'
-                  : 'bg-muted-foreground',
-        )}
-      />
+      <VenueLogo venue={venue} size={14} />
       <span>${symbol}</span>
       <span className="opacity-70">{demo ? 'Demo' : labels[stage]}</span>
-      <span className="opacity-40">{venue}</span>
     </span>
   )
 }

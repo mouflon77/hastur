@@ -1,18 +1,11 @@
 /**
  * Read Workers bindings / secrets per request.
- * Prefer `cloudflare:workers` env; fall back to process.env
- * (populated by worker.ts applyWorkerEnv + nodejs_compat_populate_process_env).
+ * Prefer process.env first — worker.ts applyWorkerEnv mirrors secrets there
+ * before TanStack handles the request (cf env can miss secrets in some SSR paths).
  */
 import { env as cfEnv } from 'cloudflare:workers'
 
 export async function getServerEnv(name: string): Promise<string | undefined> {
-  try {
-    const v = (cfEnv as unknown as Record<string, unknown>)[name]
-    if (typeof v === 'string' && v.trim()) return v.trim()
-  } catch {
-    /* binding unavailable outside Workers request context */
-  }
-
   try {
     const fromProcess = process.env[name]
     if (typeof fromProcess === 'string' && fromProcess.trim()) {
@@ -20,6 +13,13 @@ export async function getServerEnv(name: string): Promise<string | undefined> {
     }
   } catch {
     /* no process */
+  }
+
+  try {
+    const v = (cfEnv as unknown as Record<string, unknown>)[name]
+    if (typeof v === 'string' && v.trim()) return v.trim()
+  } catch {
+    /* binding unavailable outside Workers request context */
   }
 
   return undefined

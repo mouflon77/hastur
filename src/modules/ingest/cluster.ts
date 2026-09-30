@@ -36,7 +36,11 @@ function categoryFor(signals: Array<RawSignal | Signal>): Category {
       return 'sports'
     }
   }
-  if (sources.includes('news') && !sources.includes('x')) {
+  if (
+    sources.includes('news') &&
+    !sources.includes('x') &&
+    !sources.includes('youtube')
+  ) {
     return 'news'
   }
   return 'social'
@@ -118,11 +122,24 @@ export function clusterSignals(signals: Signal[]): ClusterDraft[] {
     const stage: NarrativeStage =
       velocity >= 70 ? 'accelerating' : velocity >= 40 ? 'forming' : 'early'
 
-    const sources = [...new Set(group.map((s) => s.source))].join(', ')
+    const sources = [...new Set(group.map((s) => s.source))]
+    const sourceLabel =
+      sources.length === 1
+        ? sources[0] === 'youtube'
+          ? 'YouTube'
+          : sources[0] === 'x'
+            ? 'X'
+            : sources[0] === 'news'
+              ? 'News'
+              : sources[0]
+        : sources.join(', ')
     const hookLine = lore.coinHook
       ? ` Coinable hook: “${lore.coinHook}”.`
       : ''
-    const thesis = `${loreTypeLabel(lore.loreType)} forming across ${sources}.${hookLine} If other trenchers see this next, the ask is whether the same opportunity is obvious.`
+    const thesis =
+      group.length === 1 && (top.source === 'x' || top.source === 'youtube')
+        ? `Trending on ${sourceLabel}.${hookLine}`
+        : `${loreTypeLabel(lore.loreType)} forming across ${sourceLabel}.${hookLine} If other trenchers see this next, the ask is whether the same opportunity is obvious.`
 
     drafts.push({
       slug: slugify(lore.coinHook || key) || slugify(top.body) || `story-${top.id.slice(0, 8)}`,

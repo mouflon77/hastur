@@ -3,19 +3,28 @@ import { LifecycleChip } from '#/components/pulse/LifecycleChip'
 import { launchDisplayName } from '#/modules/chain/enrich'
 import { ageLabel } from '#/modules/ingest/trends'
 import type { CoinRow } from '#/data/types'
+import { cn } from '#/lib/cn'
 
-/** Coin row for Pulse → Coins tab (real mints + matched lore). */
+/** Coin row for Pulse match board (real mints + matched lore jumps). */
 export function CoinCard({
   coin,
-  onOpenNarrative,
+  onJumpToNarrative,
+  highlighted,
 }: {
   coin: CoinRow
-  onOpenNarrative?: (narrativeId: string) => void
+  onJumpToNarrative?: (narrativeId: string) => void
+  highlighted?: boolean
 }) {
   const display = launchDisplayName(coin)
 
   return (
-    <div className="panel w-full p-4 text-left md:p-5">
+    <div
+      id={`coin-${coin.id}`}
+      className={cn(
+        'panel w-full scroll-mt-4 p-4 text-left md:p-5',
+        highlighted && 'ring-2 ring-brand/70 ring-offset-2 ring-offset-background',
+      )}
+    >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <div className="flex flex-wrap items-center gap-2">
@@ -23,7 +32,12 @@ export function CoinCard({
             {display.unpaired ? (
               <span className="font-mono text-sm text-muted-foreground">{display.ticker}</span>
             ) : (
-              <span className="font-mono text-sm font-bold text-brand">
+              <span
+                className={cn(
+                  'font-mono text-sm font-bold',
+                  coin.lifecycle_stage === 'dust' ? 'text-red-400' : 'text-brand',
+                )}
+              >
                 ${display.ticker}
               </span>
             )}
@@ -57,7 +71,7 @@ export function CoinCard({
             <button
               key={n.id}
               type="button"
-              onClick={() => onOpenNarrative?.(n.id)}
+              onClick={() => onJumpToNarrative?.(n.id)}
               className="rounded-full border border-brand/25 bg-brand/10 px-2.5 py-0.5 text-[11px] font-semibold text-brand transition-colors hover:border-brand/50"
             >
               {n.title}

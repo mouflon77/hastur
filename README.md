@@ -25,19 +25,23 @@ npm run dev
 
 Open [http://localhost:4717](http://localhost:4717).
 
-Missing API keys are fine: adapters return empty and **Refresh** loads demo signals/launches so Preview still works. Without a local D1 migrate, the app still runs on the in-memory store.
+Missing API keys are fine: adapters return empty (no demo/sample fill). Without a local D1 migrate, the app still runs on the in-memory store.
 
 ### Env (secrets / API keys)
 
-| Variable | Purpose |
-| --- | --- |
-| `ALCHEMY_API_KEY` | Solana + Robinhood RPC / prices |
-| `GEMINI_API_KEY` | Match Lab AI |
-| `X_BEARER_TOKEN` | X API v2 recent search |
-| `RAPIDAPI_KEY` | Admin Settings host probe only (not product ingest) |
-| `SUPER_ADMIN_EMAIL` | Bootstrap super admin (Settings allowlist) |
-| `ADMIN_PASSWORD` | Shared admin login password |
-| `ADMIN_SESSION_SECRET` | Optional cookie HMAC secret |
+| Variable | Purpose | Required for |
+| --- | --- | --- |
+| `ALCHEMY_API_KEY` | Solana + Robinhood RPC / prices | Live coin launches |
+| `X_BEARER_TOKEN` | X API v2 **Recent Search** (Basic+ paid) | Live X posts |
+| `YOUTUBE_API_KEY` | YouTube Data API v3 mostPopular | Live YouTube trending |
+| `XAI_API_KEY` | xAI Grok discovery (search strategies) | Smarter X queries |
+| `XAI_MODEL` | Optional Grok model override | Default `grok-2-latest` |
+| — | Google News RSS (no key) | Live news |
+| `GEMINI_API_KEY` | Match Lab AI | Optional match assist |
+| `RAPIDAPI_KEY` | Admin TikTok host probe only | Not product ingest |
+| `SUPER_ADMIN_EMAIL` | Bootstrap super admin | Settings |
+| `ADMIN_PASSWORD` | Shared admin login password | Settings |
+| `ADMIN_SESSION_SECRET` | Optional cookie HMAC secret | Settings |
 
 D1 needs **no** URL or API key in `.env` — the `DB` binding comes from `wrangler.toml`.
 
@@ -83,8 +87,11 @@ Schema source: `migrations/0001_init.sql` (signals, narratives, launches + lifec
 npx wrangler secret put ALCHEMY_API_KEY
 npx wrangler secret put GEMINI_API_KEY
 npx wrangler secret put X_BEARER_TOKEN
+npx wrangler secret put YOUTUBE_API_KEY
+npx wrangler secret put XAI_API_KEY
 npx wrangler secret put RAPIDAPI_KEY
 # optional:
+# npx wrangler secret put XAI_MODEL
 # npx wrangler secret put RAPIDAPI_TIKTOK_HOSTS
 # npx wrangler secret put GEMINI_MODEL
 npx wrangler secret put SUPER_ADMIN_EMAIL
@@ -98,11 +105,10 @@ npx wrangler secret put ADMIN_PASSWORD
 npm run deploy
 ```
 
-Cron in `wrangler.toml`:
-- `*/5` — social mention pass (no Alchemy)
-- `*/15` — Alchemy chain pass (pump.fun + Pons ingest + lifecycle prices / ATH / dust)
+Cron in `wrangler.toml` (free-tier safe — **one** expression):
+- every 5 minutes — rotates agents in-process: news → youtube → x → chain; Grok every ~3h
 
-Locally, Feed runs the same cadences while the page is open. Settings → **Run chain pass now** triggers Alchemy on demand.
+Locally, Pulse open-tab ticks still refresh mentions/chain while the page is open. Settings → Agents → Run now for manual passes.
 
 Test cron locally (with `npm run dev`):
 

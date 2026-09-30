@@ -2,7 +2,7 @@ export type Category = 'social' | 'news' | 'sports'
 export type NarrativeStage = 'early' | 'forming' | 'accelerating'
 export type LifecycleStage = 'launched' | 'graduated' | 'ath' | 'dust'
 export type Venue = 'pumpfun' | 'pons'
-export type SignalSource = 'x' | 'tiktok' | 'news' | 'sports'
+export type SignalSource = 'x' | 'youtube' | 'news' | 'sports' | 'tiktok'
 
 export type Launch = {
   id: string

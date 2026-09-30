@@ -14,10 +14,10 @@ database_name = "hastur-db"
 database_id = "1cc10a23-0f05-4b0d-bad4-c839d00f2c90"
 migrations_dir = "migrations"
 
-# */5  — social mention pass (no Alchemy)
-# */15 — Alchemy: pump.fun + Pons ingest + lifecycle prices (free-tier safe)
+# Free tier: max 3 cron expressions per Worker. One trigger + in-script rotation.
+# Every 5m: news → youtube → x → chain; grok every ~3h (see agentForTick).
 [triggers]
-crons = ["*/5 * * * *", "*/15 * * * *"]
+crons = ["*/5 * * * *"]
 
 [observability]
 enabled = true

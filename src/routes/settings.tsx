@@ -1,38 +1,64 @@
-import { createFileRoute } from '@tanstack/react-router'
+import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useServerFn } from '@tanstack/react-start'
 import { useState, useTransition } from 'react'
+import { z } from 'zod'
 import { AdminLoginPanel } from '#/components/settings/AdminLoginPanel'
 import { AdminUsersPanel } from '#/components/settings/AdminUsersPanel'
+import {
+  ActivityLogPanel,
+  AgentsPanel,
+} from '#/components/settings/AgentsPanel'
 import { MatchLabPanel } from '#/components/settings/MatchLabPanel'
 import { SettingsForm } from '#/components/settings/SettingsForm'
 import { TikTokApiStatusPanel } from '#/components/settings/TikTokApiStatusPanel'
 import { AppShell } from '#/components/shell/AppShell'
 import type { AdminSession } from '#/data/adminTypes'
 import type { MatchBrain, LifecycleSettings } from '#/data/types'
+import type { AgentRunRow } from '#/modules/agents/types'
 import {
   getAdminSessionFn,
   logoutAdminFn,
 } from '#/server/auth'
-import { runChainPassFn } from '#/server/lifecycle'
+import { listAgentRunsFn } from '#/server/agents'
 import { getMatchBrainFn } from '#/server/match'
 import { getSettingsFn, updateSettingsFn } from '#/server/settings'
+import { cn } from '#/lib/cn'
+
+const settingsSearchSchema = z.object({
+  tab: z
+    .enum(['agents', 'matching', 'lifecycle', 'admins', 'api'])
+    .default('agents')
+    .catch('agents'),
+})
+
+type SettingsTab = z.infer<typeof settingsSearchSchema>['tab']
+
+const TABS: Array<{ id: SettingsTab; label: string; hint: string }> = [
+  { id: 'agents', label: 'Agents', hint: 'Run ingest · activity log' },
+  { id: 'matching', label: 'Matching', hint: 'Match lab · teach AI' },
+  { id: 'lifecycle', label: 'Lifecycle', hint: 'ATH / dust thresholds' },
+  { id: 'admins', label: 'Admins', hint: 'Emails · permissions' },
+  { id: 'api', label: 'API status', hint: 'TikTok / keys health' },
+]
 
 export const Route = createFileRoute('/settings')({
+  validateSearch: settingsSearchSchema,
   loader: async () => {
     const session = await getAdminSessionFn()
     if (!session) return { session: null as AdminSession | null }
-    const [settings, matchBrain] = await Promise.all([
+    const [settings, matchBrain, agentRuns] = await Promise.all([
       getSettingsFn(),
       getMatchBrainFn(),
+      listAgentRunsFn(),
     ])
-    return { session, settings, matchBrain }
+    return { session, settings, matchBrain, agentRuns }
   },
   head: () => ({
     meta: [
       { title: 'Settings · hastur' },
       {
         name: 'description',
-        content: 'Admin settings — match lab, lifecycle, and API status.',
+        content: 'Admin settings — agents, match lab, lifecycle, and API status.',
       },
     ],
   }),
@@ -41,6 +67,8 @@ export const Route = createFileRoute('/settings')({
 
 function SettingsPage() {
   const data = Route.useLoaderData()
+  const { tab } = Route.useSearch()
+  const navigate = useNavigate({ from: '/settings' })
   const [session, setSession] = useState<AdminSession | null>(data.session)
   const [settings, setSettings] = useState<LifecycleSettings | null>(
     data.session ? data.settings! : null,
@@ -48,20 +76,31 @@ function SettingsPage() {
   const [matchBrain, setMatchBrain] = useState<MatchBrain | null>(
     data.session ? data.matchBrain! : null,
   )
+  const [agentRuns, setAgentRuns] = useState<AgentRunRow[]>(
+    data.session ? (data.agentRuns ?? []) : [],
+  )
 
   const save = useServerFn(updateSettingsFn)
-  const chainPass = useServerFn(runChainPassFn)
   const logout = useServerFn(logoutAdminFn)
   const loadSettings = useServerFn(getSettingsFn)
   const loadBrain = useServerFn(getMatchBrainFn)
+  const loadRuns = useServerFn(listAgentRunsFn)
   const [pending, start] = useTransition()
-  const [result, setResult] = useState<string | null>(null)
 
   async function hydrateAfterLogin(next: AdminSession) {
     setSession(next)
-    const [s, b] = await Promise.all([loadSettings(), loadBrain()])
+    const [s, b, runs] = await Promise.all([
+      loadSettings(),
+      loadBrain(),
+      loadRuns(),
+    ])
     setSettings(s)
     setMatchBrain(b)
+    setAgentRuns(runs)
+  }
+
+  function setTab(next: SettingsTab) {
+    navigate({ search: (prev) => ({ ...prev, tab: next }) })
   }
 
   return (
@@ -73,7 +112,7 @@ function SettingsPage() {
               Settings
             </h1>
             <p className="mt-3 max-w-2xl text-base text-muted-foreground">
-              Admin-only. Match lab, lifecycle, API health, and allowlisted users.
+              Admin-only. Agents, matching, lifecycle, admins, and API health.
             </p>
           </div>
           {session ? (
@@ -84,12 +123,14 @@ function SettingsPage() {
               <button
                 type="button"
                 className="btn-glass text-xs"
+                disabled={pending}
                 onClick={() =>
                   start(async () => {
                     await logout()
                     setSession(null)
                     setSettings(null)
                     setMatchBrain(null)
+                    setAgentRuns([])
                   })
                 }
               >
@@ -102,43 +143,72 @@ function SettingsPage() {
         {!session ? (
           <AdminLoginPanel onLoggedIn={(s) => void hydrateAfterLogin(s)} />
         ) : settings && matchBrain ? (
-          <div className="mt-8 grid gap-6 lg:grid-cols-[1fr_280px]">
-            <div className="space-y-6">
-              <AdminUsersPanel session={session} />
+          <div className="mt-8 space-y-6">
+            <div className="flex flex-wrap gap-2 border-b border-white/8 pb-3">
+              {TABS.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  title={t.hint}
+                  onClick={() => setTab(t.id)}
+                  className={cn(
+                    'rounded-full border px-3.5 py-1.5 text-xs font-bold tracking-wide transition-colors',
+                    tab === t.id
+                      ? 'border-brand/40 bg-brand/15 text-brand'
+                      : 'border-white/10 bg-black/25 text-muted-foreground hover:border-white/20 hover:text-foreground',
+                  )}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            {tab === 'agents' ? (
+              <div className="grid gap-6 lg:grid-cols-[1fr_280px]">
+                <div className="space-y-6">
+                  <AgentsPanel initialRuns={agentRuns} />
+                  <ActivityLogPanel />
+                </div>
+                <aside className="panel h-fit space-y-3 p-5">
+                  <h2 className="text-sm font-semibold">Cron map</h2>
+                  <p className="text-xs text-muted-foreground">
+                    Free-tier safe: <strong>one</strong> Worker cron (
+                    <code className="text-foreground">*/5</code>). Each tick runs
+                    a single agent so we stay under CF subrequest limits.
+                  </p>
+                  <ul className="space-y-2 text-xs text-muted-foreground">
+                    <li>
+                      Rotate · news → youtube → x → chain (~every 20m each)
+                    </li>
+                    <li>Grok · every ~3h (discovery strategies for X)</li>
+                  </ul>
+                  <p className="text-[11px] text-muted-foreground">
+                    Use Agents → Run now to test without waiting for cron.
+                    Manual coin matches also appear in the activity log and
+                    teach the match brain.
+                  </p>
+                </aside>
+              </div>
+            ) : null}
+
+            {tab === 'matching' ? (
               <MatchLabPanel initial={matchBrain} />
+            ) : null}
+
+            {tab === 'lifecycle' ? (
               <SettingsForm
                 initial={settings}
                 onSave={async (patch) => {
                   await save({ data: patch })
                 }}
               />
-              <TikTokApiStatusPanel />
-            </div>
-            <aside className="panel h-fit space-y-3 p-5">
-              <h2 className="text-sm font-semibold">Alchemy chain pass</h2>
-              <p className="text-xs text-muted-foreground">
-                Ingest launches, rematch with Match lab brain, then price ticks /
-                ATH / dust.
-              </p>
-              <button
-                type="button"
-                disabled={pending}
-                onClick={() =>
-                  start(async () => {
-                    const r = await chainPass()
-                    setResult(
-                      `Launches ${r.launches} (pump ${r.pumpfun} · pons ${r.pons}) · linked ${r.linked} · graduated ${r.graduated} · ticked ${r.ticked} · dusted ${r.dusted}`,
-                    )
-                  })
-                }
-                className="btn-glass w-full"
-              >
-                {pending ? 'Running…' : 'Run chain pass now'}
-              </button>
-              {result ? (
-                <p className="text-xs text-muted-foreground">{result}</p>
-              ) : null}
-            </aside>
+            ) : null}
+
+            {tab === 'admins' ? (
+              <AdminUsersPanel session={session} />
+            ) : null}
+
+            {tab === 'api' ? <TikTokApiStatusPanel /> : null}
           </div>
         ) : null}
       </main>

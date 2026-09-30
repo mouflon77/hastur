@@ -27,11 +27,14 @@ export function AdminUsersPanel({ session }: { session: AdminSession }) {
   const [error, setError] = useState<string | null>(null)
   const [pending, start] = useTransition()
 
+  const [editingEmail, setEditingEmail] = useState<string | null>(null)
   const [email, setEmail] = useState('')
   const [role, setRole] = useState<AdminRole>('admin')
   const [permissions, setPermissions] = useState<AdminPermissions>(
     defaultPermissions('admin'),
   )
+
+  const isEditing = Boolean(editingEmail)
 
   useEffect(() => {
     if (!canManage) return
@@ -44,15 +47,37 @@ export function AdminUsersPanel({ session }: { session: AdminSession }) {
     })
   }, [canManage, listFn])
 
-  useEffect(() => {
-    setPermissions(defaultPermissions(role))
-  }, [role])
-
   const sorted = useMemo(
     () =>
       (admins ?? []).slice().sort((a, b) => a.email.localeCompare(b.email)),
     [admins],
   )
+
+  function resetForm() {
+    setEditingEmail(null)
+    setEmail('')
+    setRole('admin')
+    setPermissions(defaultPermissions('admin'))
+  }
+
+  function startEdit(a: AdminUser) {
+    if (a.from_env) return
+    setError(null)
+    setEditingEmail(a.email)
+    setEmail(a.email)
+    setRole(a.role)
+    setPermissions({ ...a.permissions })
+  }
+
+  function onRoleChange(next: AdminRole) {
+    setRole(next)
+    if (next === 'super') {
+      setPermissions(defaultPermissions('super'))
+    } else if (role === 'super') {
+      // Downgrading from super — keep checkboxes but drop manage_admins default-on
+      setPermissions((p) => ({ ...p, manage_admins: false }))
+    }
+  }
 
   if (!canManage) {
     return (
@@ -72,57 +97,86 @@ export function AdminUsersPanel({ session }: { session: AdminSession }) {
         <h2 className="text-sm font-semibold tracking-tight">Admin users</h2>
         <p className="mt-1 text-xs text-muted-foreground">
           Allowlist emails for Settings. Env super:{' '}
-          <code className="text-foreground">SUPER_ADMIN_EMAIL</code>. Permission
-          checkboxes are saved now; per-panel enforcement can be tightened later.
+          <code className="text-foreground">SUPER_ADMIN_EMAIL</code>. Use Edit to
+          change role and permission checkboxes.
         </p>
       </div>
 
       <ul className="space-y-2">
-        {sorted.map((a) => (
-          <li
-            key={a.id}
-            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/8 bg-black/25 px-3 py-2.5"
-          >
-            <div className="min-w-0">
-              <p className="truncate text-sm font-medium text-foreground">
-                {a.email}
-                {a.from_env ? (
-                  <span className="ml-2 text-[10px] font-bold tracking-wide text-brand uppercase">
-                    env super
-                  </span>
-                ) : null}
-              </p>
-              <p className="text-[11px] text-muted-foreground">
-                {a.role}
-                {' · '}
-                {ADMIN_PERMISSION_KEYS.filter((k) => a.permissions[k]).length}/
-                {ADMIN_PERMISSION_KEYS.length} permissions
-              </p>
-            </div>
-            {!a.from_env ? (
-              <button
-                type="button"
-                disabled={pending}
-                className="btn-glass text-xs"
-                onClick={() =>
-                  start(async () => {
-                    setError(null)
-                    try {
-                      await deleteFn({ data: { email: a.email } })
-                      setAdmins(await listFn())
-                    } catch (err) {
-                      setError(
-                        err instanceof Error ? err.message : 'Remove failed',
-                      )
+        {sorted.map((a) => {
+          const active = editingEmail === a.email
+          return (
+            <li
+              key={a.id}
+              className={cn(
+                'flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2.5',
+                active
+                  ? 'border-brand/40 bg-brand/10'
+                  : 'border-white/8 bg-black/25',
+              )}
+            >
+              <div className="min-w-0">
+                <p className="truncate text-sm font-medium text-foreground">
+                  {a.email}
+                  {a.from_env ? (
+                    <span className="ml-2 text-[10px] font-bold tracking-wide text-brand uppercase">
+                      env super
+                    </span>
+                  ) : null}
+                </p>
+                <p className="text-[11px] text-muted-foreground">
+                  {a.role}
+                  {' · '}
+                  {ADMIN_PERMISSION_KEYS.filter((k) => a.permissions[k])
+                    .map((k) => ADMIN_PERMISSION_LABELS[k])
+                    .join(', ') || 'no permissions'}
+                </p>
+              </div>
+              {!a.from_env ? (
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    disabled={pending}
+                    className="btn-glass text-xs"
+                    onClick={() => startEdit(a)}
+                  >
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    disabled={pending || a.email === session.email}
+                    className="btn-glass text-xs"
+                    title={
+                      a.email === session.email
+                        ? 'Cannot remove your own access'
+                        : undefined
                     }
-                  })
-                }
-              >
-                Remove
-              </button>
-            ) : null}
-          </li>
-        ))}
+                    onClick={() =>
+                      start(async () => {
+                        setError(null)
+                        try {
+                          await deleteFn({ data: { email: a.email } })
+                          if (editingEmail === a.email) resetForm()
+                          setAdmins(await listFn())
+                        } catch (err) {
+                          setError(
+                            err instanceof Error ? err.message : 'Remove failed',
+                          )
+                        }
+                      })
+                    }
+                  >
+                    Remove
+                  </button>
+                </div>
+              ) : (
+                <p className="text-[10px] text-muted-foreground">
+                  Managed via env
+                </p>
+              )}
+            </li>
+          )
+        })}
         {admins && sorted.length === 0 ? (
           <li className="text-xs text-muted-foreground">No DB admins yet.</li>
         ) : null}
@@ -136,11 +190,13 @@ export function AdminUsersPanel({ session }: { session: AdminSession }) {
           start(async () => {
             try {
               await upsertFn({
-                data: { email, role, permissions },
+                data: {
+                  email: isEditing ? editingEmail! : email,
+                  role,
+                  permissions,
+                },
               })
-              setEmail('')
-              setRole('admin')
-              setPermissions(defaultPermissions('admin'))
+              resetForm()
               setAdmins(await listFn())
             } catch (err) {
               setError(err instanceof Error ? err.message : 'Save failed')
@@ -148,23 +204,45 @@ export function AdminUsersPanel({ session }: { session: AdminSession }) {
           })
         }}
       >
-        <p className="text-xs font-bold tracking-wide text-muted-foreground uppercase">
-          Add / update admin
-        </p>
-        <input
-          type="email"
-          required
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          placeholder="colleague@example.com"
-          className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2.5 text-sm outline-none focus:border-brand/50"
-        />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs font-bold tracking-wide text-muted-foreground uppercase">
+            {isEditing ? `Edit · ${editingEmail}` : 'Add admin'}
+          </p>
+          {isEditing ? (
+            <button
+              type="button"
+              className="text-[11px] font-semibold text-muted-foreground hover:text-foreground"
+              onClick={resetForm}
+            >
+              Cancel edit
+            </button>
+          ) : null}
+        </div>
+
+        {!isEditing ? (
+          <input
+            type="email"
+            required
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="colleague@example.com"
+            className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2.5 text-sm outline-none focus:border-brand/50"
+          />
+        ) : (
+          <p className="rounded-xl border border-white/10 bg-black/30 px-3 py-2.5 text-sm text-muted-foreground">
+            {editingEmail}
+            <span className="ml-2 text-[10px] uppercase tracking-wide">
+              email locked while editing
+            </span>
+          </p>
+        )}
+
         <div className="flex flex-wrap gap-2">
           {(['admin', 'super'] as const).map((r) => (
             <button
               key={r}
               type="button"
-              onClick={() => setRole(r)}
+              onClick={() => onRoleChange(r)}
               className={cn(
                 'rounded-full border px-3 py-1.5 text-xs font-bold tracking-wide',
                 role === r
@@ -179,7 +257,7 @@ export function AdminUsersPanel({ session }: { session: AdminSession }) {
 
         <fieldset className="space-y-2">
           <legend className="text-[11px] font-bold tracking-wide text-muted-foreground uppercase">
-            Access (later enforcement)
+            Rights
           </legend>
           <div className="grid gap-2 sm:grid-cols-2">
             {ADMIN_PERMISSION_KEYS.map((key) => (
@@ -197,7 +275,11 @@ export function AdminUsersPanel({ session }: { session: AdminSession }) {
         </fieldset>
 
         <button type="submit" disabled={pending} className="btn-amber">
-          {pending ? 'Saving…' : 'Save admin'}
+          {pending
+            ? 'Saving…'
+            : isEditing
+              ? 'Save changes'
+              : 'Add admin'}
         </button>
         {error ? <p className="text-xs text-risk">{error}</p> : null}
       </form>

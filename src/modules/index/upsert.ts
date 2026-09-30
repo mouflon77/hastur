@@ -1,9 +1,9 @@
 import {
   dbAll,
+  dbAllInChunks,
   dbFirst,
   dbRun,
   getDb,
-  inClause,
   newId,
   nowIso,
   parseJsonArray,
@@ -102,13 +102,15 @@ export async function upsertSignals(raw: RawSignal[]): Promise<Signal[]> {
   const signalIds = out.map((s) => s.id)
   const recentBySignal = new Map<string, string>()
   if (signalIds.length) {
-    const recent = await dbAll<{ id: string; signal_id: string }>(
+    const recent = await dbAllInChunks<{ id: string; signal_id: string }>(
       db,
-      `SELECT id, signal_id FROM signal_engagement_ticks
-       WHERE signal_id IN ${inClause(signalIds).sql}
-         AND observed_at >= ?
-       ORDER BY observed_at DESC`,
-      [...signalIds, new Date(nowMs - WINDOW).toISOString()],
+      (inSql) =>
+        `SELECT id, signal_id FROM signal_engagement_ticks
+         WHERE signal_id IN ${inSql}
+           AND observed_at >= ?
+         ORDER BY observed_at DESC`,
+      signalIds,
+      [new Date(nowMs - WINDOW).toISOString()],
     )
     for (const row of recent) {
       if (!recentBySignal.has(row.signal_id)) {
@@ -235,10 +237,17 @@ export async function listAllLaunches(): Promise<Launch[]> {
   return enriched
 }
 
+/** Fast path for rematch during ingest — skip on-chain metadata enrichment. */
+export async function listLaunchesForMatch(): Promise<Launch[]> {
+  const db = await getDb()
+  if (!db) return memoryListLaunches()
+  return (await dbAll(db, `SELECT * FROM launches`)).map(mapLaunch)
+}
+
 export async function writeClustersFromSignals(
   signals: Signal[],
 ): Promise<{ narratives: number; linked: number }> {
-  const launches = await listAllLaunches()
+  const launches = await listLaunchesForMatch()
   const drafts = clusterSignals(signals)
   const db = await getDb()
 
@@ -271,7 +280,7 @@ export async function writeClustersFromSignals(
         coinHook: d.coinHook,
         entities: d.entities,
         bodies,
-      })
+      }, { useGemini: false })
     ).map((m) => m.launch)
     const scored = scoreNarrative(d, matched)
     payload.push({
@@ -386,12 +395,15 @@ export async function writeClustersFromSignals(
     }
   }
 
-  const linked = await relinkLaunchesToNarratives()
+  // Per-draft matches already wrote narrative_launches. Skip global relink
+  // here — it was timing out Workers (Gemini × every narrative) and dropping
+  // agent_runs logs after signals had already saved.
+  const linked = payload.reduce((n, p) => n + p.launchIds.length, 0)
   return { narratives: payload.length, linked }
 }
 
 export async function relinkLaunchesToNarratives(): Promise<number> {
-  const launches = await listAllLaunches()
+  const launches = await listLaunchesForMatch()
   const db = await getDb()
   let linked = 0
 
@@ -404,7 +416,7 @@ export async function relinkLaunchesToNarratives(): Promise<number> {
         coinHook: n.coin_hook,
         entities: n.entities,
         bodies: n.bodies,
-      })
+      }, { useGemini: false })
       const ids = matched.map((m) => m.launch.id)
       memorySetNarrativeLaunches(n.id, ids, { preservePinned: true })
       const allLinked = memoryNarrativeLaunchIds(n.id)
@@ -460,9 +472,10 @@ export async function relinkLaunchesToNarratives(): Promise<number> {
     let entities: string[] = []
     let bodies: string[] = []
     if (signalIds.length) {
-      const signals = await dbAll<{ body: string; entities: string }>(
+      const signals = await dbAllInChunks<{ body: string; entities: string }>(
         db,
-        `SELECT body, entities FROM signals WHERE id IN ${inClause(signalIds).sql}`,
+        (inSql) =>
+          `SELECT body, entities FROM signals WHERE id IN ${inSql}`,
         signalIds,
       )
       entities = [
@@ -477,7 +490,7 @@ export async function relinkLaunchesToNarratives(): Promise<number> {
       coinHook: n.coin_hook,
       entities,
       bodies,
-    })
+    }, { useGemini: false })
 
     await dbRun(
       db,

@@ -53,6 +53,8 @@ const store = {
   matchUpdatedAt: new Date().toISOString(),
   matchExamples: [] as MatchExample[],
   admins: [] as import('#/data/adminTypes').AdminUser[],
+  agentRuns: [] as import('#/modules/agents/types').AgentRunRow[],
+  grokStrategies: [] as import('#/modules/agents/types').GrokStrategy[],
 }
 
 function id() {
@@ -292,33 +294,40 @@ export function memoryClearNarratives() {
 }
 
 export function memoryListPulse(): NarrativeCard[] {
-  return [...store.narratives]
-    .sort(
-      (a, b) =>
-        (b.lore_score ?? 0) - (a.lore_score ?? 0) ||
-        b.attention - a.attention ||
-        b.gap - a.gap,
+  const out: NarrativeCard[] = []
+  const sorted = [...store.narratives].sort(
+    (a, b) =>
+      (b.lore_score ?? 0) - (a.lore_score ?? 0) ||
+      b.attention - a.attention ||
+      b.gap - a.gap,
+  )
+  for (const n of sorted) {
+    const links = store.narrativeLaunches.filter((x) => x.narrative_id === n.id)
+    const pinnedById = new Map(links.map((x) => [x.launch_id, x.pinned]))
+    const launchIds = links.map((x) => x.launch_id)
+    const signalIds = store.narrativeSignals
+      .filter((x) => x.narrative_id === n.id)
+      .map((x) => x.signal_id)
+    const launches = store.launches
+      .filter((l) => launchIds.includes(l.id))
+      .map((l) => ({ ...l, pinned: pinnedById.get(l.id) ?? false }))
+    const linkedSignals = store.signals.filter(
+      (s) =>
+        signalIds.includes(s.id) &&
+        !String(s.source_id).startsWith('demo-') &&
+        s.source !== 'tiktok' &&
+        s.source !== 'sports',
     )
-    .map((n) => {
-      const links = store.narrativeLaunches.filter((x) => x.narrative_id === n.id)
-      const pinnedById = new Map(links.map((x) => [x.launch_id, x.pinned]))
-      const launchIds = links.map((x) => x.launch_id)
-      const signalIds = store.narrativeSignals
-        .filter((x) => x.narrative_id === n.id)
-        .map((x) => x.signal_id)
-      const launches = store.launches
-        .filter((l) => launchIds.includes(l.id))
-        .map((l) => ({ ...l, pinned: pinnedById.get(l.id) ?? false }))
-      const linkedSignals = store.signals.filter((s) => signalIds.includes(s.id))
-      const sources = [...new Set(linkedSignals.map((s) => s.source))]
-      const source_meta = sources.map((source) => ({
-        source,
-        live: linkedSignals
-          .filter((s) => s.source === source)
-          .some((s) => !String(s.source_id).startsWith('demo-')),
-      }))
-      return { ...n, launches, sources, source_meta }
+    const sources = [...new Set(linkedSignals.map((s) => s.source))]
+    if (!sources.length) continue
+    out.push({
+      ...n,
+      launches,
+      sources,
+      source_meta: sources.map((source) => ({ source, live: true })),
     })
+  }
+  return out
 }
 
 export function memoryListFeed(): FeedItem[] {
@@ -555,6 +564,16 @@ export function memoryAddMatchExample(input: {
   return row
 }
 
+export function memoryDeleteLaunch(launchId: string): boolean {
+  const before = store.launches.length
+  store.launches = store.launches.filter((l) => l.id !== launchId)
+  store.ticks = store.ticks.filter((t) => t.launch_id !== launchId)
+  store.narrativeLaunches = store.narrativeLaunches.filter(
+    (x) => x.launch_id !== launchId,
+  )
+  return store.launches.length < before
+}
+
 export function memoryDeleteMatchExample(exampleId: string): boolean {
   const before = store.matchExamples.length
   store.matchExamples = store.matchExamples.filter((e) => e.id !== exampleId)
@@ -604,3 +623,56 @@ export function memoryDeleteAdmin(email: string): void {
   const normalized = email.trim().toLowerCase()
   store.admins = store.admins.filter((a) => a.email !== normalized)
 }
+
+export function memoryInsertAgentRun(
+  row: import('#/modules/agents/types').AgentRunRow,
+): void {
+  store.agentRuns.unshift(row)
+  if (store.agentRuns.length > 500) store.agentRuns.length = 500
+}
+
+export function memoryListAgentRuns(
+  limit = 50,
+): import('#/modules/agents/types').AgentRunRow[] {
+  return store.agentRuns.slice(0, limit).map((r) => ({
+    ...r,
+    detail: { ...r.detail },
+  }))
+}
+
+export function memoryListActiveGrokStrategies(): import('#/modules/agents/types').GrokStrategy[] {
+  return store.grokStrategies
+    .filter((s) => s.active)
+    .slice(0, 24)
+    .map((s) => ({ ...s, exclusions: [...s.exclusions] }))
+}
+
+export function memoryReplaceGrokStrategies(
+  strategies: Array<{
+    name: string
+    query: string
+    theme?: string | null
+    exclusions?: string[]
+  }>,
+): number {
+  for (const s of store.grokStrategies) s.active = false
+  const created_at = new Date().toISOString()
+  let n = 0
+  for (const s of strategies.slice(0, 24)) {
+    const query = s.query.trim()
+    if (!query) continue
+    store.grokStrategies.unshift({
+      id: id(),
+      name: (s.name || 'strategy').slice(0, 80),
+      query: query.slice(0, 400),
+      theme: s.theme?.slice(0, 120) ?? null,
+      exclusions: [...(s.exclusions ?? [])],
+      active: true,
+      created_at,
+    })
+    n += 1
+  }
+  if (store.grokStrategies.length > 80) store.grokStrategies.length = 80
+  return n
+}
+

@@ -1,18 +1,47 @@
 import { createServerFn } from '@tanstack/react-start'
 import { z } from 'zod'
-import { getCoinsBoard, getPulseBoard } from '#/data/queries/pulse'
+import { getCoinsBoard, getPulsePage } from '#/data/queries/pulse'
 import {
+  addLaunchByCa,
   attachNarrativeLaunch,
   attachNarrativeLaunchByQuery,
+  deleteLaunch,
   detachNarrativeLaunch,
   searchNarrativeCoins,
 } from '#/data/queries/narrativeCoins'
 
-export const getPulseFn = createServerFn({ method: 'GET' }).handler(async () => {
-  return getPulseBoard()
-})
+export const getPulseFn = createServerFn({ method: 'GET' })
+  .validator((data: unknown) => {
+    if (data == null || data === undefined) {
+      return {
+        page: 1,
+        pageSize: 50,
+        source: 'all' as const,
+        view: 'latest' as const,
+      }
+    }
+    return z
+      .object({
+        page: z.number().int().min(1).optional(),
+        pageSize: z.number().int().min(1).max(100).optional(),
+        source: z.enum(['all', 'news', 'x', 'youtube']).optional(),
+        view: z.enum(['latest', 'highest', 'archived']).optional(),
+      })
+      .parse(data)
+  })
+  .handler(async ({ data }) => {
+    return getPulsePage({
+      page: data.page ?? 1,
+      pageSize: data.pageSize ?? 50,
+      source: data.source ?? 'all',
+      view: data.view ?? 'latest',
+    })
+  })
 
+/** Coins board — admin only (hidden from public Pulse). */
 export const getCoinsFn = createServerFn({ method: 'GET' }).handler(async () => {
+  const { requireAdminSession } = await import('#/server/auth.server')
+  await requireAdminSession()
   return getCoinsBoard()
 })
 
@@ -20,7 +49,11 @@ export const searchNarrativeCoinsFn = createServerFn({ method: 'POST' })
   .validator((data: unknown) =>
     z.object({ narrativeId: z.string().min(1) }).parse(data),
   )
-  .handler(async ({ data }) => searchNarrativeCoins(data.narrativeId))
+  .handler(async ({ data }) => {
+    const { requireAdminSession } = await import('#/server/auth.server')
+    await requireAdminSession()
+    return searchNarrativeCoins(data.narrativeId)
+  })
 
 export const attachNarrativeLaunchFn = createServerFn({ method: 'POST' })
   .validator((data: unknown) =>
@@ -31,9 +64,23 @@ export const attachNarrativeLaunchFn = createServerFn({ method: 'POST' })
       })
       .parse(data),
   )
-  .handler(async ({ data }) =>
-    attachNarrativeLaunch(data.narrativeId, data.launchId),
-  )
+  .handler(async ({ data }) => {
+    const { requireAdminSession } = await import('#/server/auth.server')
+    const session = await requireAdminSession()
+    const narrative = await attachNarrativeLaunch(
+      data.narrativeId,
+      data.launchId,
+    )
+    const { recordManualMatchLearn } = await import(
+      '#/modules/index/manualMatch'
+    )
+    await recordManualMatchLearn({
+      narrative,
+      launchId: data.launchId,
+      triggeredBy: session.email,
+    })
+    return narrative
+  })
 
 export const detachNarrativeLaunchFn = createServerFn({ method: 'POST' })
   .validator((data: unknown) =>
@@ -44,9 +91,11 @@ export const detachNarrativeLaunchFn = createServerFn({ method: 'POST' })
       })
       .parse(data),
   )
-  .handler(async ({ data }) =>
-    detachNarrativeLaunch(data.narrativeId, data.launchId),
-  )
+  .handler(async ({ data }) => {
+    const { requireAdminSession } = await import('#/server/auth.server')
+    await requireAdminSession()
+    return detachNarrativeLaunch(data.narrativeId, data.launchId)
+  })
 
 export const attachNarrativeLaunchByQueryFn = createServerFn({ method: 'POST' })
   .validator((data: unknown) =>
@@ -58,6 +107,51 @@ export const attachNarrativeLaunchByQueryFn = createServerFn({ method: 'POST' })
       })
       .parse(data),
   )
-  .handler(async ({ data }) =>
-    attachNarrativeLaunchByQuery(data.narrativeId, data.query, data.launchId),
+  .handler(async ({ data }) => {
+    const { requireAdminSession } = await import('#/server/auth.server')
+    const session = await requireAdminSession()
+    const result = await attachNarrativeLaunchByQuery(
+      data.narrativeId,
+      data.query,
+      data.launchId,
+    )
+    if (result.status === 'pinned') {
+      const launchId =
+        data.launchId ??
+        result.narrative.launches.find((l) => l.pinned)?.id ??
+        result.narrative.launches[0]?.id
+      if (launchId) {
+        const { recordManualMatchLearn } = await import(
+          '#/modules/index/manualMatch'
+        )
+        await recordManualMatchLearn({
+          narrative: result.narrative,
+          launchId,
+          triggeredBy: session.email,
+        })
+      }
+    }
+    return result
+  })
+
+export const deleteLaunchFn = createServerFn({ method: 'POST' })
+  .validator((data: unknown) =>
+    z.object({ launchId: z.string().min(1) }).parse(data),
   )
+  .handler(async ({ data }) => {
+    const { requireAdminSession } = await import('#/server/auth.server')
+    await requireAdminSession()
+    const ok = await deleteLaunch(data.launchId)
+    if (!ok) throw new Error('Launch not found')
+    return { ok: true }
+  })
+
+export const addLaunchByCaFn = createServerFn({ method: 'POST' })
+  .validator((data: unknown) =>
+    z.object({ query: z.string().min(8).max(80) }).parse(data),
+  )
+  .handler(async ({ data }) => {
+    const { requireAdminSession } = await import('#/server/auth.server')
+    await requireAdminSession()
+    return addLaunchByCa(data.query)
+  })

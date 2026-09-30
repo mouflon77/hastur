@@ -81,6 +81,7 @@ const COIN_PHRASE =
 
 const SOURCE_WEIGHT: Record<string, number> = {
   x: 12,
+  youtube: 11,
   news: 6,
   sports: 7,
 }
@@ -177,17 +178,43 @@ export function evaluateLore(input: {
   }
 
   const loreScore = Math.min(100, Math.max(0, Math.round(score)))
-  const worthFollowing = safe && loreScore >= 52 && Boolean(coinHook)
+  const isSocial =
+    input.source === 'x' ||
+    input.source === 'youtube' ||
+    input.source === 'news'
+  // Prefer coin hooks, but never block live social/news that clears safety.
+  const hook =
+    coinHook ??
+    (isSocial ? pickSocialHook(text, input.entities ?? []) : null)
+  // News RSS engagement is capped ~20; treat all safe social/news as followable
+  // once score clears a low bar so Pulse actually gets fresh cards.
+  const worthFollowing =
+    safe &&
+    (isSocial
+      ? loreScore >= 32
+      : loreScore >= 52 && Boolean(hook))
 
   return {
     safe,
     blockReasons: [...new Set(blockReasons)],
     loreScore,
     loreType,
-    coinHook,
+    coinHook: hook,
     reasons,
     worthFollowing,
   }
+}
+
+function pickSocialHook(text: string, entities: string[]): string | null {
+  const fromExtract = extractCoinHook(text, entities)
+  if (fromExtract) return fromExtract
+  const words = text
+    .replace(/https?:\/\/\S+/g, '')
+    .split(/\s+/)
+    .filter((w) => w.length > 2)
+    .slice(0, 4)
+  if (words.length >= 2) return words.join(' ').slice(0, 40)
+  return words[0] ?? null
 }
 
 export function extractCoinHook(

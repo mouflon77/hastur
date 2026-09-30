@@ -1,31 +1,6 @@
-import { getAlchemyKey } from '#/modules/chain/client'
-import { fetchNewsSignals, fetchSportsSignals } from '#/modules/ingest/news'
-import { fetchXSignals } from '#/modules/ingest/x'
-import { demoLaunches, demoSignals } from '#/modules/ingest/demo'
-import { fetchPumpfunLaunches } from '#/modules/chain/pumpfun'
-import { fetchPonsLaunches } from '#/modules/chain/pons'
-import { evaluateLore } from '#/modules/index/lore'
-import {
-  upsertLaunches,
-  upsertSignals,
-  writeClustersFromSignals,
-} from '#/modules/index/upsert'
-import { hydrateMatchContext } from '#/data/queries/match'
-import type { RawSignal } from '#/data/types'
-
-/** Drop untoward / heavy-negative news before it enters the index. */
-function gateSafeSignals(raw: RawSignal[]): RawSignal[] {
-  return raw.filter((s) => {
-    const verdict = evaluateLore({
-      title: '',
-      body: s.body,
-      entities: s.entities,
-      engagement: s.engagement,
-      source: s.source,
-    })
-    return verdict.safe
-  })
-}
+import { runPulseRefreshAgents, runAgent } from '#/modules/agents'
+import type { AgentRunResult } from '#/modules/agents/types'
+import { runChainPass } from '#/modules/index/chainPass'
 
 export type RefreshIndexResult = {
   signals: number
@@ -35,76 +10,57 @@ export type RefreshIndexResult = {
   sources: {
     x: number
     news: number
-    sports: number
+    youtube: number
     pumpfun: number
     pons: number
   }
 }
 
 /**
- * Full or social-only index refresh.
- * `chain: false` skips Alchemy/pump/Pons.
- * Demo fill only when the relevant keys are missing — never mix demos with live Alchemy.
+ * Full or social-only index refresh via isolated agents.
+ * `chain: false` skips pump.fun / Pons (Pulse Refresh path).
  */
 export async function runRefreshIndex(opts?: {
   chain?: boolean
 }): Promise<RefreshIndexResult> {
-  await hydrateMatchContext()
   const chain = opts?.chain !== false
-  const alchemy = Boolean(getAlchemyKey())
-  const hasX = Boolean(process.env.X_BEARER_TOKEN?.trim())
+  const agents = await runPulseRefreshAgents()
 
-  const [x, news, sports, pump, pons] = await Promise.all([
-    fetchXSignals(),
-    fetchNewsSignals(),
-    fetchSportsSignals(),
-    chain ? fetchPumpfunLaunches() : Promise.resolve([]),
-    chain ? fetchPonsLaunches() : Promise.resolve([]),
-  ])
-
-  let signals = [...x, ...news, ...sports]
-  let launches = [...pump, ...pons]
-
-  // Preview-only fill: no live X → sample lore (never mix with live social).
-  if (chain && !hasX && x.length === 0) {
-    signals = [...signals, ...demoSignals()]
+  let launches = 0
+  let pumpfun = 0
+  let pons = 0
+  let linked = 0
+  if (chain) {
+    const r = await runChainPass()
+    launches = r.launches
+    pumpfun = r.pumpfun
+    pons = r.pons
+    linked = r.linked
   }
-  if (chain && signals.length === 0 && !hasX) signals = demoSignals()
-  // Never inject demo mints when Alchemy is configured — empty is honest.
-  if (chain && launches.length === 0 && !alchemy) launches = demoLaunches()
 
-  signals = gateSafeSignals(signals)
-
-  const newsish = signals.filter((s) => s.source === 'news' || s.source === 'sports')
-  const social = signals.filter((s) => s.source === 'x')
-  const capped =
-    social.length >= 8
-      ? [
-          ...social,
-          ...newsish
-            .sort((a, b) => (b.engagement ?? 0) - (a.engagement ?? 0))
-            .slice(0, 12),
-        ]
-      : signals
-
-  const savedSignals = capped.length ? await upsertSignals(capped) : []
-  const savedLaunches = launches.length ? await upsertLaunches(launches) : []
-  const { narratives, linked } =
-    savedSignals.length > 0
-      ? await writeClustersFromSignals(savedSignals)
-      : { narratives: 0, linked: 0 }
+  const byAgent = Object.fromEntries(agents.map((a) => [a.agent, a])) as Record<
+    string,
+    AgentRunResult | undefined
+  >
 
   return {
-    signals: savedSignals.length,
-    launches: savedLaunches.length,
-    narratives,
+    signals: agents.reduce((n, a) => n + a.saved, 0),
+    launches,
+    narratives: agents.reduce((n, a) => n + a.narratives, 0),
     linked,
     sources: {
-      x: x.length,
-      news: news.length,
-      sports: sports.length,
-      pumpfun: pump.length,
-      pons: pons.length,
+      x: byAgent.x?.fetched ?? 0,
+      news: byAgent.news?.fetched ?? 0,
+      youtube: byAgent.youtube?.fetched ?? 0,
+      pumpfun,
+      pons,
     },
   }
+}
+
+/** Cron helper — run a single named agent. */
+export async function runNamedAgent(
+  agent: 'news' | 'youtube' | 'x' | 'grok' | 'chain',
+) {
+  return runAgent(agent, 'cron')
 }

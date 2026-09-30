@@ -1,27 +1,32 @@
 /**
  * Cloudflare Worker entry — HTTP (TanStack Start) + Cron.
  *
- * - every 5 min  → social mention pass (no Alchemy)
- * - every 15 min → Alchemy chain pass (pump.fun + Pons + prices / ATH / dust)
+ * Free-tier Workers allow at most 3 cron expressions per script.
+ * We use ONE schedule (every 5 minutes) and pick the agent from UTC time so each
+ * run stays a single-agent invocation (own budget) without multiple triggers.
+ *
+ * Rotation every 5m: news → youtube → chain; X once / hour; Grok every ~3h.
  */
 import handler from '@tanstack/react-start/server-entry'
 import { setDbOverride } from '#/data/db'
-import { runChainPass } from '#/modules/index/chainPass'
-import { runRefreshIndex } from '#/modules/index/refresh'
+import { runAgent } from '#/modules/agents'
+import type { AgentId } from '#/modules/agents/types'
 
 type WorkerEnv = Env & {
   DB?: D1Database
 }
 
-type ScheduledController = { cron: string }
+type ScheduledController = { cron: string; scheduledTime?: number }
 
-/** String secret / var names we expect on the Worker. */
 const ENV_KEYS = [
   'APP_NAME',
   'ALCHEMY_API_KEY',
   'GEMINI_API_KEY',
   'GEMINI_MODEL',
   'X_BEARER_TOKEN',
+  'YOUTUBE_API_KEY',
+  'XAI_API_KEY',
+  'XAI_MODEL',
   'RAPIDAPI_KEY',
   'RAPIDAPI_TIKTOK_HOSTS',
   'RAPIDAPI_TIKTOK_HOST',
@@ -31,11 +36,19 @@ const ENV_KEYS = [
   'ADMIN_SESSION_SECRET',
 ] as const
 
-/**
- * Bind D1 + mirror secrets onto process.env for this request.
- * `cloudflare:workers` env should already work; process.env mirror covers
- * code paths that only read process.env (and older populate quirks).
- */
+/** Frequent agents — X is scheduled separately (1 search / hour budget). */
+const ROTATE: AgentId[] = ['news', 'youtube', 'chain']
+
+/** One tick every 5 minutes → which agent to run. */
+export function agentForTick(nowMs = Date.now()): AgentId {
+  const epoch5 = Math.floor(nowMs / (5 * 60_000))
+  // Every 36 ticks ≈ 3 hours → Grok discovery.
+  if (epoch5 % 36 === 0) return 'grok'
+  // Every 12 ticks = 60 minutes → one X Recent Search call.
+  if (epoch5 % 12 === 0) return 'x'
+  return ROTATE[epoch5 % ROTATE.length]!
+}
+
 function applyWorkerEnv(env: WorkerEnv) {
   if (env.DB) setDbOverride(env.DB)
 
@@ -47,17 +60,8 @@ function applyWorkerEnv(env: WorkerEnv) {
       }
     }
   } catch {
-    /* process may be unavailable in exotic runtimes */
+    /* process may be unavailable */
   }
-}
-
-function isSocialCron(cron: string): boolean {
-  // Exact match only — never use includes('*/5') (ambiguous with other schedules).
-  return cron === '*/5 * * * *'
-}
-
-function isChainCron(cron: string): boolean {
-  return cron === '*/15 * * * *'
 }
 
 export default {
@@ -77,26 +81,26 @@ export default {
   ) {
     applyWorkerEnv(env)
 
-    const cron = controller.cron ?? ''
+    const when =
+      typeof controller.scheduledTime === 'number'
+        ? controller.scheduledTime
+        : Date.now()
+    const agent = agentForTick(when)
+
     const job = (async () => {
       try {
-        if (isSocialCron(cron) || !cron) {
-          await runRefreshIndex({ chain: false })
-        }
-        if (isChainCron(cron)) {
-          const r = await runChainPass()
-          console.log(
-            '[cron:chain]',
-            `launches=${r.launches} ticked=${r.ticked} pump=${r.pumpfun} pons=${r.pons}`,
-          )
-        }
+        const r = await runAgent(agent, 'cron')
+        console.log(
+          `[cron:${agent}]`,
+          `ok=${r.ok} fetched=${r.fetched} saved=${r.saved} narratives=${r.narratives}`,
+          r.error ?? '',
+        )
       } catch (e) {
-        console.error('[cron] failed', cron, e)
+        console.error('[cron] failed', agent, e)
         throw e
       }
     })()
 
-    // Keep the isolate alive for the full Alchemy pass (can exceed default wall budget).
     ctx.waitUntil(job)
     await job
   },

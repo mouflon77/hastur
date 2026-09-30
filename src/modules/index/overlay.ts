@@ -229,6 +229,8 @@ export async function buildNarrativeOverlay(input: {
   launch: Launch | null
   ticks: Array<{ price_usd: number; observed_at: string }>
   engagementTicks?: EngagementSample[]
+  /** Skip GeckoTerminal — archived / highest shelves conserve API credits. */
+  fetchLivePrice?: boolean
 }): Promise<NarrativeOverlay> {
   const { signals, launch, ticks, engagementTicks = [] } = input
   const sources = [...new Set(signals.map((s) => s.source))]
@@ -267,8 +269,10 @@ export async function buildNarrativeOverlay(input: {
   let priceSource: NarrativeOverlay['priceSource'] = 'none'
 
   if (launch.chain === 'solana' || launch.venue === 'pumpfun') {
-    prices = await fetchGeckoTerminalHourly(launch.address, 96)
-    if (prices.length) priceSource = 'geckoterminal'
+    if (input.fetchLivePrice !== false) {
+      prices = await fetchGeckoTerminalHourly(launch.address, 96)
+      if (prices.length) priceSource = 'geckoterminal'
+    }
   }
 
   if (prices.length === 0 && ticks.length > 0) {

@@ -1,19 +1,20 @@
-import { dbAll, dbRun, getDb } from '#/data/db'
+import { dbAll, dbFirst, dbRun, getDb } from '#/data/db'
 import {
+  memoryDeleteLaunch,
   memoryListLaunches,
   memoryNarrativeLaunchIds,
   memoryPinNarrativeLaunch,
   memoryUnpinNarrativeLaunch,
 } from '#/data/memory'
 import { mapLaunch } from '#/data/rows'
-import { getPulseBoard } from '#/data/queries/pulse'
+import { getCoinsBoard, getNarrativeCard } from '#/data/queries/pulse'
 import { hydrateMatchContext, getMatchBrain } from '#/data/queries/match'
 import { isDemoLaunch } from '#/modules/index/demoLaunch'
 import {
   contextFromBrain,
   matchLaunchesToNarrativeSmart,
 } from '#/modules/index/match'
-import type { NarrativeCard } from '#/data/types'
+import type { CoinRow, NarrativeCard } from '#/data/types'
 
 export type NarrativeCoinHit = {
   launchId: string
@@ -37,8 +38,7 @@ export async function searchNarrativeCoins(narrativeId: string): Promise<{
   await hydrateMatchContext()
   const brain = await getMatchBrain()
 
-  const pulse = await getPulseBoard()
-  const narrative = pulse.find((n) => n.id === narrativeId)
+  const narrative = await getNarrativeCard(narrativeId)
   if (!narrative) throw new Error('Narrative not found')
 
   const db = await getDb()
@@ -109,8 +109,7 @@ export async function attachNarrativeLaunch(
     )
   }
 
-  const pulse = await getPulseBoard()
-  const n = pulse.find((x) => x.id === narrativeId)
+  const n = await getNarrativeCard(narrativeId)
   if (!n) throw new Error('Narrative not found')
   return n
 }
@@ -131,8 +130,7 @@ export async function detachNarrativeLaunch(
     )
   }
 
-  const pulse = await getPulseBoard()
-  const n = pulse.find((x) => x.id === narrativeId)
+  const n = await getNarrativeCard(narrativeId)
   if (!n) throw new Error('Narrative not found')
   return n
 }
@@ -187,4 +185,44 @@ export async function getNarrativeLinks(narrativeId: string) {
     launch_id: r.launch_id,
     pinned: Boolean(r.pinned),
   }))
+}
+
+/** Remove a launch from the admin coin rail (and all narrative links). */
+export async function deleteLaunch(launchId: string): Promise<boolean> {
+  const db = await getDb()
+  if (!db) return memoryDeleteLaunch(launchId)
+
+  const row = await dbFirst(db, `SELECT id FROM launches WHERE id = ?`, [
+    launchId,
+  ])
+  if (!row) return false
+
+  await dbRun(db, `DELETE FROM narrative_launches WHERE launch_id = ?`, [
+    launchId,
+  ])
+  await dbRun(db, `DELETE FROM launch_ticks WHERE launch_id = ?`, [launchId])
+  await dbRun(db, `DELETE FROM launches WHERE id = ?`, [launchId])
+  return true
+}
+
+/** Resolve / import a CA and return the updated coins board row. */
+export async function addLaunchByCa(query: string): Promise<CoinRow> {
+  const { resolveForPin } = await import('#/data/queries/resolveLaunch')
+  const { kind, candidates } = await resolveForPin(query)
+  if (!kind || (kind !== 'evm' && kind !== 'solana')) {
+    throw new Error('Paste a full contract address (Solana or 0x…)')
+  }
+  if (!candidates.length) {
+    throw new Error('CA not found on DexScreener — check the address')
+  }
+  if (candidates.length > 1) {
+    throw new Error('Multiple matches — paste the full CA')
+  }
+  const id = candidates[0]!.id
+  const board = await getCoinsBoard()
+  const row = board.find((c) => c.id === id)
+  if (!row) {
+    throw new Error('Launch imported but not on board yet — Refresh')
+  }
+  return row
 }

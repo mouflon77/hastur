@@ -1,4 +1,4 @@
-import { dbAll, dbFirst, getDb, inClause } from '#/data/db'
+import { dbAll, dbAllInChunks, dbFirst, getDb } from '#/data/db'
 import {
   memoryEngagementTicksForSignals,
   memoryLaunchById,
@@ -15,8 +15,10 @@ import type { Launch, Signal } from '#/data/types'
 export async function getNarrativeOverlay(
   narrativeId: string,
   launchId?: string | null,
+  opts?: { fetchLivePrice?: boolean },
 ): Promise<NarrativeOverlay> {
   const db = await getDb()
+  const fetchLivePrice = opts?.fetchLivePrice !== false
 
   if (!db) {
     const signals = memorySignalsForNarrative(narrativeId)
@@ -37,6 +39,7 @@ export async function getNarrativeOverlay(
         observed_at: t.observed_at,
       })),
       engagementTicks,
+      fetchLivePrice,
     })
   }
 
@@ -49,9 +52,9 @@ export async function getNarrativeOverlay(
   let signals: Signal[] = []
   if (signalIds.length) {
     signals = (
-      await dbAll(
+      await dbAllInChunks(
         db,
-        `SELECT * FROM signals WHERE id IN ${inClause(signalIds).sql}`,
+        (inSql) => `SELECT * FROM signals WHERE id IN ${inSql}`,
         signalIds,
       )
     ).map(mapSignal)
@@ -92,21 +95,28 @@ export async function getNarrativeOverlay(
     }))
   }
 
-  let engagementTicks: Array<{ t: number; engagement: number }> = []
+  let engagementTicks: Array<{
+    t: number
+    engagement: number
+    signalId?: string
+  }> = []
   if (signalIds.length) {
-    const rows = await dbAll<{
+    const rows = await dbAllInChunks<{
+      signal_id: string
       engagement: number
       observed_at: string
     }>(
       db,
-      `SELECT engagement, observed_at FROM signal_engagement_ticks
-       WHERE signal_id IN ${inClause(signalIds).sql}
-       ORDER BY observed_at ASC LIMIT 1000`,
+      (inSql) =>
+        `SELECT signal_id, engagement, observed_at FROM signal_engagement_ticks
+         WHERE signal_id IN ${inSql}
+         ORDER BY observed_at ASC LIMIT 1000`,
       signalIds,
     )
     engagementTicks = rows.map((t) => ({
       t: new Date(t.observed_at).getTime(),
       engagement: Number(t.engagement) || 0,
+      signalId: String(t.signal_id),
     }))
   }
 
@@ -115,5 +125,6 @@ export async function getNarrativeOverlay(
     launch,
     ticks,
     engagementTicks,
+    fetchLivePrice,
   })
 }

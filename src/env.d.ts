@@ -8,6 +8,9 @@ declare namespace Cloudflare {
     GEMINI_API_KEY?: string
     GEMINI_MODEL?: string
     X_BEARER_TOKEN?: string
+    YOUTUBE_API_KEY?: string
+    XAI_API_KEY?: string
+    XAI_MODEL?: string
     RAPIDAPI_KEY?: string
     RAPIDAPI_TIKTOK_HOSTS?: string
     RAPIDAPI_TIKTOK_HOST?: string

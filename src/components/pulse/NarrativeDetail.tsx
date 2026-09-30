@@ -8,6 +8,7 @@ import { loreTypeLabel, type LoreType } from '#/modules/index/lore'
 import { isDemoLaunch } from '#/modules/index/demoLaunch'
 import { launchDisplayName } from '#/modules/chain/enrich'
 import type { NarrativeOverlay } from '#/modules/index/overlay'
+import { isNarrativeActive, type PulseView } from '#/lib/pulseShelf'
 import { getNarrativeOverlayFn } from '#/server/overlay'
 import {
   attachNarrativeLaunchByQueryFn,
@@ -26,10 +27,14 @@ export function NarrativeDetail({
   narrative,
   onClose,
   onNarrativeChange,
+  isAdmin = false,
+  view = 'latest',
 }: {
   narrative: NarrativeCard
   onClose: () => void
   onNarrativeChange?: (next: NarrativeCard) => void
+  isAdmin?: boolean
+  view?: PulseView
 }) {
   const loadOverlay = useServerFn(getNarrativeOverlayFn)
   const searchCoins = useServerFn(searchNarrativeCoinsFn)
@@ -60,6 +65,9 @@ export function NarrativeDetail({
     card.launches.find((l) => l.id === selectedLaunchId) ??
     card.launches[0] ??
     null
+  const active = isNarrativeActive(card.updated_at)
+  /** Live Gecko only on Latest + admin — Highest/Archived skip to save API credits. */
+  const fetchLivePrice = isAdmin && view === 'latest' && active
 
   useEffect(() => {
     setCard(narrative)
@@ -77,6 +85,7 @@ export function NarrativeDetail({
       data: {
         narrativeId: card.id,
         launchId: primary?.id ?? null,
+        fetchLivePrice,
       },
     })
       .then((data) => {
@@ -91,7 +100,7 @@ export function NarrativeDetail({
     return () => {
       cancelled = true
     }
-  }, [card.id, primary?.id, loadOverlay])
+  }, [card.id, primary?.id, loadOverlay, fetchLivePrice])
 
   function applyCard(next: NarrativeCard) {
     setCard(next)
@@ -265,7 +274,8 @@ export function NarrativeDetail({
           <Stat label="Velocity" hint="ΔAttention" value={card.velocity} />
         </div>
 
-        {/* Linked coins — highlight to focus chart */}
+        {/* Linked coins — admin match / pin controls */}
+        {isAdmin ? (
         <div className="mb-4 border-t border-white/6 pt-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
@@ -289,6 +299,7 @@ export function NarrativeDetail({
             <ul className="mt-3 space-y-2">
               {card.launches.map((l) => {
                 const selected = primary?.id === l.id
+                const dust = l.lifecycle_stage === 'dust'
                 return (
                   <li key={l.id}>
                     <button
@@ -296,9 +307,11 @@ export function NarrativeDetail({
                       onClick={() => setSelectedLaunchId(l.id)}
                       className={cn(
                         'flex w-full flex-wrap items-start justify-between gap-2 rounded-2xl border px-3 py-2.5 text-left text-xs transition-colors',
-                        selected
-                          ? 'border-brand/45 bg-brand/15'
-                          : 'border-white/8 bg-black/25 hover:border-white/20',
+                        dust
+                          ? 'border-red-500/45 bg-red-500/10'
+                          : selected
+                            ? 'border-brand/45 bg-brand/15'
+                            : 'border-white/8 bg-black/25 hover:border-white/20',
                       )}
                     >
                       <div>
@@ -319,13 +332,23 @@ export function NarrativeDetail({
                               </>
                             ) : (
                               <>
-                                <span className="font-semibold text-foreground">
+                                <span
+                                  className={cn(
+                                    'font-semibold',
+                                    dust ? 'text-red-400' : 'text-foreground',
+                                  )}
+                                >
                                   ${d.ticker}
                                 </span>
                                 <span className="text-muted-foreground">{d.title}</span>
                               </>
                             )
                           })()}
+                          {dust ? (
+                            <span className="rounded-full bg-red-500/20 px-1.5 py-0.5 text-[10px] font-bold text-red-400">
+                              dust
+                            </span>
+                          ) : null}
                           {l.pinned ? (
                             <span className="rounded-full bg-brand/20 px-1.5 py-0.5 text-[10px] font-bold text-brand">
                               pinned
@@ -426,85 +449,96 @@ export function NarrativeDetail({
               ))}
             </ul>
           ) : null}
-        </div>
 
-        {hits ? (
-          <div className="mb-4 rounded-2xl border border-white/10 bg-black/30 px-3 py-3">
-            <p className="text-[10px] font-bold tracking-wide text-muted-foreground uppercase">
-              Search results
-            </p>
-            {hits.length === 0 ? (
-              <p className="mt-2 text-xs text-muted-foreground">No scored coins.</p>
-            ) : (
-              <ul className="mt-2 space-y-2">
-                {hits.map((h) => (
-                  <li
-                    key={h.launchId}
-                    className={cn(
-                      'rounded-xl border px-3 py-2 text-xs',
-                      h.linked
-                        ? 'border-brand/30 bg-brand/10'
-                        : 'border-white/8 bg-black/20',
-                    )}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <span className="font-semibold text-foreground">
-                          ${h.symbol}
-                        </span>
-                        <span className="text-muted-foreground">
-                          {' '}
-                          · {h.name} · {h.venue}
-                        </span>
-                        <div className="mt-1">
-                          <ContractLink
-                            launch={{
-                              address: h.address,
-                              chain: h.chain,
-                              venue: h.venue as 'pumpfun' | 'pons',
-                            }}
-                          />
-                        </div>
-                        <p className="mt-1 text-muted-foreground">
-                          score {h.score}
-                          {h.reasons.length ? ` · ${h.reasons.join(' · ')}` : ''}
-                        </p>
-                      </div>
-                      {h.linked ? (
-                        <button
-                          type="button"
-                          className="text-[10px] font-bold tracking-wide text-muted-foreground uppercase hover:text-risk"
-                          disabled={pending}
-                          onClick={() => onDetach(h.launchId)}
-                        >
-                          Remove
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="rounded-full border border-brand/35 bg-brand/15 px-2.5 py-1 text-[10px] font-bold tracking-wide text-brand uppercase"
-                          disabled={pending}
-                          onClick={() => onAttach(h.launchId)}
-                        >
-                          Pin
-                        </button>
+          {hits ? (
+            <div className="mt-4 rounded-2xl border border-white/10 bg-black/30 px-3 py-3">
+              <p className="text-[10px] font-bold tracking-wide text-muted-foreground uppercase">
+                Search results
+              </p>
+              {hits.length === 0 ? (
+                <p className="mt-2 text-xs text-muted-foreground">No scored coins.</p>
+              ) : (
+                <ul className="mt-2 space-y-2">
+                  {hits.map((h) => (
+                    <li
+                      key={h.launchId}
+                      className={cn(
+                        'rounded-xl border px-3 py-2 text-xs',
+                        h.linked
+                          ? 'border-brand/30 bg-brand/10'
+                          : 'border-white/8 bg-black/20',
                       )}
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="font-semibold text-foreground">
+                            ${h.symbol}
+                          </span>
+                          <span className="text-muted-foreground">
+                            {' '}
+                            · {h.name} · {h.venue}
+                          </span>
+                          <div className="mt-1">
+                            <ContractLink
+                              launch={{
+                                address: h.address,
+                                chain: h.chain,
+                                venue: h.venue as 'pumpfun' | 'pons',
+                              }}
+                            />
+                          </div>
+                          <p className="mt-1 text-muted-foreground">
+                            score {h.score}
+                            {h.reasons.length
+                              ? ` · ${h.reasons.join(' · ')}`
+                              : ''}
+                          </p>
+                        </div>
+                        {h.linked ? (
+                          <button
+                            type="button"
+                            className="text-[10px] font-bold tracking-wide text-muted-foreground uppercase hover:text-risk"
+                            disabled={pending}
+                            onClick={() => onDetach(h.launchId)}
+                          >
+                            Remove
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="rounded-full border border-brand/35 bg-brand/15 px-2.5 py-1 text-[10px] font-bold tracking-wide text-brand uppercase"
+                            disabled={pending}
+                            onClick={() => onAttach(h.launchId)}
+                          >
+                            Pin
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          ) : null}
+        </div>
         ) : null}
 
         {primary ? (
-          <div className="mb-4 rounded-2xl border border-white/8 bg-black/30 px-4 py-3 text-sm">
+          <div
+            className={cn(
+              'mb-4 rounded-2xl border px-4 py-3 text-sm',
+              primary.lifecycle_stage === 'dust'
+                ? 'border-red-500/45 bg-red-500/10'
+                : 'border-white/8 bg-black/30',
+            )}
+          >
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[10px] font-bold tracking-wide text-muted-foreground uppercase">
                 Chart focus
               </span>
               {(() => {
                 const d = launchDisplayName(primary)
+                const dust = primary.lifecycle_stage === 'dust'
                 return d.unpaired ? (
                   <>
                     <span className="font-semibold text-foreground">{d.title}</span>
@@ -515,12 +549,23 @@ export function NarrativeDetail({
                   </>
                 ) : (
                   <>
-                    <span className="font-semibold text-foreground">${d.ticker}</span>
+                    <span
+                      className={cn(
+                        'font-semibold',
+                        dust ? 'text-red-400' : 'text-foreground',
+                      )}
+                    >
+                      ${d.ticker}
+                    </span>
                     <span className="text-muted-foreground">{d.title}</span>
                   </>
                 )
               })()}
-              {isDemoLaunch(primary) || overlay?.isDemo ? (
+              {primary.lifecycle_stage === 'dust' ? (
+                <span className="rounded-full bg-red-500/20 px-2 py-0.5 text-[11px] font-bold text-red-400">
+                  Dust
+                </span>
+              ) : isDemoLaunch(primary) || overlay?.isDemo ? (
                 <span className="rounded-full bg-risk/15 px-2 py-0.5 text-[11px] font-bold text-risk">
                   Demo — not a live mint
                 </span>
@@ -549,7 +594,10 @@ export function NarrativeDetail({
             Loading price / mention series…
           </div>
         ) : overlay ? (
-          <PriceMentionsChart overlay={overlay} />
+          <PriceMentionsChart
+            overlay={overlay}
+            split={Boolean(isAdmin && primary && !isDemoLaunch(primary))}
+          />
         ) : (
           <div className="rounded-2xl border border-white/8 bg-black/25 px-4 py-10 text-center text-sm text-muted-foreground">
             Could not load overlay series.
@@ -558,10 +606,14 @@ export function NarrativeDetail({
 
         {overlay ? (
           <p className="mt-2 text-[11px] text-muted-foreground">
-            Mentions from 5-minute Creative Center snapshots
+            Impressions from engagement snapshots
             {overlay.sources.length ? ` (${overlay.sources.join(', ')})` : ''}.
-            Curve can peak then fall as hashtags cool. Price uses GeckoTerminal for
-            real Solana mints (no Alchemy on this view).
+            Δ1h compares the latest point to ~1 hour earlier.
+            {!fetchLivePrice
+              ? ' Stored ticks only on this shelf (no live price API).'
+              : isAdmin
+                ? ' Live GeckoTerminal price for Latest when a coin is linked.'
+                : ''}
           </p>
         ) : null}
 
