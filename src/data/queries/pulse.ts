@@ -17,14 +17,21 @@ import type {
   NarrativeCard,
   SignalSource,
 } from '#/data/types'
+import { coverFromSignals } from '#/lib/postCover'
 import {
   isNarrativeActive,
+  isNarrativeLaunchedRecently,
   pulseActiveCutoffIso,
   type PulseView,
 } from '#/lib/pulseShelf'
 
 export type { PulseView }
-export { isNarrativeActive, pulseActiveCutoffIso, PULSE_ACTIVE_MS } from '#/lib/pulseShelf'
+export {
+  isNarrativeActive,
+  isNarrativeLaunchedRecently,
+  pulseActiveCutoffIso,
+  PULSE_ACTIVE_MS,
+} from '#/lib/pulseShelf'
 
 function stripDemoLaunches(launches: Launch[]): Launch[] {
   return launches.filter((l) => !isDemoLaunch(l))
@@ -45,6 +52,7 @@ export type PulseSourceCounts = {
 
 export type PulseViewCounts = {
   latest: number
+  updated: number
   highest: number
   archived: number
 }
@@ -71,23 +79,13 @@ function withoutRetiredSources(n: NarrativeCard): boolean {
   return true
 }
 
-async function countPulseAll(): Promise<number> {
+/** Source pills follow the shelf you're on, so the number matches the list. */
+async function getPulseSourceCounts(
+  view: PulseView = 'latest',
+): Promise<PulseSourceCounts> {
   const db = await getDb()
   if (!db) {
-    return memoryListPulse().filter(withoutRetiredSources).length
-  }
-  const row = await dbFirst<{ c: number }>(
-    db,
-    `SELECT COUNT(*) as c FROM narratives WHERE category != 'sports'`,
-  )
-  return Number(row?.c) || 0
-}
-
-/** One grouped query for tab badges — cheaper than 4 separate COUNTs. */
-async function getPulseSourceCounts(): Promise<PulseSourceCounts> {
-  const db = await getDb()
-  if (!db) {
-    const all = memoryListPulse().filter(withoutRetiredSources)
+    const all = memoryShelf(memoryListPulse().filter(withoutRetiredSources), view)
     return {
       all: all.length,
       news: all.filter((n) => n.sources.includes('news')).length,
@@ -96,8 +94,17 @@ async function getPulseSourceCounts(): Promise<PulseSourceCounts> {
     }
   }
 
-  const [all, rows] = await Promise.all([
-    countPulseAll(),
+  const cutoff = pulseActiveCutoffIso()
+  const age = ageClauseForView(view)
+  const cutoffs = ageBindsForView(view, cutoff)
+  const [allRow, rows] = await Promise.all([
+    dbFirst<{ c: number }>(
+      db,
+      `SELECT COUNT(*) as c FROM narratives n
+       WHERE n.category != 'sports'
+         ${age}`,
+      cutoffs,
+    ),
     dbAll<{ source: string; c: number }>(
       db,
       `SELECT s.source as source, COUNT(DISTINCT n.id) as c
@@ -107,9 +114,12 @@ async function getPulseSourceCounts(): Promise<PulseSourceCounts> {
        WHERE n.category != 'sports'
          AND s.source IN ('news', 'x', 'youtube')
          AND s.source_id NOT LIKE 'demo-%'
+         ${age}
        GROUP BY s.source`,
+      cutoffs,
     ),
   ])
+  const all = Number(allRow?.c) || 0
 
   const by = Object.fromEntries(
     rows.map((r) => [String(r.source), Number(r.c) || 0]),
@@ -123,6 +133,10 @@ async function getPulseSourceCounts(): Promise<PulseSourceCounts> {
   }
 }
 
+function launchedAt(n: { created_at?: string; updated_at: string }): string {
+  return n.created_at || n.updated_at
+}
+
 async function getPulseViewCounts(
   source: PulseSourceFilter,
 ): Promise<PulseViewCounts> {
@@ -133,8 +147,16 @@ async function getPulseViewCounts(
     if (source !== 'all') {
       all = all.filter((n) => n.sources.includes(source))
     }
-    const latest = all.filter((n) => isNarrativeActive(n.updated_at)).length
-    return { latest, highest: latest, archived: all.length - latest }
+    const firstSeen = all.filter((n) =>
+      isNarrativeLaunchedRecently(launchedAt(n)),
+    ).length
+    const refreshed = all.filter((n) => isNarrativeRefreshed(n)).length
+    const archived = all.filter(
+      (n) =>
+        !isNarrativeLaunchedRecently(launchedAt(n)) &&
+        !isNarrativeActive(n.updated_at),
+    ).length
+    return { latest: firstSeen, updated: refreshed, highest: firstSeen, archived }
   }
 
   const sourceJoin =
@@ -147,66 +169,127 @@ async function getPulseViewCounts(
            WHERE s.source = ?
              AND s.source_id NOT LIKE 'demo-%'
          )`
-  const binds = source === 'all' ? [cutoff] : [source, cutoff]
+  const sourceBinds = source === 'all' ? [] : [source]
 
-  const active = await dbFirst<{ c: number }>(
+  const row = await dbFirst<{
+    latest: number
+    updated: number
+    first_seen: number
+    archived: number
+  }>(
     db,
-    `SELECT COUNT(*) as c FROM narratives n
+    `SELECT
+       SUM(CASE WHEN COALESCE(n.created_at, n.updated_at) >= ? THEN 1 ELSE 0 END) as latest,
+       SUM(CASE WHEN n.updated_at >= ? AND COALESCE(n.created_at, n.updated_at) < ? THEN 1 ELSE 0 END) as updated,
+       SUM(CASE WHEN COALESCE(n.created_at, n.updated_at) >= ? THEN 1 ELSE 0 END) as first_seen,
+       SUM(CASE
+         WHEN COALESCE(n.created_at, n.updated_at) < ?
+          AND n.updated_at < ? THEN 1 ELSE 0 END) as archived
+     FROM narratives n
      WHERE n.category != 'sports'
-       ${sourceJoin}
-       AND n.updated_at >= ?`,
-    binds,
+       ${sourceJoin}`,
+    [cutoff, cutoff, cutoff, cutoff, cutoff, cutoff, ...sourceBinds],
   )
-  const archived = await dbFirst<{ c: number }>(
-    db,
-    `SELECT COUNT(*) as c FROM narratives n
-     WHERE n.category != 'sports'
-       ${sourceJoin}
-       AND n.updated_at < ?`,
-    binds,
-  )
-  const latest = Number(active?.c) || 0
   return {
-    latest,
-    highest: latest,
-    archived: Number(archived?.c) || 0,
+    latest: Number(row?.latest) || 0,
+    updated: Number(row?.updated) || 0,
+    highest: Number(row?.first_seen) || 0,
+    archived: Number(row?.archived) || 0,
   }
 }
 
 function orderSqlForView(view: PulseView): string {
   if (view === 'highest') {
-    return 'ORDER BY n.attention DESC, n.lore_score DESC, n.updated_at DESC'
+    return 'ORDER BY n.r0 DESC, n.v_abn DESC, COALESCE(n.created_at, n.updated_at) DESC'
+  }
+  if (view === 'latest') {
+    return 'ORDER BY COALESCE(n.created_at, n.updated_at) DESC, n.r0 DESC, n.v_abn DESC'
+  }
+  if (view === 'updated') {
+    return 'ORDER BY n.updated_at DESC, n.r0 DESC, n.v_abn DESC'
   }
   if (view === 'archived') {
-    return 'ORDER BY n.updated_at DESC, n.attention DESC'
+    return 'ORDER BY n.updated_at DESC, n.r0 DESC'
   }
-  // latest — viral first
-  return 'ORDER BY n.velocity DESC, n.attention DESC, n.updated_at DESC'
+  return 'ORDER BY COALESCE(n.created_at, n.updated_at) DESC, n.r0 DESC, n.v_abn DESC'
 }
 
 function sortMemoryForView(all: NarrativeCard[], view: PulseView): NarrativeCard[] {
   const copy = [...all]
+  const seen = (n: NarrativeCard) => new Date(launchedAt(n)).getTime()
+  const desc = (a: number | null | undefined, b: number | null | undefined) =>
+    (b ?? -Infinity) - (a ?? -Infinity)
   if (view === 'highest') {
     return copy.sort(
+      (a, b) => desc(a.r0, b.r0) || desc(a.v_abn, b.v_abn) || seen(b) - seen(a),
+    )
+  }
+  if (view === 'latest') {
+    return copy.sort(
+      (a, b) => seen(b) - seen(a) || desc(a.r0, b.r0) || desc(a.v_abn, b.v_abn),
+    )
+  }
+  if (view === 'updated') {
+    return copy.sort(
       (a, b) =>
-        b.attention - a.attention ||
-        (b.lore_score ?? 0) - (a.lore_score ?? 0) ||
-        new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime(),
+        new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime() ||
+        desc(a.r0, b.r0) ||
+        desc(a.v_abn, b.v_abn),
     )
   }
   if (view === 'archived') {
     return copy.sort(
       (a, b) =>
         new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime() ||
-        b.attention - a.attention,
+        desc(a.r0, b.r0),
     )
   }
   return copy.sort(
-    (a, b) =>
-      b.velocity - a.velocity ||
-      b.attention - a.attention ||
-      new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime(),
+    (a, b) => seen(b) - seen(a) || desc(a.r0, b.r0) || desc(a.v_abn, b.v_abn),
   )
+}
+
+function ageClauseForView(view: PulseView): string {
+  if (view === 'highest' || view === 'latest') {
+    return 'AND COALESCE(n.created_at, n.updated_at) >= ?'
+  }
+  if (view === 'updated') {
+    return 'AND n.updated_at >= ? AND COALESCE(n.created_at, n.updated_at) < ?'
+  }
+  return 'AND COALESCE(n.created_at, n.updated_at) < ? AND n.updated_at < ?'
+}
+
+function ageBindsForView(view: PulseView, cutoff: string): string[] {
+  if (view === 'updated' || view === 'archived') return [cutoff, cutoff]
+  return [cutoff]
+}
+
+/** Already on the board, then refreshed inside the 24h window. */
+function isNarrativeRefreshed(n: {
+  created_at?: string
+  updated_at: string
+}): boolean {
+  return (
+    isNarrativeActive(n.updated_at) &&
+    !isNarrativeLaunchedRecently(launchedAt(n))
+  )
+}
+
+function memoryShelf(all: NarrativeCard[], view: PulseView): NarrativeCard[] {
+  if (view === 'archived') {
+    return all.filter(
+      (n) =>
+        !isNarrativeLaunchedRecently(launchedAt(n)) &&
+        !isNarrativeActive(n.updated_at),
+    )
+  }
+  if (view === 'updated') {
+    return all.filter((n) => isNarrativeRefreshed(n))
+  }
+  if (view === 'latest' || view === 'highest') {
+    return all.filter((n) => isNarrativeLaunchedRecently(launchedAt(n)))
+  }
+  return all.filter((n) => isNarrativeActive(n.updated_at))
 }
 
 async function hydrateNarrativeCards(
@@ -309,6 +392,7 @@ async function hydrateNarrativeCards(
         ),
         sources,
         source_meta: sources.map((source) => ({ source, live: true })),
+        cover: coverFromSignals(liveLinked),
       }
     })
     .filter((n): n is NarrativeCard => n != null)
@@ -317,8 +401,10 @@ async function hydrateNarrativeCards(
 
 /**
  * Paginated Pulse board (50/page).
- * latest = updated <24h, viral-first · highest = same window, attention-first
- * (no live price/impressions API) · archived = older than 24h (tracking only).
+ * latest = first seen <24h, newest first
+ * updated = first seen earlier, refreshed <24h
+ * highest = first-seen window, R0 first (no live price API)
+ * archived = neither launched nor updated in 24h.
  */
 export async function getPulsePage(opts?: {
   page?: number
@@ -345,7 +431,12 @@ export async function getPulsePage(opts?: {
     x: 0,
     youtube: 0,
   }
-  const emptyViews: PulseViewCounts = { latest: 0, highest: 0, archived: 0 }
+  const emptyViews: PulseViewCounts = {
+    latest: 0,
+    updated: 0,
+    highest: 0,
+    archived: 0,
+  }
 
   const db = await getDb()
   if (!db) {
@@ -353,17 +444,30 @@ export async function getPulsePage(opts?: {
     if (source !== 'all') {
       all = all.filter((n) => n.sources.includes(source))
     }
-    const active = all.filter((n) => isNarrativeActive(n.updated_at))
-    const archived = all.filter((n) => !isNarrativeActive(n.updated_at))
-    const pool = view === 'archived' ? archived : active
+    const launched = all.filter((n) =>
+      isNarrativeLaunchedRecently(launchedAt(n)),
+    )
+    const refreshed = all.filter((n) => isNarrativeRefreshed(n))
+    const archived = all.filter(
+      (n) =>
+        !isNarrativeLaunchedRecently(launchedAt(n)) &&
+        !isNarrativeActive(n.updated_at),
+    )
+    const pool =
+      view === 'archived'
+        ? archived
+        : view === 'updated'
+          ? refreshed
+          : launched
     const sorted = sortMemoryForView(pool, view)
     const counts = includeCounts
-      ? await getPulseSourceCounts()
+      ? await getPulseSourceCounts(view)
       : emptyCounts
     const viewCounts = includeCounts
       ? {
-          latest: active.length,
-          highest: active.length,
+          latest: launched.length,
+          updated: refreshed.length,
+          highest: launched.length,
           archived: archived.length,
         }
       : emptyViews
@@ -379,7 +483,7 @@ export async function getPulsePage(opts?: {
   }
 
   const [counts, viewCounts] = await Promise.all([
-    includeCounts ? getPulseSourceCounts() : Promise.resolve(emptyCounts),
+    includeCounts ? getPulseSourceCounts(view) : Promise.resolve(emptyCounts),
     includeCounts
       ? getPulseViewCounts(source)
       : Promise.resolve(emptyViews),
@@ -388,9 +492,11 @@ export async function getPulsePage(opts?: {
   const total =
     view === 'archived'
       ? viewCounts.archived
-      : view === 'highest'
-        ? viewCounts.highest
-        : viewCounts.latest
+      : view === 'updated'
+        ? viewCounts.updated
+        : view === 'highest'
+          ? viewCounts.highest
+          : viewCounts.latest
 
   const sourceClause =
     source === 'all'
@@ -402,10 +508,12 @@ export async function getPulsePage(opts?: {
            WHERE s.source = ?
              AND s.source_id NOT LIKE 'demo-%'
          )`
-  const ageClause =
-    view === 'archived' ? 'AND n.updated_at < ?' : 'AND n.updated_at >= ?'
+  const ageClause = ageClauseForView(view)
+  const cutoffs = ageBindsForView(view, cutoff)
   const binds: unknown[] =
-    source === 'all' ? [cutoff, pageSize, offset] : [source, cutoff, pageSize, offset]
+    source === 'all'
+      ? [...cutoffs, pageSize, offset]
+      : [source, ...cutoffs, pageSize, offset]
 
   const rows = (
     await dbAll(
@@ -445,6 +553,29 @@ export async function getPulseBoard(limit = 80): Promise<NarrativeCard[]> {
   return page.narratives
 }
 
+/** Stories the visitor hearted. Order follows the cookie, capped at 40. */
+export async function getNarrativesByIds(ids: string[]): Promise<NarrativeCard[]> {
+  const unique = [...new Set(ids)].slice(0, 40)
+  if (!unique.length) return []
+  const db = await getDb()
+  if (!db) {
+    const byId = new Map(memoryListPulse().map((n) => [n.id, n]))
+    return unique
+      .map((id) => byId.get(id))
+      .filter((n): n is NarrativeCard => n != null)
+  }
+  const rows = await dbAllInChunks(
+    db,
+    (inSql) => `SELECT * FROM narratives WHERE id IN ${inSql}`,
+    unique,
+  )
+  const cards = await hydrateNarrativeCards(rows.map(mapNarrative))
+  const byId = new Map(cards.map((n) => [n.id, n]))
+  return unique
+    .map((id) => byId.get(id))
+    .filter((n): n is NarrativeCard => n != null)
+}
+
 export async function getNarrativeCard(
   narrativeId: string,
 ): Promise<NarrativeCard | null> {
@@ -474,7 +605,7 @@ export async function getCoinsBoard(): Promise<CoinRow[]> {
         ...l,
         narratives: narratives
           .filter((n) => n.launches.some((x) => x.id === l.id))
-          .map((n) => ({ id: n.id, title: n.title, score: n.attention })),
+          .map((n) => ({ id: n.id, title: n.title, score: n.r0 ?? 0 })),
       }))
   }
 
@@ -499,27 +630,28 @@ export async function getCoinsBoard(): Promise<CoinRow[]> {
   const narratives = await dbAllInChunks<{
     id: string
     title: string
-    attention: number
+    r0: number | null
   }>(
     db,
     (inSql) =>
-      `SELECT id, title, attention FROM narratives WHERE id IN ${inSql}`,
+      `SELECT id, title, r0 FROM narratives WHERE id IN ${inSql}`,
     narrativeIds,
   )
-
-  return launches.map((l) => {
-    const nIds = links.filter((x) => x.launch_id === l.id).map((x) => x.narrative_id)
-    return {
-      ...l,
-      narratives: narratives
-        .filter((n) => nIds.includes(n.id))
-        .map((n) => ({
-          id: n.id,
-          title: n.title,
-          score: Number(n.attention) || 0,
-        })),
-    }
-  })
+  const byId = new Map(narratives.map((n) => [String(n.id), n]))
+  return launches.map((l) => ({
+    ...l,
+    narratives: links
+      .filter((link) => link.launch_id === l.id)
+      .map((link) => {
+        const n = byId.get(link.narrative_id)
+        return {
+          id: link.narrative_id,
+          title: n ? String(n.title) : '',
+          score: n?.r0 == null ? 0 : Number(n.r0) || 0,
+        }
+      })
+      .filter((n) => n.title),
+  }))
 }
 
 export async function getFeedTape(): Promise<FeedItem[]> {

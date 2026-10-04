@@ -1,7 +1,11 @@
 import { getServerEnv } from '#/server/env.server'
 import { replaceGrokStrategies } from '#/data/queries/agentRuns'
 import { withAgentRun } from '#/modules/agents/run'
-import type { AgentRunResult, AgentTrigger } from '#/modules/agents/types'
+import {
+  GROK_ENABLED,
+  type AgentRunResult,
+  type AgentTrigger,
+} from '#/modules/agents/types'
 
 const DISCOVERY_PROMPT = `You are a discovery layer for Hastur — an early meme/viral lore → memecoin radar.
 Return ONLY valid JSON (no markdown) with this shape:
@@ -37,6 +41,17 @@ export async function runGrokDiscoveryAgent(
   trigger: AgentTrigger,
   opts?: { triggeredBy?: string | null },
 ): Promise<AgentRunResult> {
+  if (!GROK_ENABLED) {
+    return {
+      agent: 'grok',
+      ok: false,
+      fetched: 0,
+      saved: 0,
+      narratives: 0,
+      durationMs: 0,
+      error: 'Grok is off. Set GROK_ENABLED to turn it back on.',
+    }
+  }
   return withAgentRun(
     'grok',
     trigger,

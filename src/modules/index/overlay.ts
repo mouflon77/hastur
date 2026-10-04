@@ -1,5 +1,9 @@
 import type { Launch, Signal, SignalSource } from '#/data/types'
-import { isDemoLaunch, isLikelyRealMint } from '#/modules/index/demoLaunch'
+import { isStubPrice } from '#/modules/chain/prices'
+import { isDemoLaunch } from '#/modules/index/demoLaunch'
+import { graphPostsFrom, type GraphPost } from '#/lib/sentiment'
+import type { SentimentBand } from '#/data/types'
+import { sortStoryLinks, toStoryLink, type StoryLink } from '#/lib/storyLinks'
 
 export type OverlayPoint = {
   /** unix ms */
@@ -19,6 +23,21 @@ export type NarrativeOverlay = {
   latestPriceUsd: number | null
   signalCount: number
   sources: SignalSource[]
+  /** Linked posts for the bridge graph. Capped. */
+  posts: GraphPost[]
+  /** News and posts that make up this story, with outbound links. */
+  storyLinks: StoryLink[]
+  /** Other coverage of this subject, including a live news search when the library is thin. */
+  relatedLinks: StoryLink[]
+  /** Scores after related coverage is counted. Null when nothing new was found. */
+  spread: {
+    s_conv: number
+    s_fringe: number
+    v_abn: number
+    r0: number
+    sentiment_band: SentimentBand
+    bridge: boolean
+  } | null
 }
 
 type PriceSample = { t: number; price_usd: number }
@@ -140,47 +159,6 @@ function synthesizeRise(
   ]
 }
 
-/**
- * GeckoTerminal OHLCV — free, no Alchemy. Solana / pump.fun only.
- */
-export async function fetchGeckoTerminalHourly(
-  mint: string,
-  limit = 72,
-): Promise<PriceSample[]> {
-  if (!isLikelyRealMint(mint, 'solana')) return []
-  try {
-    const url = new URL(
-      `https://api.geckoterminal.com/api/v2/networks/solana/tokens/${mint}/ohlcv/hour`,
-    )
-    url.searchParams.set('aggregate', '1')
-    url.searchParams.set('limit', String(Math.min(100, limit)))
-    url.searchParams.set('currency', 'usd')
-
-    const res = await fetch(url, {
-      headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(12000),
-    })
-    if (!res.ok) return []
-    const json = (await res.json()) as {
-      data?: { attributes?: { ohlcv_list?: number[][] } }
-    }
-    const rows = json.data?.attributes?.ohlcv_list ?? []
-    return rows
-      .map((row) => {
-        const ts = Number(row[0])
-        const close = Number(row[4])
-        if (!Number.isFinite(ts) || !Number.isFinite(close) || close <= 0) {
-          return null
-        }
-        return { t: ts * 1000, price_usd: close }
-      })
-      .filter((x): x is PriceSample => Boolean(x))
-      .sort((a, b) => a.t - b.t)
-  } catch {
-    return []
-  }
-}
-
 export function mergeOverlaySeries(
   mentions: OverlayPoint[],
   prices: PriceSample[],
@@ -231,9 +209,22 @@ export async function buildNarrativeOverlay(input: {
   engagementTicks?: EngagementSample[]
   /** Skip GeckoTerminal — archived / highest shelves conserve API credits. */
   fetchLivePrice?: boolean
+  related?: StoryLink[]
 }): Promise<NarrativeOverlay> {
   const { signals, launch, ticks, engagementTicks = [] } = input
   const sources = [...new Set(signals.map((s) => s.source))]
+  const storyLinks = sortStoryLinks(signals.map(toStoryLink)).slice(0, 20)
+  const relatedLinks = input.related ?? []
+  const posts = [
+    ...graphPostsFrom(signals),
+    ...relatedLinks.map((link) => ({
+      id: link.id,
+      source: link.source,
+      entities: [] as string[],
+      occurred_at: link.occurred_at,
+      label: link.title,
+    })),
+  ].slice(0, 24)
   const { points: mentions, source: mentionSource } = buildMentionSeries(
     signals,
     engagementTicks,
@@ -249,6 +240,10 @@ export async function buildNarrativeOverlay(input: {
       latestPriceUsd: null,
       signalCount: signals.length,
       sources,
+      posts,
+      storyLinks,
+      relatedLinks,
+      spread: null,
     }
   }
 
@@ -262,26 +257,28 @@ export async function buildNarrativeOverlay(input: {
       latestPriceUsd: null,
       signalCount: signals.length,
       sources,
+      posts,
+      storyLinks,
+      relatedLinks,
+      spread: null,
     }
   }
 
   let prices: PriceSample[] = []
   let priceSource: NarrativeOverlay['priceSource'] = 'none'
 
-  if (launch.chain === 'solana' || launch.venue === 'pumpfun') {
-    if (input.fetchLivePrice !== false) {
-      prices = await fetchGeckoTerminalHourly(launch.address, 96)
-      if (prices.length) priceSource = 'geckoterminal'
-    }
-  }
-
-  if (prices.length === 0 && ticks.length > 0) {
+  if (ticks.length > 0) {
     prices = ticks
       .map((t) => ({
         t: new Date(t.observed_at).getTime(),
         price_usd: Number(t.price_usd),
       }))
-      .filter((t) => Number.isFinite(t.t) && t.price_usd > 0)
+      .filter(
+        (t) =>
+          Number.isFinite(t.t) &&
+          t.price_usd > 0 &&
+          !isStubPrice(launch.address, t.price_usd),
+      )
       .sort((a, b) => a.t - b.t)
     if (prices.length) priceSource = 'ticks'
   }
@@ -299,5 +296,9 @@ export async function buildNarrativeOverlay(input: {
     latestPriceUsd,
     signalCount: signals.length,
     sources,
+    posts,
+    storyLinks,
+    relatedLinks,
+    spread: null,
   }
 }

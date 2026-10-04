@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="News">
+  <rect width="64" height="64" rx="14" fill="#101820"/>
+  <rect x="14" y="14" width="36" height="36" rx="4" fill="#d7e4ea"/>
+  <rect x="18" y="18" width="16" height="12" rx="1.5" fill="#2a6f8f"/>
+  <rect x="36" y="19" width="10" height="2" rx="1" fill="#1c3d4e"/>
+  <rect x="36" y="23" width="10" height="2" rx="1" fill="#1c3d4e"/>
+  <rect x="36" y="27" width="8" height="2" rx="1" fill="#1c3d4e"/>
+  <rect x="18" y="34" width="28" height="2" rx="1" fill="#1c3d4e"/>
+  <rect x="18" y="39" width="28" height="2" rx="1" fill="#1c3d4e"/>
+  <rect x="18" y="44" width="18" height="2" rx="1" fill="#1c3d4e"/>
+</svg>

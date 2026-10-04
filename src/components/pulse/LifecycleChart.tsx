@@ -5,7 +5,7 @@ type Point = { day: number; mentions: number }
 /** Build a simple rise → peak → dust curve scaled to this narrative. */
 export function buildLifecycleSeries(narrative: NarrativeCard): Point[] {
   const peakDay = narrative.stage === 'early' ? 16 : narrative.stage === 'forming' ? 12 : 10
-  const peakMentions = Math.max(8, Math.round(narrative.attention)) * 1000
+  const peakMentions = Math.max(8, Math.round((narrative.r0 ?? 1) * 4000))
   const points: Point[] = []
 
   for (let day = 0; day <= 30; day += 0.5) {
@@ -19,10 +19,7 @@ export function buildLifecycleSeries(narrative: NarrativeCard): Point[] {
       mentions = peakMentions * Math.pow(1 - t, 2.2) * (1 - t * 0.35)
     }
     // Nudge by gap/velocity so curves aren't identical
-    const nudge =
-      1 +
-      (narrative.gap - 50) * 0.002 +
-      (narrative.velocity - 50) * 0.0015
+    const nudge = 1 + (narrative.v_abn ?? 1) * 0.04
     points.push({
       day,
       mentions: Math.max(0, mentions * nudge),
@@ -99,7 +96,7 @@ export function LifecycleChart({ narrative }: { narrative: NarrativeCard }) {
         viewBox={`0 0 ${W} ${H}`}
         className="h-auto w-full min-w-[320px]"
         role="img"
-        aria-label="Attention sentiment lifecycle analysis"
+        aria-label="Narrative lifecycle"
       >
         <rect x="0" y="0" width={W} height={H} fill="transparent" />
 
@@ -193,7 +190,7 @@ export function LifecycleChart({ narrative }: { narrative: NarrativeCard }) {
           fontWeight="700"
           fontFamily="Plus Jakarta Sans, sans-serif"
         >
-          Attention Peak ({Math.round(peak.mentions / 1000)}K Mentions)
+          Peak ({Math.round(peak.mentions / 1000)}K)
         </text>
         <text
           x={x(24)}
@@ -216,7 +213,7 @@ export function LifecycleChart({ narrative }: { narrative: NarrativeCard }) {
           textAnchor="middle"
           fontFamily="Plus Jakarta Sans, sans-serif"
         >
-          Attention Volume (Mentions)
+          Volume
         </text>
         <text
           x={W / 2}

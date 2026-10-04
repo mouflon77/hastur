@@ -10,7 +10,7 @@ import {
 import { mapLaunch, mapSettings } from '#/data/rows'
 import { fetchPumpfunGraduations } from '#/modules/chain/pumpfun'
 import { fetchPonsGraduations } from '#/modules/chain/pons'
-import { fetchLaunchPrices } from '#/modules/chain/prices'
+import { fetchLaunchPrices, isStubPrice } from '#/modules/chain/prices'
 import type { Launch, LifecycleSettings } from '#/data/types'
 
 /** Cap price ticks per pass — CF Workers subrequest budget (~1000) is shared with D1. */
@@ -66,35 +66,72 @@ export async function pruneTicks(launchId: string) {
   await dbRun(db, `DELETE FROM launch_ticks WHERE launch_id = ?`, [launchId])
 }
 
+const WEEK_MS = 7 * 24 * 3600_000
+
+/**
+ * Dust ends the coin.
+ * - No real price after the idle window (default 24h): the new-coin day is over.
+ * - Real price down dust_drawdown_pct from ATH: the run is over.
+ * - Older than 7 days: stop even if it never quite died.
+ */
 function shouldDust(
   launch: Launch,
   settings: LifecycleSettings,
   latestPrice: number | null,
-  latestMcap: number | null,
-  latestTickAt: string | null,
+  now = Date.now(),
 ): boolean {
-  if (!launch.ath_usd || latestPrice == null) return false
-  const drawdown =
-    ((launch.ath_usd - latestPrice) / launch.ath_usd) * 100
-  const drawdownHit = drawdown >= Number(settings.dust_drawdown_pct)
-  const idleHours =
-    latestTickAt != null
-      ? (Date.now() - new Date(latestTickAt).getTime()) / 3600_000
-      : Number.POSITIVE_INFINITY
-  const idleHit = idleHours >= settings.dust_idle_hours
-  const mcapHit =
-    latestMcap != null && latestMcap <= Number(settings.dust_max_mcap_usd)
-  // Default: drawdown AND (idle OR mcap floor)
-  return drawdownHit && (idleHit || mcapHit)
+  const launched = new Date(launch.launched_at).getTime()
+  if (!Number.isFinite(launched)) return false
+  const age = now - launched
+  if (age >= WEEK_MS) return true
+  const idleMs = Number(settings.dust_idle_hours) * 3600_000
+  const price = latestPrice ?? launch.ath_usd ?? launch.first_price_usd
+  const real =
+    price != null && price > 0 && !isStubPrice(launch.address, price)
+  if (!real) return age >= idleMs
+  const ath = launch.ath_usd
+  if (ath == null || ath <= 0 || isStubPrice(launch.address, ath)) return false
+  const drawdown = ((ath - price) / ath) * 100
+  return drawdown >= Number(settings.dust_drawdown_pct)
 }
 
-export async function runLifecyclePass(): Promise<{
+/** Apply the age rules without a price call. A few per pass so the cron stays small. */
+async function markDust(
+  launches: Launch[],
+  settings: LifecycleSettings,
+): Promise<number> {
+  const due = launches
+    .filter(
+      (launch) =>
+        launch.lifecycle_stage !== 'dust' && shouldDust(launch, settings, null),
+    )
+    .sort(
+      (a, b) =>
+        new Date(a.launched_at).getTime() - new Date(b.launched_at).getTime(),
+    )
+    .slice(0, 40)
+  const now = new Date().toISOString()
+  for (const launch of due) {
+    await patchLaunch(launch.id, {
+      lifecycle_stage: 'dust',
+      dust_at: now,
+    })
+    launch.lifecycle_stage = 'dust'
+    launch.dust_at = now
+  }
+  return due.length
+}
+
+export async function runLifecyclePass(opts?: {
+  maxTicks?: number
+}): Promise<{
   graduated: number
   ticked: number
   dusted: number
 }> {
   const settings = await getLifecycleSettings()
   const launches = await loadLaunches()
+  let dusted = await markDust(launches, settings)
   const active = launches
     .filter((l) => l.lifecycle_stage !== 'dust')
     .sort(
@@ -102,7 +139,7 @@ export async function runLifecyclePass(): Promise<{
         new Date(b.launched_at).getTime() - new Date(a.launched_at).getTime(),
     )
   // Newest first; cap so price+D1 writes stay under CF subrequest limits.
-  const toTick = active.slice(0, MAX_PRICE_TICKS)
+  const toTick = active.slice(0, opts?.maxTicks ?? MAX_PRICE_TICKS)
 
   const pumpMints = toTick
     .filter((l) => l.venue === 'pumpfun')
@@ -117,7 +154,6 @@ export async function runLifecyclePass(): Promise<{
 
   let graduated = 0
   let ticked = 0
-  let dusted = 0
 
   const priceById = await fetchLaunchPrices(toTick)
 
@@ -145,10 +181,18 @@ export async function runLifecyclePass(): Promise<{
       ticked += 1
 
       const now = new Date().toISOString()
-      const first = launch.first_price_usd ?? tick.price_usd
-      let ath = launch.ath_usd ?? tick.price_usd
+      const storedFirst = launch.first_price_usd
+      const first =
+        storedFirst != null && !isStubPrice(launch.address, storedFirst)
+          ? storedFirst
+          : tick.price_usd
+      let ath = launch.ath_usd
       let athAt = launch.ath_at
-      if (tick.price_usd >= (ath ?? 0)) {
+      if (
+        ath == null ||
+        isStubPrice(launch.address, ath) ||
+        tick.price_usd >= ath
+      ) {
         ath = tick.price_usd
         athAt = now
       }
@@ -171,14 +215,11 @@ export async function runLifecyclePass(): Promise<{
         lifecycle_stage: stage,
       }
 
-      const latestTickAt = now
       if (
         shouldDust(
-          { ...launch, ath_usd: ath },
+          { ...launch, ath_usd: ath, first_price_usd: first },
           settings,
           tick.price_usd,
-          tick.mcap_usd,
-          latestTickAt,
         )
       ) {
         patch.lifecycle_stage = 'dust'

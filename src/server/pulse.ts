@@ -1,6 +1,10 @@
 import { createServerFn } from '@tanstack/react-start'
 import { z } from 'zod'
-import { getCoinsBoard, getPulsePage } from '#/data/queries/pulse'
+import {
+  getCoinsBoard,
+  getNarrativesByIds,
+  getPulsePage,
+} from '#/data/queries/pulse'
 import {
   addLaunchByCa,
   attachNarrativeLaunch,
@@ -25,7 +29,7 @@ export const getPulseFn = createServerFn({ method: 'GET' })
         page: z.number().int().min(1).optional(),
         pageSize: z.number().int().min(1).max(100).optional(),
         source: z.enum(['all', 'news', 'x', 'youtube']).optional(),
-        view: z.enum(['latest', 'highest', 'archived']).optional(),
+        view: z.enum(['latest', 'updated', 'highest', 'archived']).optional(),
       })
       .parse(data)
   })
@@ -37,6 +41,17 @@ export const getPulseFn = createServerFn({ method: 'GET' })
       view: data.view ?? 'latest',
     })
   })
+
+/** Hearted stories, in cookie order. Public — the ids are the visitor's. */
+export const getWatchedFn = createServerFn({ method: 'GET' })
+  .validator((data: unknown) =>
+    z
+      .object({
+        ids: z.array(z.string().min(8).max(40)).max(40),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }) => getNarrativesByIds(data.ids))
 
 /** Coins board — admin only (hidden from public Pulse). */
 export const getCoinsFn = createServerFn({ method: 'GET' }).handler(async () => {

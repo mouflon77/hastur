@@ -1,4 +1,10 @@
-export type AgentId = 'news' | 'youtube' | 'x' | 'grok' | 'chain' | 'match'
+export type AgentId = 'news' | 'youtube' | 'x' | 'grok' | 'chain' | 'score' | 'match'
+
+/**
+ * Grok invents X search strategies. Off until we decide what it is for.
+ * Set this to true to let the posts cron and Settings → Run now call xAI again.
+ */
+export const GROK_ENABLED = false
 export type AgentTrigger = 'cron' | 'manual' | 'pulse_refresh'
 
 export type AgentRunResult = {

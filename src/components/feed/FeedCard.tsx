@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { LifecycleChip } from '#/components/pulse/LifecycleChip'
+import { WatchHeart } from '#/components/pulse/WatchHeart'
 import { SourceBadge } from '#/components/feed/SourceBadge'
 import { HASTUR_LAUNCH_DND } from '#/components/pulse/AdminCoinRail'
 import { loreTypeLabel, type LoreType } from '#/modules/index/lore'
@@ -8,6 +9,13 @@ import { launchDisplayName } from '#/modules/chain/enrich'
 import { seenUpdatedLabel } from '#/modules/ingest/trends'
 import type { NarrativeCard } from '#/data/types'
 import { cn } from '#/lib/cn'
+import {
+  FRINGE_TIP,
+  R0_TIP,
+  SIGNAL_TIP,
+  VELOCITY_TIP,
+  formatSentiment,
+} from '#/lib/sentiment'
 
 const stageTone = {
   early: 'bg-signal/15 text-signal',
@@ -21,13 +29,15 @@ const stageLabel = {
   accelerating: 'Accelerating',
 } as const
 
-/** Narrative feed card — story first, then Attention / Gap / Velocity. */
+/** Narrative feed card — story first, then Signal, Fringe, Velocity, and R0. */
 export function FeedCard({
   narrative,
   onOpen,
   onJumpToCoin,
   onDropLaunch,
   highlighted,
+  watched = false,
+  onToggleWatch,
 }: {
   narrative: NarrativeCard
   onOpen: () => void
@@ -35,6 +45,8 @@ export function FeedCard({
   /** Admin: drag a coin from the rail onto this card to pin-match. */
   onDropLaunch?: (launchId: string) => void
   highlighted?: boolean
+  watched?: boolean
+  onToggleWatch?: () => void
 }) {
   const meta =
     narrative.source_meta?.length > 0
@@ -104,6 +116,10 @@ export function FeedCard({
             </>
           ) : null}
         </div>
+        <div className="flex items-center gap-1.5">
+        {onToggleWatch ? (
+          <WatchHeart on={watched} onToggle={onToggleWatch} />
+        ) : null}
         <span
           className={cn(
             'rounded-full px-2.5 py-0.5 text-[11px] font-bold tracking-wide',
@@ -112,6 +128,12 @@ export function FeedCard({
         >
           {stageLabel[narrative.stage]}
         </span>
+        {narrative.sentiment_band === 'outbreak' ? (
+          <span className="rounded-full bg-red-500/15 px-2.5 py-0.5 text-[11px] font-bold tracking-wide text-red-400">
+            Outbreak
+          </span>
+        ) : null}
+        </div>
       </div>
 
       <div className="mt-2.5 flex flex-wrap gap-1.5">
@@ -131,32 +153,49 @@ export function FeedCard({
         <p className="mt-2 text-sm">
           <span className="text-muted-foreground">Coin hook · </span>
           <span className="font-semibold text-brand">{narrative.coin_hook}</span>
-          {typeof narrative.lore_score === 'number' ? (
-            <span className="ml-2 text-xs text-muted-foreground">
-              lore {narrative.lore_score}
-            </span>
-          ) : null}
         </p>
       ) : null}
 
-      <div className="mt-4 grid grid-cols-3 gap-2">
+      <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
         <ScorePill
-          label="Attention"
-          value={narrative.attention}
-          hint="Mindshare"
+          label="Signal"
+          value={formatSentiment('signal', narrative.s_conv)}
+          hint="Convergence"
+          tip={SIGNAL_TIP}
           tone="amber"
         />
         <ScorePill
-          label="Gap"
-          value={narrative.gap}
-          hint="Buzz − market"
+          label="Fringe"
+          value={formatSentiment('fringe', narrative.s_fringe)}
+          hint={
+            narrative.s_fringe != null && narrative.s_fringe > 1
+              ? 'Leaked'
+              : 'In bubble'
+          }
+          tip={FRINGE_TIP}
           tone="cool"
         />
         <ScorePill
           label="Velocity"
-          value={narrative.velocity}
-          hint="ΔAttention"
+          value={formatSentiment('velocity', narrative.v_abn)}
+          hint="Vs usual pace"
+          tip={VELOCITY_TIP}
           tone="signal"
+        />
+        <ScorePill
+          label="R0"
+          value={formatSentiment('r0', narrative.r0)}
+          hint={
+            narrative.sentiment_band === 'outbreak'
+              ? 'Outbreak'
+              : narrative.sentiment_band === 'endemic'
+                ? 'Simmering'
+                : narrative.sentiment_band === 'controlled'
+                  ? 'Contained'
+                  : 'Reproduction'
+          }
+          tip={R0_TIP}
+          tone="amber"
         />
       </div>
 
@@ -167,32 +206,19 @@ export function FeedCard({
           </span>
           {launches.slice(0, 4).map((l) => {
             const d = launchDisplayName(l)
-            if (!onJumpToCoin) {
-              return (
-                <LifecycleChip
-                  key={l.id}
-                  stage={l.lifecycle_stage}
-                  symbol={d.unpaired ? 'NEW' : d.ticker}
-                  venue={l.venue}
-                />
-              )
-            }
             return (
-              <button
+              <LifecycleChip
                 key={l.id}
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onJumpToCoin(l.id)
-                }}
-                className="rounded-full outline-none transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-brand/60"
-              >
-                <LifecycleChip
-                  stage={l.lifecycle_stage}
-                  symbol={d.unpaired ? 'NEW' : d.ticker}
-                  venue={l.venue}
-                />
-              </button>
+                stage={l.lifecycle_stage}
+                symbol={d.unpaired ? 'NEW' : d.ticker}
+                venue={l.venue}
+                address={l.address}
+                onJump={
+                  onJumpToCoin
+                    ? () => onJumpToCoin(l.id)
+                    : undefined
+                }
+              />
             )
           })}
         </div>
@@ -200,7 +226,7 @@ export function FeedCard({
         <p className="mt-3 text-xs text-muted-foreground">
           {onDropLaunch
             ? 'Drop a token here to match — or wait for auto-match.'
-            : 'No matching pump.fun / Pons launch yet — open gap.'}
+            : 'No matching pump.fun / Pons launch yet.'}
         </p>
       )}
     </article>
@@ -211,11 +237,13 @@ function ScorePill({
   label,
   value,
   hint,
+  tip,
   tone,
 }: {
   label: string
-  value: number
+  value: string
   hint: string
+  tip: string
   tone: 'amber' | 'cool' | 'signal'
 }) {
   const valueClass =
@@ -225,7 +253,10 @@ function ScorePill({
         ? 'text-cool'
         : 'text-signal'
   return (
-    <div className="rounded-2xl border border-white/8 bg-black/30 px-3 py-2.5">
+    <div
+      className="rounded-2xl border border-white/8 bg-black/30 px-3 py-2.5"
+      title={tip}
+    >
       <div className="label-xs !normal-case tracking-wide opacity-80">
         {label}
       </div>

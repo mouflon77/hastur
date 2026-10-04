@@ -3,6 +3,8 @@ import {
   dbAllInChunks,
   dbFirst,
   dbRun,
+  inClause,
+  type HasturDb,
   getDb,
   newId,
   nowIso,
@@ -22,9 +24,20 @@ import {
 } from '#/data/memory'
 import { mapLaunch, mapSignal } from '#/data/rows'
 import { enrichLaunchMetadata, preferLaunchMeta } from '#/modules/chain/enrich'
+import { fillLaunchStories } from '#/modules/chain/tokenLore'
 import { clusterSignals } from '#/modules/ingest/cluster'
-import { matchLaunchesToNarrativeSmart } from '#/modules/index/match'
+import { sameNarrative } from '#/lib/storyLinks'
+import { pulseActiveCutoffIso } from '#/lib/pulseShelf'
+import {
+  matchLaunchesToNarrative,
+  matchLaunchesToNarrativeSmart,
+} from '#/modules/index/match'
+import {
+  cacheLaunchStoryVectors,
+  cacheSummaryVectors,
+} from '#/modules/index/narrativeRank'
 import { scoreNarrative } from '#/modules/index/score'
+import { scoreActiveNarratives } from '#/modules/index/sentimentPass'
 import type { Launch, Narrative, RawLaunch, RawSignal, Signal } from '#/data/types'
 
 export async function upsertSignals(raw: RawSignal[]): Promise<Signal[]> {
@@ -203,6 +216,8 @@ export async function upsertLaunches(raw: RawLaunch[]): Promise<Launch[]> {
         name: r.name,
         symbol: r.symbol,
         uri: r.uri ?? null,
+        description: null,
+        socials: null,
         lifecycle_stage: stage,
         launched_at: r.launched_at,
         graduated_at: null,
@@ -215,7 +230,43 @@ export async function upsertLaunches(raw: RawLaunch[]): Promise<Launch[]> {
       })
     }
   }
+
+  await persistLaunchStories(db, out)
   return out
+}
+
+/** Read a few unchecked launches. The token's own post or bio is its narrative. */
+async function persistLaunchStories(db: HasturDb, saved: Launch[]) {
+  const pending = saved.filter((l) => l.socials == null).slice(0, 4)
+  if (pending.length < 4) {
+    const extra = await dbAll(
+      db,
+      `SELECT * FROM launches WHERE socials IS NULL LIMIT ?`,
+      [4 - pending.length],
+    )
+    for (const row of extra) {
+      const launch = mapLaunch(row)
+      if (pending.some((p) => p.id === launch.id)) continue
+      pending.push(launch)
+    }
+  }
+  if (!pending.length) return
+  const stories = await fillLaunchStories(pending)
+  for (const launch of pending) {
+    const story = stories.get(launch.address.toLowerCase())
+    if (!story) continue
+    await dbRun(
+      db,
+      `UPDATE launches SET description = ?, socials = ? WHERE id = ?`,
+      [story.description, toJson(story.socials), launch.id],
+    )
+    const live = saved.find((l) => l.id === launch.id)
+    if (live) {
+      live.description = story.description
+      live.socials = story.socials
+    }
+  }
+  await cacheLaunchStoryVectors()
 }
 
 export async function listAllLaunches(): Promise<Launch[]> {
@@ -237,6 +288,41 @@ export async function listAllLaunches(): Promise<Launch[]> {
   return enriched
 }
 
+/**
+ * The card this post already belongs on.
+ * A later ingest must update that card. A new slug is a different story.
+ */
+async function findStoryToUpdate(
+  db: HasturDb,
+  title: string,
+  signalIds: string[],
+): Promise<{ id: string; title: string; slug: string } | null> {
+  if (signalIds.length) {
+    const { sql, binds } = inClause(signalIds.slice(0, 40))
+    const linked = await dbAll<{ id: string; title: string; slug: string }>(
+      db,
+      `SELECT n.id, n.title, n.slug
+       FROM narratives n
+       JOIN narrative_signals ns ON ns.narrative_id = n.id
+       WHERE ns.signal_id IN ${sql}
+       ORDER BY n.created_at ASC`,
+      binds,
+    )
+    const samePost = linked.find(
+      (row) => row.title === title || sameNarrative(String(row.title), title),
+    )
+    if (samePost) return samePost
+  }
+  return dbFirst(
+    db,
+    `SELECT id, title, slug FROM narratives
+     WHERE title = ?
+     ORDER BY created_at ASC
+     LIMIT 1`,
+    [title],
+  )
+}
+
 /** Fast path for rematch during ingest — skip on-chain metadata enrichment. */
 export async function listLaunchesForMatch(): Promise<Launch[]> {
   const db = await getDb()
@@ -246,6 +332,7 @@ export async function listLaunchesForMatch(): Promise<Launch[]> {
 
 export async function writeClustersFromSignals(
   signals: Signal[],
+  opts?: { score?: boolean },
 ): Promise<{ narratives: number; linked: number }> {
   const launches = await listLaunchesForMatch()
   const drafts = clusterSignals(signals)
@@ -268,6 +355,17 @@ export async function writeClustersFromSignals(
     signalIds: string[]
     launchIds: string[]
   }> = []
+
+  await cacheSummaryVectors(
+    drafts.map((d) => {
+      const bodies = signals
+        .filter((s) => d.signalIds.includes(s.id))
+        .map((s) => s.body)
+      return [d.title, d.thesis ?? '', ...bodies]
+        .filter((part) => part.trim().length > 0)
+        .join('\n')
+    }),
+  )
 
   for (const d of drafts) {
     const bodies = signals
@@ -303,15 +401,40 @@ export async function writeClustersFromSignals(
   if (!db) {
     memoryUpsertNarratives(payload)
     const linked = await relinkLaunchesToNarratives()
+    if (opts?.score !== false) await scoreActiveNarratives()
     return { narratives: payload.length, linked }
   }
 
+  const bodyById = new Map(signals.map((s) => [s.id, s.body]))
+
   for (const p of payload) {
-    const existing = await dbFirst(
-      db,
-      `SELECT id FROM narratives WHERE slug = ?`,
-      [p.slug],
+    let slug = p.slug
+    // The same post already filed, or the same headline under an older slug.
+    let existing = await findStoryToUpdate(db, p.title, p.signalIds)
+    if (existing) slug = String(existing.slug)
+    if (!existing) {
+      existing = await dbFirst<{ id: string; title: string; slug: string }>(
+        db,
+        `SELECT id, title, slug FROM narratives WHERE slug = ?`,
+        [slug],
+      )
+      if (existing && !sameNarrative(String(existing.title), p.title)) {
+        slug = `${slug}-${String(p.signalIds[0] ?? 'new').slice(0, 8)}`.slice(
+          0,
+          72,
+        )
+        existing = await dbFirst<{ id: string; title: string; slug: string }>(
+          db,
+          `SELECT id, title, slug FROM narratives WHERE slug = ?`,
+          [slug],
+        )
+      }
+    }
+    const anchorTitle = existing ? String(existing.title) : p.title
+    const matchedIds = p.signalIds.filter((id) =>
+      sameNarrative(anchorTitle, bodyById.get(id) ?? ''),
     )
+    const signalIds = matchedIds.length ? matchedIds : p.signalIds.slice(0, 1)
     let narrativeId: string
     const updated_at = nowIso()
     if (existing) {
@@ -348,7 +471,7 @@ export async function writeClustersFromSignals(
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           narrativeId,
-          p.slug,
+          slug,
           p.title,
           p.thesis,
           p.category,
@@ -365,7 +488,7 @@ export async function writeClustersFromSignals(
       )
     }
 
-    for (const signal_id of p.signalIds) {
+    for (const signal_id of signalIds) {
       await dbRun(
         db,
         `INSERT OR IGNORE INTO narrative_signals (narrative_id, signal_id) VALUES (?, ?)`,
@@ -399,7 +522,88 @@ export async function writeClustersFromSignals(
   // here — it was timing out Workers (Gemini × every narrative) and dropping
   // agent_runs logs after signals had already saved.
   const linked = payload.reduce((n, p) => n + p.launchIds.length, 0)
+  // Full sentiment walks every live narrative. That exceeds the free-plan
+  // 10ms cron CPU budget, so scheduled ingest files stories and stops.
+  if (opts?.score !== false) await scoreActiveNarratives()
   return { narratives: payload.length, linked }
+}
+
+/**
+ * Re-link the live shelf with the current matcher.
+ * Does not touch updated_at, so a cleanup does not move stories between tabs.
+ */
+export async function rematchLiveNarratives(): Promise<number> {
+  const { hydrateMatchContext } = await import('#/data/queries/match')
+  await hydrateMatchContext()
+  const launches = await listLaunchesForMatch()
+  const db = await getDb()
+  if (!db) return 0
+  const cutoff = pulseActiveCutoffIso()
+  const narratives = await dbAll<{
+    id: string
+    title: string
+    thesis: string
+    coin_hook: string | null
+  }>(
+    db,
+    `SELECT id, title, thesis, coin_hook FROM narratives
+     WHERE category != 'sports'
+       AND (
+         COALESCE(created_at, updated_at) >= ?
+         OR updated_at >= ?
+       )
+     LIMIT 40`,
+    [cutoff, cutoff],
+  )
+  let linked = 0
+  for (const n of narratives) {
+    const nSignals = await dbAll<{ signal_id: string }>(
+      db,
+      `SELECT signal_id FROM narrative_signals WHERE narrative_id = ?`,
+      [n.id],
+    )
+    const signalIds = nSignals.map((x) => x.signal_id)
+    let entities: string[] = []
+    let bodies: string[] = []
+    if (signalIds.length) {
+      const signals = await dbAllInChunks<{ body: string; entities: string }>(
+        db,
+        (inSql) => `SELECT body, entities FROM signals WHERE id IN ${inSql}`,
+        signalIds,
+      )
+      entities = [...new Set(signals.flatMap((s) => parseJsonArray(s.entities)))]
+      bodies = signals.map((s) => s.body)
+    }
+    const matched = matchLaunchesToNarrative(launches, {
+      title: n.title,
+      thesis: n.thesis,
+      coinHook: n.coin_hook,
+      entities,
+      bodies,
+    })
+    await dbRun(
+      db,
+      `DELETE FROM narrative_launches WHERE narrative_id = ? AND pinned = 0`,
+      [n.id],
+    )
+    const pinnedRows = await dbAll<{ launch_id: string }>(
+      db,
+      `SELECT launch_id FROM narrative_launches WHERE narrative_id = ? AND pinned = 1`,
+      [n.id],
+    )
+    const pinnedIds = new Set(pinnedRows.map((r) => r.launch_id))
+    for (const m of matched) {
+      if (pinnedIds.has(m.launch.id)) continue
+      await dbRun(
+        db,
+        `INSERT OR IGNORE INTO narrative_launches (narrative_id, launch_id, pinned)
+         VALUES (?, ?, 0)`,
+        [n.id, m.launch.id],
+      )
+    }
+    if (matched.length || pinnedIds.size) linked += 1
+  }
+  return linked
 }
 
 export async function relinkLaunchesToNarratives(): Promise<number> {

@@ -111,6 +111,8 @@ export type GeminiCoinCandidate = {
   symbol: string
   name: string
   venue: string
+  /** Description, social post, or bio from the token itself. */
+  story?: string | null
 }
 
 export type GeminiMatchPick = {
@@ -156,7 +158,9 @@ export async function geminiPickMatches(input: {
     .slice(0, 40)
     .map(
       (c) =>
-        `- ${c.address} | $${c.symbol} | ${c.name} | ${c.venue}`,
+        `- ${c.address} | $${c.symbol} | ${c.name} | ${c.venue}${
+          c.story ? ` | story=${JSON.stringify(c.story.slice(0, 180))}` : ''
+        }`,
     )
     .join('\n')
 
@@ -187,6 +191,7 @@ Return JSON only:
 Rules:
 - Return 0–3 matches. Empty matches[] if none are credible.
 - Prefer exact ticker/name/hook equality. Never spray one coin onto unrelated lore.
+- If a candidate includes story=, that is the token's own description or social post. Match it only when that story is the same situation as the lore.
 - score >= 60 only when a trencher would agree this coin IS that story.
 - address MUST be copied exactly from the candidate list.`
 
@@ -353,4 +358,44 @@ Rules:
   }
 
   return { understanding, directives: directives.slice(0, 6) }
+}
+
+export const EMBED_MODEL = 'gemini-embedding-001'
+const EMBED_DIM = 256
+
+/** Dense vectors for semantic convergence. One batch, capped by the caller. */
+export async function geminiEmbedBatch(texts: string[]): Promise<number[][]> {
+  const key = getGeminiKey()
+  if (!key) throw new Error('GEMINI_API_KEY is not set')
+  if (!texts.length) return []
+
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${EMBED_MODEL}:batchEmbedContents`
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': key,
+    },
+    body: JSON.stringify({
+      requests: texts.map((text) => ({
+        model: `models/${EMBED_MODEL}`,
+        content: { parts: [{ text: text.slice(0, 2000) }] },
+        outputDimensionality: EMBED_DIM,
+      })),
+    }),
+    signal: AbortSignal.timeout(20000),
+  })
+
+  const json = (await res.json()) as {
+    error?: { message?: string }
+    embeddings?: Array<{ values?: number[] }>
+  }
+  if (!res.ok || json.error) {
+    throw new Error(json.error?.message || `Gemini embed HTTP ${res.status}`)
+  }
+  const vectors = (json.embeddings ?? []).map((e) => e.values ?? [])
+  if (vectors.length !== texts.length || vectors.some((v) => v.length < 8)) {
+    throw new Error('Gemini embed returned an unexpected vector batch')
+  }
+  return vectors
 }

@@ -51,6 +51,11 @@ export function CoinCard({
             {coin.venue} · {coin.chain} · {ageLabel(coin.launched_at)}
             {display.unpaired ? ' · ticker fills when Dex lists a pair' : ''}
           </p>
+          {coin.description ? (
+            <p className="mt-1 max-w-xl text-xs leading-relaxed text-foreground/80">
+              {coin.description}
+            </p>
+          ) : null}
           <div className="mt-1">
             <ContractLink launch={coin} />
           </div>
@@ -59,6 +64,7 @@ export function CoinCard({
           stage={coin.lifecycle_stage}
           symbol={display.unpaired ? 'NEW' : coin.symbol}
           venue={coin.venue}
+          address={coin.address}
         />
       </div>
 

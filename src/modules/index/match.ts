@@ -1,9 +1,80 @@
 import type { Launch, MatchBrain, MatchExample } from '#/data/types'
+import { sameNarrative } from '#/lib/storyLinks'
+import { rankCoinStories, STORY_MATCH_THRESHOLD } from '#/modules/index/narrativeRank'
 import { isDemoLaunch } from '#/modules/index/demoLaunch'
 import {
   parseMatchDirectives,
   type MatchDirective,
 } from '#/modules/index/matchBrief'
+
+/**
+ * Tickers that are ordinary words. "see" is in every generated thesis, and
+ * "cat" / "home" / "king" show up in headlines that are not about those mints.
+ * A coin still matches when its own story is the same situation, or its full
+ * name is in the post.
+ */
+const COMMON_TICKER = new Set([
+  'see',
+  'cat',
+  'home',
+  'king',
+  'rich',
+  'wow',
+  'hal',
+  'man',
+  'new',
+  'top',
+  'god',
+  'dog',
+  'boy',
+  'girl',
+  'real',
+  'good',
+  'best',
+  'live',
+  'post',
+  'news',
+  'game',
+  'play',
+  'love',
+  'life',
+  'time',
+  'year',
+  'day',
+  'way',
+  'one',
+  'big',
+  'hot',
+  'old',
+  'red',
+  'run',
+  'win',
+  'fun',
+  'the',
+  'and',
+  'for',
+  'you',
+  'are',
+  'was',
+  'has',
+  'not',
+  'but',
+  'all',
+  'can',
+  'who',
+  'how',
+  'why',
+  'any',
+  'let',
+  'out',
+  'our',
+  'https',
+  'http',
+  'www',
+  'com',
+  'soon',
+  'baby',
+])
 
 /** Too common to count as a match signal. */
 const STOP = new Set([
@@ -82,9 +153,39 @@ function tokens(s: string): string[] {
 function hasWholeWord(haystack: string, word: string): boolean {
   if (!word || word.length < 3) return false
   const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  return new RegExp(`(?:^|[^a-z0-9$])\\$?${escaped}(?:[^a-z0-9]|$)`, 'i').test(
+  // A hyphen is part of the word, so "mid" does not match "mid-flight"
+  // and a ticker is not pulled out of the middle of a longer token.
+  return new RegExp(`(?:^|[^a-z0-9$-])\\$?${escaped}(?=$|[^a-z0-9-])`, 'i').test(
     haystack,
   )
+}
+
+function postNamesCoin(launch: Launch, postText: string): boolean {
+  const sym = normalize(launch.symbol)
+  const name = launch.name.trim()
+  if (
+    sym.length >= 3 &&
+    !COMMON_TICKER.has(sym) &&
+    hasWholeWord(postText, launch.symbol)
+  ) {
+    return true
+  }
+  const nameNorm = normalize(name)
+  return (
+    name.length >= 4 &&
+    !COMMON_TICKER.has(nameNorm) &&
+    hasWholeWord(postText, name)
+  )
+}
+
+/** The coin's own post or bio is the same situation as this story. */
+function coinStoryRelates(
+  postText: string,
+  description: string,
+  cosine?: number,
+): boolean {
+  if (cosine != null && cosine < STORY_MATCH_THRESHOLD) return false
+  return sameNarrative(postText, description) || sameNarrative(description, postText)
 }
 
 function jaccard(a: string[], b: string[]): number {
@@ -148,6 +249,7 @@ export function scoreLaunchAgainstNarrative(
   launch: Launch,
   input: NarrativeMatchInput,
   ctx: MatchContext = getMatchContext(),
+  storyCosine?: number,
 ): LaunchMatch {
   const reasons: string[] = []
   let score = 0
@@ -160,15 +262,13 @@ export function scoreLaunchAgainstNarrative(
   const hookToks = tokens(hook)
   const directives = ctx.directives ?? parseMatchDirectives(ctx.prompt ?? '')
 
-  const corpus = [
-    input.title,
-    input.thesis ?? '',
-    hook,
-    ...(input.bodies ?? []),
-  ]
-    .join(' ')
-    .toLowerCase()
-  const loreToks = tokens(corpus)
+  // Thesis is a generated blurb ("trenchers see this next"). Matching on it
+  // glued $SEE to every story. The post is the title, the hook, and the bodies.
+  const postText = [input.title, hook, ...(input.bodies ?? [])]
+    .filter((part) => part.trim().length > 0)
+    .join('\n')
+  const corpus = postText.toLowerCase()
+  const loreToks = tokens(postText)
 
   const entityNorms = (input.entities ?? [])
     .map((e) => e.trim())
@@ -215,9 +315,9 @@ export function scoreLaunchAgainstNarrative(
     }
   }
 
-  if (sym.length >= 3) {
+  if (sym.length >= 3 && !COMMON_TICKER.has(sym)) {
     const tickerEntity = entityNorms.includes(sym)
-    const tickerText = hasWholeWord(corpus, launch.symbol)
+    const tickerText = hasWholeWord(postText, launch.symbol)
     if (tickerEntity || tickerText) {
       score += 24
       reasons.push(`ticker $${launch.symbol}`)
@@ -240,7 +340,7 @@ export function scoreLaunchAgainstNarrative(
     }
   }
 
-  if (name.length >= 4 && hasWholeWord(corpus, launch.name)) {
+  if (name.length >= 4 && hasWholeWord(postText, launch.name)) {
     score += 20
     reasons.push(`name in narrative text`)
   }
@@ -249,7 +349,7 @@ export function scoreLaunchAgainstNarrative(
     score += 16
     reasons.push(`entity equals name`)
   }
-  if (sym.length >= 3 && entityNorms.includes(sym)) {
+  if (sym.length >= 3 && !COMMON_TICKER.has(sym) && entityNorms.includes(sym)) {
     score += 16
     reasons.push(`entity equals ticker`)
   }
@@ -276,6 +376,42 @@ export function scoreLaunchAgainstNarrative(
           ? `learned: ${ex.understanding.slice(0, 72)}`
           : `learned GOOD (${Math.round(sim * 100)}% lore overlap)`,
       )
+    }
+  }
+
+  const described = (launch.description ?? '').trim()
+  const storyRelates = described
+    ? coinStoryRelates(postText, described, storyCosine)
+    : false
+  if (described && !storyRelates) {
+    return {
+      launch,
+      score: 0,
+      reasons: ['coin story does not match this post'],
+    }
+  }
+  if (storyRelates) {
+    score += 22
+    reasons.push(
+      storyCosine != null && storyCosine >= STORY_MATCH_THRESHOLD
+        ? `coin story matches the post (${storyCosine.toFixed(2)})`
+        : 'coin story matches the post',
+    )
+  } else if (
+    !postNamesCoin(launch, postText) &&
+    !reasons.some(
+      (reason) =>
+        reason.startsWith('ALIAS ') ||
+        (reason.startsWith('coin hook equals') && !COMMON_TICKER.has(sym)) ||
+        reason.startsWith('hook tokens:') ||
+        reason.startsWith('strong hook token:') ||
+        reason.startsWith('entity equals name'),
+    )
+  ) {
+    return {
+      launch,
+      score: 0,
+      reasons: ['post does not name this coin'],
     }
   }
 
@@ -316,6 +452,7 @@ export function matchLaunchesToNarrative(
     limit?: number
     liveOnly?: boolean
     ctx?: MatchContext
+    storyCosines?: Map<string, number>
   },
 ): LaunchMatch[] {
   const ctx = opts?.ctx ?? getMatchContext()
@@ -327,7 +464,10 @@ export function matchLaunchesToNarrative(
   const pool = liveOnly ? launches.filter((l) => !isDemoLaunch(l)) : launches
 
   const scored = pool
-    .map((l) => scoreLaunchAgainstNarrative(l, input, ctx))
+    .map((l) => {
+      const cosine = opts?.storyCosines?.get(l.address.toLowerCase())
+      return scoreLaunchAgainstNarrative(l, input, ctx, cosine)
+    })
     .filter((x) => x.score >= minScore)
     .sort((a, b) => b.score - a.score)
 
@@ -365,11 +505,18 @@ export async function matchLaunchesToNarrativeSmart(
   const wantGemini =
     (opts?.useGemini ?? ctx.useGemini ?? true) && Boolean(getGeminiKey())
 
+  const summary = [input.title, input.coinHook ?? '', ...(input.bodies ?? [])]
+    .filter((part) => part.trim().length > 0)
+    .join('\n')
+  const ranked = await rankCoinStories(summary, launches)
+  const storyCosines = new Map(ranked.map((row) => [row.address, row.cosine]))
+
   const rulesStrict = matchLaunchesToNarrative(launches, input, {
     ...opts,
     ctx,
     minScore,
     limit,
+    storyCosines,
   })
 
   if (!wantGemini) return rulesStrict
@@ -398,6 +545,7 @@ export async function matchLaunchesToNarrativeSmart(
         symbol: l.symbol,
         name: l.name,
         venue: l.venue,
+        story: l.description,
       })),
     })
 

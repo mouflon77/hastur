@@ -4,9 +4,14 @@
  */
 import {
   canManageAdmins,
+  clearPasswordHash,
+  consumePasswordReset,
+  createPasswordReset,
   deleteAdmin,
   findAdminByEmail,
   listAdmins,
+  passwordHashForEmail,
+  savePasswordHash,
   upsertAdmin,
 } from '#/data/queries/admins'
 import {
@@ -23,6 +28,11 @@ import {
   sessionFromAdmin,
 } from '#/server/session.server'
 import { getServerEnv } from '#/server/env.server'
+import {
+  assertPasswordLength,
+  hashPassword,
+  verifyPassword,
+} from '#/server/password.server'
 
 async function adminPasswordConfigured(): Promise<boolean> {
   return Boolean(await getServerEnv('ADMIN_PASSWORD'))
@@ -66,29 +76,85 @@ export async function getAdminSession(): Promise<AdminSession | null> {
     clearAdminSession()
     return null
   }
-  return sessionFromAdmin(admin)
+  const hash = await passwordHashForEmail(admin.email)
+  return sessionFromAdmin({
+    ...admin,
+    has_password: Boolean(hash?.startsWith('pbkdf2:')),
+  })
 }
 
 export async function loginAdmin(input: {
   email: string
   password: string
 }): Promise<AdminSession> {
+  const admin = await findAdminByEmail(input.email)
+  if (!admin) throw new Error('Invalid email or password')
+  const hash = await passwordHashForEmail(admin.email)
+  if (hash?.startsWith('pending:')) {
+    throw new Error('Use the set-password link from an admin')
+  }
+  if (hash) {
+    if (!(await verifyPassword(input.password, hash))) {
+      throw new Error('Invalid email or password')
+    }
+    const session = sessionFromAdmin({ ...admin, has_password: true })
+    await issueAdminSession(session)
+    return session
+  }
   if (!(await adminPasswordConfigured())) {
-    const status = await import('#/server/env.server').then((m) =>
-      m.adminEnvStatus(),
-    )
     throw new Error(
-      `ADMIN_PASSWORD secret missing on Worker (password=${status.ADMIN_PASSWORD}, SUPER_ADMIN_EMAIL=${status.SUPER_ADMIN_EMAIL}). Add Secret ADMIN_PASSWORD on Worker "hastur" (exact name), then redeploy.`,
+      'No password on this email yet. Ask an admin for a set-password link.',
     )
   }
-  const admin = await findAdminByEmail(input.email)
-  const ok = Boolean(admin) && (await passwordMatches(input.password))
-  if (!ok || !admin) {
+  if (!(await passwordMatches(input.password))) {
     throw new Error('Invalid email or password')
   }
-  const session = sessionFromAdmin(admin)
+  const session = sessionFromAdmin({ ...admin, has_password: false })
   await issueAdminSession(session)
   return session
+}
+
+export async function setOwnPassword(input: {
+  currentPassword: string
+  nextPassword: string
+}): Promise<AdminSession> {
+  const session = await requireAdminSession()
+  const admin = await findAdminByEmail(session.email)
+  if (!admin) throw new Error('Unauthorized')
+  const hash = await passwordHashForEmail(admin.email)
+  const currentOk = hash
+    ? await verifyPassword(input.currentPassword, hash)
+    : await passwordMatches(input.currentPassword)
+  if (!currentOk) throw new Error('Current password is wrong')
+  assertPasswordLength(input.nextPassword)
+  await savePasswordHash(admin.email, await hashPassword(input.nextPassword))
+  const next = sessionFromAdmin({ ...admin, has_password: true })
+  await issueAdminSession(next)
+  return next
+}
+
+export async function setPasswordFromReset(input: {
+  token: string
+  password: string
+}): Promise<AdminSession> {
+  assertPasswordLength(input.password)
+  const email = await consumePasswordReset(input.token)
+  if (!email) throw new Error('This reset link is invalid or expired')
+  const admin = await findAdminByEmail(email)
+  if (!admin) throw new Error('Email is not on the allowlist')
+  await savePasswordHash(email, await hashPassword(input.password))
+  const session = sessionFromAdmin({ ...admin, has_password: true })
+  await issueAdminSession(session)
+  return session
+}
+
+export async function resetLinkForSuper(email: string): Promise<{ token: string }> {
+  await requireSuperSession()
+  const admin = await findAdminByEmail(email)
+  if (!admin) throw new Error('Email is not on the allowlist')
+  await clearPasswordHash(admin.email)
+  const token = await createPasswordReset(admin.email)
+  return { token }
 }
 
 export async function logoutAdmin(): Promise<void> {

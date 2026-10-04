@@ -3,6 +3,7 @@ import {
   loreTypeLabel,
   type LoreType,
 } from '#/modules/index/lore'
+import { sameNarrative, subjectKey } from '#/lib/storyLinks'
 import type { Category, NarrativeStage, RawSignal, Signal } from '#/data/types'
 
 export type ClusterDraft = {
@@ -52,12 +53,11 @@ function pickTitle(body: string) {
   return `${clean.slice(0, 69)}…`
 }
 
-/** Keyword/entity clustering + safety / lore-worth gate. */
+/** Situation clustering + safety / lore-worth gate. A shared name is not a story. */
 export function clusterSignals(signals: Signal[]): ClusterDraft[] {
-  const buckets = new Map<string, Signal[]>()
+  const ranked: Signal[] = []
 
   for (const s of signals) {
-    // Per-signal safety screen before clustering
     const pre = evaluateLore({
       title: '',
       body: s.body,
@@ -66,20 +66,21 @@ export function clusterSignals(signals: Signal[]): ClusterDraft[] {
       source: s.source,
     })
     if (!pre.safe) continue
+    ranked.push(s)
+  }
+  ranked.sort((a, b) => b.engagement - a.engagement)
 
-    // Prefer per-post identity for high-engagement clips so rows don't collapse.
-    const key =
-      s.entities.find((e) => e.length > 2 && e === e.toUpperCase()) ||
-      s.entities.find((e) => e.length > 4 && !isLaneTag(e)) ||
-      s.body.split(/\s+/).slice(0, 3).join(' ').toLowerCase()
-    const k = key.toLowerCase()
-    const list = buckets.get(k) ?? []
-    list.push(s)
-    buckets.set(k, list)
+  const buckets: Signal[][] = []
+  for (const s of ranked) {
+    const bucket = buckets.find((group) =>
+      sameNarrative(group[0]!.body, s.body),
+    )
+    if (bucket) bucket.push(s)
+    else buckets.push([s])
   }
 
   const drafts: ClusterDraft[] = []
-  for (const [key, group] of buckets) {
+  for (const group of buckets) {
     if (group.length === 0) continue
     const top = [...group].sort((a, b) => b.engagement - a.engagement)[0]
     const engagement = group.reduce((n, s) => n + s.engagement, 0)
@@ -141,8 +142,12 @@ export function clusterSignals(signals: Signal[]): ClusterDraft[] {
         ? `Trending on ${sourceLabel}.${hookLine}`
         : `${loreTypeLabel(lore.loreType)} forming across ${sourceLabel}.${hookLine} If other trenchers see this next, the ask is whether the same opportunity is obvious.`
 
+    const key = subjectKey(top.body)
     drafts.push({
-      slug: slugify(lore.coinHook || key) || slugify(top.body) || `story-${top.id.slice(0, 8)}`,
+      slug:
+        slugify(key) ||
+        slugify(lore.coinHook || top.body) ||
+        `story-${top.id.slice(0, 8)}`,
       title,
       thesis,
       category: categoryFor(group),
@@ -167,8 +172,4 @@ export function clusterSignals(signals: Signal[]): ClusterDraft[] {
       return b.loreScore - a.loreScore || b.attention - a.attention
     })
     .slice(0, 36)
-}
-
-function isLaneTag(e: string) {
-  return /^(viral-rise|discover|search)$/i.test(e)
 }

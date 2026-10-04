@@ -1,9 +1,21 @@
+import { useEffect, useState } from 'react'
+import { fetchGeckoCandles, type GeckoCandle } from '#/lib/geckoCandles'
 import type { NarrativeOverlay, OverlayPoint } from '#/modules/index/overlay'
 
 function fmtPrice(n: number) {
   if (n >= 1) return `$${n.toFixed(2)}`
   if (n >= 0.01) return `$${n.toFixed(4)}`
   return `$${n.toExponential(2)}`
+}
+
+function fmtAxisCount(n: number) {
+  if (!Number.isFinite(n) || n === 0) return '0'
+  const abs = Math.abs(n)
+  if (abs >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
+  if (abs >= 1000) return `${(n / 1000).toFixed(abs >= 10_000 ? 0 : 1)}k`
+  if (abs >= 10) return String(Math.round(n))
+  if (abs >= 1) return Number.isInteger(n) ? String(n) : n.toFixed(1)
+  return n.toPrecision(2)
 }
 
 function fmtMentions(n: number) {
@@ -65,6 +77,82 @@ export function impressionsHourDelta(points: OverlayPoint[]): {
   }
 }
 
+function niceCeil(n: number): number {
+  if (n <= 2) return 2
+  if (n <= 5) return 5
+  if (n <= 10) return 10
+  if (n <= 25) return 25
+  if (n <= 50) return 50
+  if (n <= 100) return 100
+  const pow = Math.pow(10, Math.floor(Math.log10(n)))
+  const m = n / pow
+  const step = m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10
+  return step * pow
+}
+
+/** Tightest band that still holds most of the points. Spikes fall outside it. */
+function densestBand(
+  sorted: number[],
+  coverage: number,
+  log: boolean,
+): { lo: number; hi: number } {
+  const n = sorted.length
+  const span = Math.max(1, Math.round(n * coverage) - 1)
+  let bestLo = sorted[0]!
+  let bestHi = sorted[n - 1]!
+  let bestWidth = Infinity
+  for (let i = 0; i + span < n; i++) {
+    const lo = sorted[i]!
+    const hi = sorted[i + span]!
+    const width = log && lo > 0 ? Math.log(hi / lo) : hi - lo
+    if (width < bestWidth) {
+      bestWidth = width
+      bestLo = lo
+      bestHi = hi
+    }
+  }
+  return { lo: bestLo, hi: bestHi }
+}
+
+/**
+ * Axis follows the band where the series actually spends its time.
+ * A launch wick cannot pin every later move to the floor.
+ */
+function yDomain(
+  vals: number[],
+  mode: 'fit' | 'log',
+): { min: number; max: number; log: boolean } {
+  const sorted = [...vals].sort((a, b) => a - b)
+  const useLog = mode === 'log' && sorted[0]! > 0
+  const band =
+    sorted.length >= 8
+      ? densestBand(sorted, 0.8, useLog)
+      : { lo: sorted[0]!, hi: sorted[sorted.length - 1]! }
+
+  if (useLog) {
+    let lo = band.lo
+    let hi = Math.max(band.hi, lo * 1.001)
+    if (hi / lo < 1.06) {
+      const mid = Math.sqrt(lo * hi)
+      lo = mid / 1.06
+      hi = mid * 1.06
+    }
+    const logLo = Math.log(lo)
+    const logHi = Math.log(hi)
+    const pad = (logHi - logLo) * 0.08
+    return { min: Math.exp(logLo - pad), max: Math.exp(logHi + pad), log: true }
+  }
+
+  const span = band.hi - band.lo
+  if (!(span > Math.max(Math.abs(band.hi) * 0.04, 1e-18))) {
+    const top = niceCeil(Math.max(band.hi * 1.25, band.hi + 1, 2))
+    return { min: 0, max: top, log: false }
+  }
+  const pad = span * 0.12
+  const min = band.lo >= 0 && band.lo <= span * 1.2 ? 0 : band.lo - pad
+  return { min, max: band.hi + pad, log: false }
+}
+
 function polyline(
   pts: OverlayPoint[],
   xf: (p: OverlayPoint) => number,
@@ -86,6 +174,7 @@ function SingleSeriesChart({
   label,
   formatY,
   emptyHint,
+  yMode = 'fit',
 }: {
   points: OverlayPoint[]
   valueOf: (p: OverlayPoint) => number | null
@@ -93,10 +182,12 @@ function SingleSeriesChart({
   label: string
   formatY: (n: number) => string
   emptyHint: string
+  yMode?: 'fit' | 'log'
 }) {
   const series = points.filter((p) => {
     const v = valueOf(p)
-    return v != null && v > 0
+    if (v == null || !Number.isFinite(v)) return false
+    return yMode === 'log' ? v > 0 : v >= 0
   })
   if (series.length === 0) {
     return (
@@ -108,7 +199,7 @@ function SingleSeriesChart({
 
   const W = 720
   const H = 280
-  const pad = { l: 52, r: 20, t: 24, b: 48 }
+  const pad = { l: 64, r: 16, t: 24, b: 48 }
   const innerW = W - pad.l - pad.r
   const innerH = H - pad.t - pad.b
 
@@ -117,12 +208,21 @@ function SingleSeriesChart({
   const span = Math.max(1, t1 - t0)
   const scale = timeScale(span)
   const vals = series.map((p) => valueOf(p)!)
-  const minV = Math.min(...vals)
-  const maxV = Math.max(...vals)
-  const vSpan = Math.max(maxV - minV, maxV * 0.05, 1e-12)
+  const domain = yDomain(vals, yMode)
+  const logLo = domain.log ? Math.log(domain.min) : 0
+  const logHi = domain.log ? Math.log(domain.max) : 1
 
   const x = (t: number) => pad.l + ((t - t0) / span) * innerW
-  const y = (v: number) => pad.t + innerH - ((v - minV) / vSpan) * innerH
+  const y = (v: number) => {
+    const u = domain.log
+      ? (Math.log(Math.max(v, domain.min)) - logLo) / (logHi - logLo)
+      : (v - domain.min) / (domain.max - domain.min)
+    return pad.t + innerH - Math.min(1, Math.max(0, u)) * innerH
+  }
+  const yTickValue = (u: number) =>
+    domain.log
+      ? Math.exp(logLo + u * (logHi - logLo))
+      : domain.min + u * (domain.max - domain.min)
   const path = polyline(series, (p) => x(p.t), (p) => y(valueOf(p)!))
   const showDots = series.length <= 14
   const xLabels = [0, 0.25, 0.5, 0.75, 1].map((u) => t0 + span * u)
@@ -178,28 +278,20 @@ function SingleSeriesChart({
                 />
               ))
             : null}
-          <text
-            x={pad.l - 8}
-            y={pad.t + 4}
-            textAnchor="end"
-            fill={color}
-            fillOpacity={0.85}
-            fontSize="10"
-            fontFamily="Plus Jakarta Sans, sans-serif"
-          >
-            {formatY(maxV)}
-          </text>
-          <text
-            x={pad.l - 8}
-            y={pad.t + innerH}
-            textAnchor="end"
-            fill={color}
-            fillOpacity={0.55}
-            fontSize="10"
-            fontFamily="Plus Jakarta Sans, sans-serif"
-          >
-            {formatY(minV)}
-          </text>
+          {[1, 0.5, 0].map((u) => (
+            <text
+              key={u}
+              x={pad.l - 8}
+              y={pad.t + innerH * (1 - u) + 3}
+              textAnchor="end"
+              fill={color}
+              fillOpacity={u === 1 ? 0.9 : 0.55}
+              fontSize="10"
+              fontFamily="Plus Jakarta Sans, sans-serif"
+            >
+              {formatY(yTickValue(u))}
+            </text>
+          ))}
           {xLabels.map((t) => (
             <text
               key={t}
@@ -243,6 +335,44 @@ export function PriceMentionsChart({
 }) {
   const points = overlay.points
   const hour = impressionsHourDelta(points)
+  const mint =
+    overlay.launch &&
+    !overlay.isDemo &&
+    (overlay.launch.chain === 'solana' || overlay.launch.venue === 'pumpfun')
+      ? overlay.launch.address
+      : null
+  const [candles, setCandles] = useState<GeckoCandle[] | null>(null)
+
+  useEffect(() => {
+    if (!mint) {
+      setCandles(null)
+      return
+    }
+    let cancelled = false
+    async function load() {
+      try {
+        const rows = await fetchGeckoCandles(mint!)
+        if (!cancelled) setCandles(rows)
+      } catch {
+        if (!cancelled) setCandles([])
+      }
+    }
+    void load()
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return
+      void load()
+    }, 60_000)
+    return () => {
+      cancelled = true
+      window.clearInterval(id)
+    }
+  }, [mint])
+
+  const pricePoints: OverlayPoint[] = (candles ?? []).map((c) => ({
+    t: c.t,
+    mentions: 0,
+    price_usd: c.price_usd,
+  }))
 
   if (points.length === 0) {
     return (
@@ -291,11 +421,11 @@ export function PriceMentionsChart({
               : 'none'}
         {overlay.isDemo
           ? ' · demo mint'
-          : overlay.priceSource === 'geckoterminal'
-            ? ' · GeckoTerminal'
-            : overlay.priceSource === 'ticks'
-              ? ' · stored ticks'
-              : ' · no live price'}
+          : mint && candles == null
+            ? ' · loading price'
+            : pricePoints.length
+              ? ' · GeckoTerminal 5m'
+              : ' · no market candles'}
       </span>
     </div>
   )
@@ -308,21 +438,27 @@ export function PriceMentionsChart({
           <div className="rounded-2xl border border-white/8 bg-black/20 p-3">
             <SingleSeriesChart
               points={points}
-              valueOf={(p) => (p.mentions > 0 ? p.mentions : null)}
+              valueOf={(p) => p.mentions}
               color="#fbca37"
               label="Narrative impressions"
-              formatY={fmtMentions}
+              formatY={fmtAxisCount}
+              yMode="fit"
               emptyHint="No impression samples yet for this lore."
             />
           </div>
           <div className="rounded-2xl border border-white/8 bg-black/20 p-3">
             <SingleSeriesChart
-              points={points}
+              points={pricePoints}
               valueOf={(p) => p.price_usd}
               color="#4e95ff"
               label="Token price (USD)"
               formatY={fmtPrice}
-              emptyHint="No price samples yet for this mint."
+              yMode="log"
+              emptyHint={
+                candles == null
+                  ? 'Loading market candles…'
+                  : 'No market candles yet for this mint.'
+              }
             />
           </div>
         </div>
@@ -331,9 +467,7 @@ export function PriceMentionsChart({
   }
 
   // Public / no coin — impressions-focused single chart (price omitted when missing)
-  const hasPrice =
-    !overlay.isDemo &&
-    points.some((p) => p.price_usd != null && p.price_usd > 0)
+  const hasPrice = !overlay.isDemo && (mint != null || pricePoints.length > 0)
 
   return (
     <div className="w-full">
@@ -341,22 +475,28 @@ export function PriceMentionsChart({
       <div className="rounded-2xl border border-white/8 bg-black/20 p-3">
         <SingleSeriesChart
           points={points}
-          valueOf={(p) => (p.mentions > 0 ? p.mentions : null)}
+          valueOf={(p) => p.mentions}
           color="#fbca37"
           label="Narrative impressions"
-          formatY={fmtMentions}
+          formatY={fmtAxisCount}
+          yMode="fit"
           emptyHint="No impression samples yet for this lore."
         />
       </div>
       {hasPrice ? (
         <div className="mt-3 rounded-2xl border border-white/8 bg-black/20 p-3">
           <SingleSeriesChart
-            points={points}
+            points={pricePoints}
             valueOf={(p) => p.price_usd}
             color="#4e95ff"
             label="Token price (USD)"
             formatY={fmtPrice}
-            emptyHint="No price samples yet."
+            yMode="log"
+            emptyHint={
+              candles == null
+                ? 'Loading market candles…'
+                : 'No market candles yet for this mint.'
+            }
           />
         </div>
       ) : null}

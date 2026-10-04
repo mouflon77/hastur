@@ -2,6 +2,7 @@ import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useServerFn } from '@tanstack/react-start'
 import { useState, useTransition } from 'react'
 import { z } from 'zod'
+import { AccountPasswordCard } from '#/components/settings/AccountPasswordCard'
 import { AdminLoginPanel } from '#/components/settings/AdminLoginPanel'
 import { AdminUsersPanel } from '#/components/settings/AdminUsersPanel'
 import {
@@ -29,6 +30,7 @@ const settingsSearchSchema = z.object({
     .enum(['agents', 'matching', 'lifecycle', 'admins', 'api'])
     .default('agents')
     .catch('agents'),
+  reset: z.string().min(10).optional().catch(undefined),
 })
 
 type SettingsTab = z.infer<typeof settingsSearchSchema>['tab']
@@ -69,6 +71,7 @@ function SettingsPage() {
   const data = Route.useLoaderData()
   const { tab } = Route.useSearch()
   const navigate = useNavigate({ from: '/settings' })
+  const { reset } = Route.useSearch()
   const [session, setSession] = useState<AdminSession | null>(data.session)
   const [settings, setSettings] = useState<LifecycleSettings | null>(
     data.session ? data.settings! : null,
@@ -141,9 +144,16 @@ function SettingsPage() {
         </div>
 
         {!session ? (
-          <AdminLoginPanel onLoggedIn={(s) => void hydrateAfterLogin(s)} />
+          <AdminLoginPanel
+            resetToken={reset}
+            onLoggedIn={(s) => {
+              navigate({ search: (prev) => ({ ...prev, reset: undefined }) })
+              void hydrateAfterLogin(s)
+            }}
+          />
         ) : settings && matchBrain ? (
           <div className="mt-8 space-y-6">
+            <AccountPasswordCard session={session} onUpdated={setSession} />
             <div className="flex flex-wrap gap-2 border-b border-white/8 pb-3">
               {TABS.map((t) => (
                 <button
@@ -172,15 +182,14 @@ function SettingsPage() {
                 <aside className="panel h-fit space-y-3 p-5">
                   <h2 className="text-sm font-semibold">Cron map</h2>
                   <p className="text-xs text-muted-foreground">
-                    Free-tier safe: <strong>one</strong> Worker cron (
-                    <code className="text-foreground">*/5</code>). Each tick runs
-                    a single agent so we stay under CF subrequest limits.
+                    Three Worker crons. Each one is its own run, so coins,
+                    posts, and scores do not take turns inside a single job.
                   </p>
                   <ul className="space-y-2 text-xs text-muted-foreground">
-                    <li>
-                      Rotate · news → youtube → x → chain (~every 20m each)
-                    </li>
-                    <li>Grok · every ~3h (discovery strategies for X)</li>
+                    <li>Posts · every 5m, news and YouTube alternating</li>
+                    <li>Coins · every 2m</li>
+                    <li>Scores · every 10m, six stalest live stories</li>
+                    <li>X · once an hour on the posts run. Grok is off.</li>
                   </ul>
                   <p className="text-[11px] text-muted-foreground">
                     Use Agents → Run now to test without waiting for cron.

@@ -121,6 +121,7 @@ export async function readAdminSession(): Promise<AdminSession | null> {
     email: body.email.trim().toLowerCase(),
     role,
     permissions: parsePermissions(body.permissions, role),
+    has_password: false,
   }
 }
 
@@ -128,6 +129,7 @@ export function sessionFromAdmin(admin: {
   email: string
   role: AdminRole
   permissions: AdminSession['permissions']
+  has_password?: boolean
 }): AdminSession {
   return {
     email: admin.email,
@@ -136,5 +138,6 @@ export function sessionFromAdmin(admin: {
       admin.role === 'super'
         ? defaultPermissions('super')
         : admin.permissions,
+    has_password: Boolean(admin.has_password),
   }
 }

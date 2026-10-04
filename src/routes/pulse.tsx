@@ -1,10 +1,11 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useServerFn } from '@tanstack/react-start'
-import { Bolt, ChevronLeft, ChevronRight } from 'lucide-react'
+import { Bolt, ChevronLeft, ChevronRight, Columns3 } from 'lucide-react'
 import { useEffect, useState, useTransition } from 'react'
 import { z } from 'zod'
 import { FeedCard } from '#/components/feed/FeedCard'
 import { AdminCoinRail } from '#/components/pulse/AdminCoinRail'
+import { NarrativeBoard } from '#/components/pulse/NarrativeBoard'
 import { NarrativeDetail } from '#/components/pulse/NarrativeDetail'
 import { AppShell } from '#/components/shell/AppShell'
 import { getAdminSessionFn } from '#/server/auth'
@@ -12,9 +13,17 @@ import {
   attachNarrativeLaunchFn,
   getCoinsFn,
   getPulseFn,
+  getWatchedFn,
 } from '#/server/pulse'
-import { refreshIndexFn, tickMentionsFn } from '#/server/refresh'
-import { tickChainPassFn } from '#/server/lifecycle'
+import { COOKIE_CHOICE_EVENT } from '#/components/shell/CookieNotice'
+import {
+  readCookieChoice,
+  readWatchIds,
+  toggleWatchId,
+  writeWatchIds,
+  type CookieChoice,
+} from '#/lib/watchlist'
+import { refreshIndexFn } from '#/server/refresh'
 import type { CoinRow, NarrativeCard } from '#/data/types'
 import type {
   PulsePage,
@@ -27,80 +36,153 @@ import { cn } from '#/lib/cn'
 type SourceFilter = 'all' | 'news' | 'x' | 'youtube'
 
 const PAGE_SIZE = 50
-const MENTION_TICK_MS = 5 * 60_000
-const CHAIN_TICK_MS = 15 * 60_000
+const BOARD_RELOAD_MS = 90_000
+const LAYOUT_KEY = 'hastur-pulse-layout'
+
+function mergeNarratives(...groups: NarrativeCard[][]): NarrativeCard[] {
+  const byId = new Map<string, NarrativeCard>()
+  for (const group of groups) {
+    for (const narrative of group) byId.set(narrative.id, narrative)
+  }
+  return [...byId.values()]
+}
+
+const EMPTY_COUNTS: PulseSourceCounts = { all: 0, news: 0, x: 0, youtube: 0 }
+const EMPTY_VIEWS: PulseViewCounts = {
+  latest: 0,
+  updated: 0,
+  highest: 0,
+  archived: 0,
+}
 
 const pulseSearchSchema = z.object({
   page: z.number().int().min(1).default(1).catch(1),
   source: z.enum(['all', 'news', 'x', 'youtube']).default('all').catch('all'),
   view: z
-    .enum(['latest', 'highest', 'archived'])
+    .enum(['latest', 'updated', 'highest', 'archived', 'watching'])
     .default('latest')
     .catch('latest'),
 })
 
 export const Route = createFileRoute('/pulse')({
   validateSearch: pulseSearchSchema,
-  // Keep SSR off — hydrating 50 cards + D1 on the Worker often trips Error 1102.
+  // Document request stays a shell. The board loads after paint so a
+  // full refresh cannot trip Cloudflare Error 1102 while rendering HTML.
   ssr: false,
-  loaderDeps: ({ search }) => ({
-    page: search.page,
-    source: search.source,
-    view: search.view,
-  }),
-  loader: async ({ deps }) => {
-    const board = await getPulseFn({
-      data: {
-        page: deps.page,
-        pageSize: PAGE_SIZE,
-        source: deps.source,
-        view: deps.view,
-      },
-    })
-    const session = await getAdminSessionFn()
-    let coins: CoinRow[] = []
-    if (session) {
-      try {
-        coins = await getCoinsFn()
-      } catch {
-        coins = []
-      }
+  loader: async () => {
+    try {
+      const session = await getAdminSessionFn()
+      return { isAdmin: Boolean(session) }
+    } catch {
+      return { isAdmin: false }
     }
-    return { board, coins, isAdmin: Boolean(session) }
   },
   head: () => ({
     meta: [
       { title: 'Pulse · hastur' },
       {
         name: 'description',
-        content: 'Live lore — Attention, Gap, Velocity.',
+        content: 'Live lore — Signal, Fringe, Velocity, and R0.',
       },
     ],
   }),
   component: PulsePageView,
 })
 
+function emptyBoard(view: PulseView): PulsePage {
+  return {
+    narratives: [],
+    total: 0,
+    page: 1,
+    pageSize: PAGE_SIZE,
+    counts: EMPTY_COUNTS,
+    viewCounts: EMPTY_VIEWS,
+    view,
+  }
+}
+
 function PulsePageView() {
   const data = Route.useLoaderData()
   const { page, source, view } = Route.useSearch()
   const navigate = useNavigate({ from: '/pulse' })
-  const [board, setBoard] = useState<PulsePage>(data.board)
-  const [coins, setCoins] = useState<CoinRow[]>(data.coins)
+  const [board, setBoard] = useState<PulsePage>(() => emptyBoard(view))
+  const [coins, setCoins] = useState<CoinRow[]>([])
   const [isAdmin] = useState(data.isAdmin)
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  /** Keeps the open story on screen after it leaves the Watching shelf. */
+  const [opened, setOpened] = useState<NarrativeCard | null>(null)
   const [matchMsg, setMatchMsg] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [loadingBoard, setLoadingBoard] = useState(true)
+  const [watchIds, setWatchIds] = useState<string[]>([])
+  const [cookieChoice, setCookieChoice] = useState<CookieChoice>('unknown')
   const refresh = useServerFn(refreshIndexFn)
-  const tickMentions = useServerFn(tickMentionsFn)
-  const tickChain = useServerFn(tickChainPassFn)
   const reloadPulse = useServerFn(getPulseFn)
+  const loadWatched = useServerFn(getWatchedFn)
   const reloadCoins = useServerFn(getCoinsFn)
   const attachLaunch = useServerFn(attachNarrativeLaunchFn)
   const [pending, start] = useTransition()
+  const [layout, setLayout] = useState<'feed' | 'board'>(() => {
+    if (!data.isAdmin || typeof localStorage === 'undefined') return 'feed'
+    return localStorage.getItem(LAYOUT_KEY) === 'board' ? 'board' : 'feed'
+  })
+  const [laneNarratives, setLaneNarratives] = useState<NarrativeCard[]>([])
+  const [lanesLoading, setLanesLoading] = useState(false)
 
-  useEffect(() => {
-    setBoard(data.board)
-    setCoins(data.coins)
-  }, [data.board, data.coins])
+  async function reloadAll(opts?: {
+    page?: number
+    source?: SourceFilter
+    view?: PulseView
+  }) {
+    const nextView = opts?.view ?? view
+    if (nextView === 'watching') {
+      const narratives = watchIds.length
+        ? await loadWatched({ data: { ids: watchIds } })
+        : []
+      setBoard((prev) => ({
+        ...prev,
+        narratives,
+        total: narratives.length,
+        page: 1,
+        pageSize: PAGE_SIZE,
+        view: 'watching',
+      }))
+      setLoadError(null)
+      return
+    }
+    const next = await reloadPulse({
+      data: {
+        page: opts?.page ?? page,
+        pageSize: PAGE_SIZE,
+        source: opts?.source ?? source,
+        view: nextView,
+      },
+    })
+    setBoard(next)
+    setLoadError(null)
+    if (isAdmin) {
+      try {
+        setCoins(await reloadCoins())
+      } catch {
+        /* coins are optional; the board still stands */
+      }
+    }
+    return next
+  }
+
+  async function reloadLanes(nextSource?: SourceFilter) {
+    const src = nextSource ?? source
+    if (view === 'watching') return
+    const [latest, updated] = await Promise.all([
+      reloadPulse({
+        data: { page: 1, pageSize: PAGE_SIZE, source: src, view: 'latest' },
+      }),
+      reloadPulse({
+        data: { page: 1, pageSize: PAGE_SIZE, source: src, view: 'updated' },
+      }),
+    ])
+    setLaneNarratives(mergeNarratives(latest.narratives, updated.narratives))
+  }
 
   const narratives = board.narratives
   const counts: PulseSourceCounts = board.counts
@@ -109,30 +191,93 @@ function PulsePageView() {
   const canPrev = page > 1
   const canNext = page < totalPages
 
-  async function reloadAll(opts?: {
-    page?: number
-    source?: SourceFilter
-    view?: PulseView
-  }) {
-    const next = await reloadPulse({
-      data: {
-        page: opts?.page ?? page,
-        pageSize: PAGE_SIZE,
-        source: opts?.source ?? source,
-        view: opts?.view ?? view,
-      },
-    })
-    setBoard(next)
-    if (isAdmin) {
-      try {
-        setCoins(await reloadCoins())
-      } catch {
-        /* not signed in */
-      }
+  const selected =
+    narratives.find((n) => n.id === selectedId) ??
+    (opened?.id === selectedId ? opened : null)
+
+  useEffect(() => {
+    let cancelled = false
+    setLoadingBoard(true)
+    setLoadError(null)
+    reloadAll()
+      .catch((e) => {
+        if (cancelled) return
+        console.error('[pulse] board load failed', e)
+        setLoadError('Pulse is busy on Cloudflare. Wait a moment and try again.')
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingBoard(false)
+      })
+    return () => {
+      cancelled = true
     }
+    // reloadAll closes over the current search params and watch list.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page, source, view, view === 'watching' ? watchIds.join(',') : ''])
+
+  useEffect(() => {
+    const choice = readCookieChoice()
+    setCookieChoice(choice)
+    if (choice === 'yes') setWatchIds(readWatchIds())
+    const onChoice = () => {
+      const next = readCookieChoice()
+      setCookieChoice(next)
+      if (next === 'yes') {
+        setWatchIds((ids) => {
+          writeWatchIds(ids)
+          return ids
+        })
+      }
+      if (next === 'no') setWatchIds([])
+    }
+    window.addEventListener(COOKIE_CHOICE_EVENT, onChoice)
+    return () => window.removeEventListener(COOKIE_CHOICE_EVENT, onChoice)
+  }, [])
+
+  function toggleWatch(id: string) {
+    setWatchIds((prev) => {
+      const next = toggleWatchId(prev, id)
+      if (cookieChoice === 'yes' || readCookieChoice() === 'yes') {
+        writeWatchIds(next)
+      }
+      return next
+    })
   }
 
-  const selected = narratives.find((n) => n.id === selectedId) ?? null
+  useEffect(() => {
+    if (!isAdmin || layout !== 'board' || view === 'watching') return
+    let cancelled = false
+    setLanesLoading(true)
+    reloadLanes()
+      .catch((e) => {
+        if (cancelled) return
+        console.error('[pulse] dashboard load failed', e)
+        setLoadError('Pulse is busy on Cloudflare. Wait a moment and try again.')
+      })
+      .finally(() => {
+        if (!cancelled) setLanesLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAdmin, layout, source, view])
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return
+      reloadAll().catch(() => {
+        /* cron keeps ingesting; the next reload can pick it up */
+      })
+      if (isAdmin && layout === 'board' && view !== 'watching') {
+        reloadLanes().catch(() => {
+          /* next tick */
+        })
+      }
+    }, BOARD_RELOAD_MS)
+    return () => window.clearInterval(id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page, source, view, isAdmin, layout])
 
   useEffect(() => {
     if (!selectedId) return
@@ -142,34 +287,6 @@ function PulsePageView() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [selectedId])
-
-  useEffect(() => {
-    if (!isAdmin) return
-    const mentionId = window.setInterval(() => {
-      start(async () => {
-        try {
-          await tickMentions()
-          await reloadAll()
-        } catch (e) {
-          console.error('[pulse] mention tick failed', e)
-        }
-      })
-    }, MENTION_TICK_MS)
-    const chainId = window.setInterval(() => {
-      start(async () => {
-        try {
-          await tickChain()
-          await reloadAll()
-        } catch (e) {
-          console.error('[pulse] chain tick failed', e)
-        }
-      })
-    }, CHAIN_TICK_MS)
-    return () => {
-      window.clearInterval(mentionId)
-      window.clearInterval(chainId)
-    }
-  }, [isAdmin, tickMentions, tickChain, page, source, view])
 
   function setView(next: PulseView) {
     navigate({
@@ -196,6 +313,7 @@ function PulsePageView() {
       try {
         await refresh()
         await reloadAll()
+        if (layout === 'board') await reloadLanes()
       } catch (e) {
         console.error('[pulse] refresh failed', e)
       }
@@ -215,6 +333,9 @@ function PulsePageView() {
             n.id === next.id ? next : n,
           ),
         }))
+        setLaneNarratives((prev) =>
+          prev.map((n) => (n.id === next.id ? next : n)),
+        )
         setCoins(await reloadCoins())
         setMatchMsg('Matched')
       } catch (e) {
@@ -231,21 +352,26 @@ function PulsePageView() {
       onRefresh={isAdmin ? onRefresh : undefined}
       refreshing={pending}
     >
-      <main className="mx-auto max-w-3xl px-4 py-10 md:px-6 md:py-14">
+      <main
+        className={cn(
+          'mx-auto px-4 py-10 md:px-6 md:py-14',
+          layout === 'board' && isAdmin ? 'max-w-[1440px]' : 'max-w-3xl',
+        )}
+      >
         <div className="mb-3 inline-flex items-center gap-2 rounded-full border border-white/10 bg-surface/70 px-3.5 py-1.5 text-[11px] font-bold tracking-widest text-brand uppercase shadow-[0_4px_20px_rgba(0,0,0,0.4)] backdrop-blur-xl">
           <span className="relative flex h-2 w-2">
             <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-brand opacity-75" />
             <span className="live-dot relative" />
           </span>
           <Bolt className="h-3.5 w-3.5" />
-          Live · Attention · Gap · Velocity
+          Live · Signal · Fringe · Velocity
         </div>
 
         <h1 className="max-w-4xl text-4xl leading-[1.08] font-bold tracking-tight text-foreground md:text-6xl">
           Pulse
         </h1>
         <p className="mt-4 max-w-2xl text-base leading-relaxed text-muted-foreground md:text-lg">
-          Early lore worth following — Attention, Gap, Velocity.
+          Early lore worth following — Signal, Fringe, Velocity, and R0.
         </p>
 
         <div className="mt-8 mb-6 flex flex-wrap items-center gap-3">
@@ -260,13 +386,36 @@ function PulsePageView() {
             </button>
           ) : null}
           <p className="rounded-full border border-white/10 bg-[#0d0e13]/80 px-4 py-2.5 text-xs text-muted-foreground backdrop-blur-md">
-            {board.total === 0
-              ? '0 stories'
-              : `${from}–${to} of ${board.total} stories`}
+            {isAdmin && layout === 'board'
+              ? `${(view === 'watching' ? narratives : laneNarratives).length} stories`
+              : board.total === 0
+                ? '0 stories'
+                : `${from}–${to} of ${board.total} stories`}
             {isAdmin ? ` · ${coins.length} launches` : ''}
           </p>
           {matchMsg ? (
             <p className="text-xs text-muted-foreground">{matchMsg}</p>
+          ) : null}
+          {isAdmin ? (
+            <button
+              type="button"
+              aria-pressed={layout === 'board'}
+              aria-label="Multi-column narrative dashboard"
+              title="Multi-column narrative dashboard"
+              onClick={() => {
+                const next = layout === 'board' ? 'feed' : 'board'
+                setLayout(next)
+                localStorage.setItem(LAYOUT_KEY, next)
+              }}
+              className={cn(
+                'ml-auto inline-flex h-9 w-9 items-center justify-center rounded-full border transition-colors',
+                layout === 'board'
+                  ? 'border-brand/40 bg-brand/15 text-brand'
+                  : 'border-white/10 bg-black/25 text-muted-foreground hover:border-white/20 hover:text-foreground',
+              )}
+            >
+              <Columns3 className="h-4 w-4" />
+            </button>
           ) : null}
         </div>
 
@@ -274,29 +423,44 @@ function PulsePageView() {
           <AdminCoinRail coins={coins} onCoinsChange={setCoins} />
         ) : null}
 
+        {layout === 'feed' || !isAdmin ? (
         <div className="mb-3 flex flex-wrap gap-2">
           {(
             [
               {
                 id: 'latest' as const,
                 label: 'Latest',
-                hint: 'Viral · last 24h',
+                hint: 'New stories in the last 24h',
                 count: viewCounts.latest,
                 active: 'border-brand/40 bg-brand/15 text-brand',
               },
               {
+                id: 'updated' as const,
+                label: 'Updated',
+                hint: 'Older stories refreshed in the last 24h',
+                count: viewCounts.updated,
+                active: 'border-signal/40 bg-signal/15 text-signal',
+              },
+              {
                 id: 'highest' as const,
                 label: 'Highest',
-                hint: 'Attention · no live price API',
+                hint: 'Highest R0 among stories first seen in 24h',
                 count: viewCounts.highest,
                 active: 'border-cool/40 bg-cool/15 text-cool',
               },
               {
                 id: 'archived' as const,
                 label: 'Archived',
-                hint: 'Older than 24h',
+                hint: 'Not new and not updated in 24h',
                 count: viewCounts.archived,
                 active: 'border-white/25 bg-white/10 text-foreground',
+              },
+              {
+                id: 'watching' as const,
+                label: 'Watching',
+                hint: 'Stories you heart. Saved in a cookie on this browser.',
+                count: watchIds.length,
+                active: 'border-[#c45368]/50 bg-[#c45368]/15 text-[#f6b7b4]',
               },
             ] as const
           ).map((t) => (
@@ -317,6 +481,7 @@ function PulsePageView() {
             </button>
           ))}
         </div>
+        ) : null}
 
         <div className="mb-4 flex flex-wrap gap-2">
           {(
@@ -364,14 +529,61 @@ function PulsePageView() {
           ))}
         </div>
 
+        {loadError ? (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-black/30 px-4 py-3 text-sm text-muted-foreground">
+            <p>{loadError}</p>
+            <button
+              type="button"
+              className="btn-amber"
+              onClick={() => {
+                setLoadingBoard(true)
+                setLoadError(null)
+                reloadAll()
+                  .catch(() =>
+                    setLoadError(
+                      'Pulse is busy on Cloudflare. Wait a moment and try again.',
+                    ),
+                  )
+                  .finally(() => setLoadingBoard(false))
+              }}
+            >
+              Try again
+            </button>
+          </div>
+        ) : null}
+
+        {isAdmin && layout === 'board' ? (
+          <NarrativeBoard
+            narratives={view === 'watching' ? narratives : laneNarratives}
+            loading={lanesLoading || (view === 'watching' && loadingBoard)}
+            onOpen={(n) => {
+              setSelectedId(n.id)
+              setOpened(n)
+            }}
+            onDropLaunch={
+              isAdmin
+                ? (narrativeId, launchId) => onDropLaunch(narrativeId, launchId)
+                : undefined
+            }
+          />
+        ) : (
+        <>
         <div className="flex flex-col gap-3">
-          {narratives.length === 0 ? (
+          {loadingBoard && narratives.length === 0 ? (
+            <div className="panel p-6 text-sm text-muted-foreground">
+              Loading stories…
+            </div>
+          ) : narratives.length === 0 ? (
             <div className="panel p-6 text-sm text-muted-foreground">
               {board.total === 0
-                ? view === 'archived'
-                  ? 'No archived lore yet — stories older than 24h land here.'
-                  : view === 'highest'
-                    ? 'No active lore in the last 24h to rank by attention.'
+                ? view === 'watching'
+                  ? 'No stories on your watch list yet. Heart one to keep it here.'
+                  : view === 'archived'
+                  ? 'No archived lore — stories that are neither new nor updated in 24h land here.'
+                  : view === 'updated'
+                    ? 'No older stories refreshed in the last 24h.'
+                    : view === 'highest'
+                      ? 'No stories first seen in the last 24h to rank by R0.'
                     : source === 'all'
                       ? 'No lore yet. Refresh to pull Google News, YouTube, and X (when keys are set).'
                       : source === 'news'
@@ -386,7 +598,12 @@ function PulsePageView() {
               <FeedCard
                 key={n.id}
                 narrative={n}
-                onOpen={() => setSelectedId(n.id)}
+                watched={watchIds.includes(n.id)}
+                onToggleWatch={() => toggleWatch(n.id)}
+                onOpen={() => {
+                  setSelectedId(n.id)
+                  setOpened(n)
+                }}
                 onDropLaunch={
                   isAdmin
                     ? (launchId) => onDropLaunch(n.id, launchId)
@@ -424,6 +641,8 @@ function PulsePageView() {
             </div>
           </div>
         ) : null}
+        </>
+        )}
       </main>
 
       {selected ? (
@@ -431,14 +650,20 @@ function PulsePageView() {
           narrative={selected}
           isAdmin={isAdmin}
           view={view}
+          watched={watchIds.includes(selected.id)}
+          onToggleWatch={() => toggleWatch(selected.id)}
           onClose={() => setSelectedId(null)}
           onNarrativeChange={(next: NarrativeCard) => {
+            setOpened(next)
             setBoard((prev) => ({
               ...prev,
               narratives: prev.narratives.map((n) =>
                 n.id === next.id ? next : n,
               ),
             }))
+            setLaneNarratives((prev) =>
+              prev.map((n) => (n.id === next.id ? next : n)),
+            )
             if (isAdmin) {
               start(async () => {
                 try {

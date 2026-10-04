@@ -39,6 +39,8 @@ export type AdminUser = {
   created_at: string
   updated_at: string
   created_by: string | null
+  /** True once this person has chosen their own password. */
+  has_password: boolean
   /** True when this row is the env SUPER_ADMIN_EMAIL bootstrap (may not be in DB). */
   from_env?: boolean
 }
@@ -47,6 +49,8 @@ export type AdminSession = {
   email: string
   role: AdminRole
   permissions: AdminPermissions
+  /** False until they replace the shared password with their own. */
+  has_password: boolean
 }
 
 export function defaultPermissions(role: AdminRole): AdminPermissions {

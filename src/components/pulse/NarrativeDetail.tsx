@@ -4,11 +4,21 @@ import { useServerFn } from '@tanstack/react-start'
 import { useEffect, useState, useTransition } from 'react'
 import { SourceBadge } from '#/components/feed/SourceBadge'
 import { PriceMentionsChart } from '#/components/pulse/PriceMentionsChart'
+import { BridgeGraph } from '#/components/pulse/BridgeGraph'
+import { StoryLinkList } from '#/components/pulse/StoryLinkList'
+import { WatchHeart } from '#/components/pulse/WatchHeart'
+import {
+  FRINGE_TIP,
+  R0_TIP,
+  SIGNAL_TIP,
+  VELOCITY_TIP,
+  formatSentiment,
+} from '#/lib/sentiment'
 import { loreTypeLabel, type LoreType } from '#/modules/index/lore'
 import { isDemoLaunch } from '#/modules/index/demoLaunch'
 import { launchDisplayName } from '#/modules/chain/enrich'
 import type { NarrativeOverlay } from '#/modules/index/overlay'
-import { isNarrativeActive, type PulseView } from '#/lib/pulseShelf'
+import { type PulseView } from '#/lib/pulseShelf'
 import { getNarrativeOverlayFn } from '#/server/overlay'
 import {
   attachNarrativeLaunchByQueryFn,
@@ -29,12 +39,16 @@ export function NarrativeDetail({
   onNarrativeChange,
   isAdmin = false,
   view = 'latest',
+  watched = false,
+  onToggleWatch,
 }: {
   narrative: NarrativeCard
   onClose: () => void
   onNarrativeChange?: (next: NarrativeCard) => void
   isAdmin?: boolean
   view?: PulseView
+  watched?: boolean
+  onToggleWatch?: () => void
 }) {
   const loadOverlay = useServerFn(getNarrativeOverlayFn)
   const searchCoins = useServerFn(searchNarrativeCoinsFn)
@@ -65,9 +79,8 @@ export function NarrativeDetail({
     card.launches.find((l) => l.id === selectedLaunchId) ??
     card.launches[0] ??
     null
-  const active = isNarrativeActive(card.updated_at)
-  /** Live Gecko only on Latest + admin — Highest/Archived skip to save API credits. */
-  const fetchLivePrice = isAdmin && view === 'latest' && active
+  const fetchLivePrice = Boolean(primary && !isDemoLaunch(primary))
+  void view
 
   useEffect(() => {
     setCard(narrative)
@@ -80,26 +93,48 @@ export function NarrativeDetail({
 
   useEffect(() => {
     let cancelled = false
-    setLoading(true)
-    loadOverlay({
-      data: {
-        narrativeId: card.id,
-        launchId: primary?.id ?? null,
-        fetchLivePrice,
-      },
-    })
-      .then((data) => {
-        if (!cancelled) setOverlay(data)
-      })
-      .catch(() => {
-        if (!cancelled) setOverlay(null)
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
+    let first = true
+    async function load() {
+      if (first) setLoading(true)
+      try {
+        const data = await loadOverlay({
+          data: {
+            narrativeId: card.id,
+            launchId: primary?.id ?? null,
+            fetchLivePrice,
+          },
+        })
+        if (cancelled) return
+        setOverlay(data)
+        if (data.spread && first) {
+          applyCard({
+            ...card,
+            s_conv: data.spread.s_conv,
+            s_fringe: data.spread.s_fringe,
+            v_abn: data.spread.v_abn,
+            r0: data.spread.r0,
+            sentiment_band: data.spread.sentiment_band,
+            bridge: data.spread.bridge,
+          })
+        }
+      } catch {
+        if (!cancelled && first) setOverlay(null)
+      } finally {
+        if (!cancelled && first) setLoading(false)
+        first = false
+      }
+    }
+    void load()
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return
+      void load()
+    }, 60_000)
     return () => {
       cancelled = true
+      window.clearInterval(id)
     }
+    // applyCard is stable enough for the open-story refresh.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [card.id, primary?.id, loadOverlay, fetchLivePrice])
 
   function applyCard(next: NarrativeCard) {
@@ -245,11 +280,6 @@ export function NarrativeDetail({
                   {loreTypeLabel(card.lore_type as LoreType)}
                 </span>
               ) : null}
-              {typeof card.lore_score === 'number' ? (
-                <span className="text-xs text-muted-foreground">
-                  lore worth {card.lore_score}/100
-                </span>
-              ) : null}
             </div>
             {card.coin_hook ? (
               <p className="mt-2 text-sm">
@@ -258,6 +288,10 @@ export function NarrativeDetail({
               </p>
             ) : null}
           </div>
+          <div className="flex shrink-0 items-center gap-2">
+            {onToggleWatch ? (
+              <WatchHeart on={watched} onToggle={onToggleWatch} />
+            ) : null}
           <button
             type="button"
             onClick={onClose}
@@ -266,12 +300,75 @@ export function NarrativeDetail({
           >
             <X className="h-4 w-4" />
           </button>
+          </div>
         </div>
 
-        <div className="mb-4 flex flex-wrap gap-4 text-sm">
-          <Stat label="Attention" hint="mindshare" value={card.attention} />
-          <Stat label="Gap" hint="buzz − market" value={card.gap} />
-          <Stat label="Velocity" hint="ΔAttention" value={card.velocity} />
+        <div className="mb-4 flex flex-wrap gap-2 text-sm">
+          <Stat
+            label="Signal"
+            hint="convergence"
+            tip={SIGNAL_TIP}
+            value={formatSentiment('signal', card.s_conv)}
+          />
+          <Stat
+            label="Fringe"
+            hint={card.s_fringe != null && card.s_fringe > 1 ? 'leaked' : 'in bubble'}
+            tip={FRINGE_TIP}
+            value={formatSentiment('fringe', card.s_fringe)}
+          />
+          <Stat
+            label="Velocity"
+            hint="vs usual pace"
+            tip={VELOCITY_TIP}
+            value={formatSentiment('velocity', card.v_abn)}
+          />
+          <Stat
+            label="R0"
+            hint={
+              card.sentiment_band === 'outbreak'
+                ? 'outbreak'
+                : card.sentiment_band === 'endemic'
+                  ? 'simmering'
+                  : card.sentiment_band === 'controlled'
+                    ? 'contained'
+                    : 'reproduction'
+            }
+            tip={R0_TIP}
+            value={formatSentiment('r0', card.r0)}
+          />
+        </div>
+
+        <div className="mb-4 grid gap-4 border-t border-white/6 pt-4 md:grid-cols-2">
+          <StoryLinkList
+            title="Sources"
+            hint="The news and posts this story is built from."
+            items={overlay?.storyLinks ?? []}
+            empty={loading ? 'Loading sources…' : 'No linked sources yet.'}
+          />
+          <StoryLinkList
+            title="More on this subject"
+            hint="Other stored coverage of this same situation. A shared name is not enough."
+            items={overlay?.relatedLinks ?? []}
+            empty={
+              loading
+                ? 'Looking for more coverage…'
+                : 'No other stored coverage is about this same situation yet.'
+            }
+          />
+        </div>
+
+        <div className="mb-4 border-t border-white/6 pt-4">
+          <h3
+            className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground"
+            title="Posts on this same story, grouped by source, with the time each one landed. A gold line is that story crossing between sources."
+          >
+            Bridge
+          </h3>
+          {loading ? (
+            <p className="text-xs text-muted-foreground">Loading posts…</p>
+          ) : (
+            <BridgeGraph posts={overlay?.posts ?? []} />
+          )}
         </div>
 
         {/* Linked coins — admin match / pin controls */}
@@ -575,6 +672,11 @@ export function NarrativeDetail({
                 </span>
               )}
             </div>
+            {primary.description ? (
+              <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+                {primary.description}
+              </p>
+            ) : null}
             {overlay && !overlay.isDemo && overlay.latestPriceUsd != null ? (
               <p className="mt-2 text-sm">
                 <span className="text-muted-foreground">Last price · </span>
@@ -609,11 +711,9 @@ export function NarrativeDetail({
             Impressions from engagement snapshots
             {overlay.sources.length ? ` (${overlay.sources.join(', ')})` : ''}.
             Δ1h compares the latest point to ~1 hour earlier.
-            {!fetchLivePrice
-              ? ' Stored ticks only on this shelf (no live price API).'
-              : isAdmin
-                ? ' Live GeckoTerminal price for Latest when a coin is linked.'
-                : ''}
+            {fetchLivePrice
+              ? ' Token line is 5-minute high and low from GeckoTerminal, refreshed while this story is open.'
+              : ''}
           </p>
         ) : null}
 
@@ -629,13 +729,18 @@ function Stat({
   label,
   value,
   hint,
+  tip,
 }: {
   label: string
-  value: number
+  value: string
   hint: string
+  tip: string
 }) {
   return (
-    <div className="rounded-full border border-white/10 bg-black/25 px-3 py-1.5">
+    <div
+      className="rounded-full border border-white/10 bg-black/25 px-3 py-1.5"
+      title={tip}
+    >
       <span className="text-muted-foreground">{label} </span>
       <span className="num font-bold text-foreground">{value}</span>
       <span className="ml-1 text-[10px] text-muted-foreground">({hint})</span>

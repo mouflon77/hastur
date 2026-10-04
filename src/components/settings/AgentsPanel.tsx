@@ -1,7 +1,12 @@
 import { useServerFn } from '@tanstack/react-start'
 import { useEffect, useState, useTransition } from 'react'
 import { listAgentRunsFn, listAgentRunsPageFn, runAgentFn } from '#/server/agents'
-import type { AgentId, AgentRunResult, AgentRunRow } from '#/modules/agents/types'
+import {
+  GROK_ENABLED,
+  type AgentId,
+  type AgentRunResult,
+  type AgentRunRow,
+} from '#/modules/agents/types'
 import { cn } from '#/lib/cn'
 
 const AGENTS: Array<{ id: AgentId; label: string; blurb: string }> = [
@@ -18,17 +23,24 @@ const AGENTS: Array<{ id: AgentId; label: string; blurb: string }> = [
   {
     id: 'x',
     label: 'X',
-    blurb: '1 Recent Search / hour (Grok query or Trends seed)',
+    blurb: '1 Recent Search / hour (saved strategy or Trends seed)',
   },
   {
     id: 'grok',
     label: 'Grok',
-    blurb: 'xAI discovery → X search strategies',
+    blurb: GROK_ENABLED
+      ? 'xAI discovery → X search strategies'
+      : 'Off. Set GROK_ENABLED to turn it back on.',
   },
   {
     id: 'chain',
     label: 'Chain',
     blurb: 'pump.fun + Pons + rematch + prices',
+  },
+  {
+    id: 'score',
+    label: 'Scores',
+    blurb: 'Six stalest live stories — Signal, Fringe, Velocity, R0',
   },
 ]
 
@@ -108,10 +120,14 @@ export function AgentsPanel({
               <button
                 type="button"
                 className="btn-glass mt-2 w-full text-xs"
-                disabled={pending}
+                disabled={pending || (a.id === 'grok' && !GROK_ENABLED)}
                 onClick={() => onRun(a.id)}
               >
-                {busy === a.id ? 'Running…' : 'Run now'}
+                {a.id === 'grok' && !GROK_ENABLED
+                  ? 'Off'
+                  : busy === a.id
+                    ? 'Running…'
+                    : 'Run now'}
               </button>
             </div>
           )

@@ -2,6 +2,7 @@ import type { AgentId, AgentRunResult, AgentTrigger } from '#/modules/agents/typ
 import {
   runChainAgent,
   runNewsAgent,
+  runScoreAgent,
   runXAgent,
   runYouTubeAgent,
 } from '#/modules/agents/social'
@@ -23,6 +24,8 @@ export async function runAgent(
       return runGrokDiscoveryAgent(trigger, opts)
     case 'chain':
       return runChainAgent(trigger, opts)
+    case 'score':
+      return runScoreAgent(trigger, opts)
     case 'match':
       return {
         agent: 'match',
@@ -48,10 +51,10 @@ export async function runAgent(
   }
 }
 
-/** Pulse Refresh — news + youtube only (X is 1 search / hour via cron). */
+/** Pulse Refresh — news then youtube (X is 1 search / hour via cron).
+ * Sequential so one request does not stack two ingests on the CPU limit. */
 export async function runPulseRefreshAgents(): Promise<AgentRunResult[]> {
-  return Promise.all([
-    runAgent('news', 'pulse_refresh'),
-    runAgent('youtube', 'pulse_refresh'),
-  ])
+  const news = await runAgent('news', 'pulse_refresh')
+  const youtube = await runAgent('youtube', 'pulse_refresh')
+  return [news, youtube]
 }

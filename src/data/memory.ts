@@ -11,6 +11,7 @@ import type {
   RawSignal,
   Signal,
 } from '#/data/types'
+import { coverFromSignals } from '#/lib/postCover'
 import { preferLaunchMeta } from '#/modules/chain/enrich'
 import { DEFAULT_MATCH_PROMPT } from '#/modules/index/matchBrief'
 
@@ -53,8 +54,16 @@ const store = {
   matchUpdatedAt: new Date().toISOString(),
   matchExamples: [] as MatchExample[],
   admins: [] as import('#/data/adminTypes').AdminUser[],
+  adminPasswords: {} as Record<string, string>,
+  passwordResets: [] as Array<{
+    email: string
+    token_hash: string
+    expires_at: string
+  }>,
   agentRuns: [] as import('#/modules/agents/types').AgentRunRow[],
   grokStrategies: [] as import('#/modules/agents/types').GrokStrategy[],
+  embeddings: [] as { signal_id: string; model: string; vector: number[] }[],
+  frameBaselines: [] as { frame: string; day: string; niche_hits: number }[],
 }
 
 function id() {
@@ -159,6 +168,35 @@ export function memoryAddEngagementTick(
   }
 }
 
+export function memorySignalsSince(
+  iso: string,
+  source?: import('#/data/types').SignalSource,
+): Signal[] {
+  const t = new Date(iso).getTime()
+  return store.signals.filter((s) => {
+    if (source && s.source !== source) return false
+    return new Date(s.occurred_at).getTime() >= t
+  })
+}
+
+export function memoryNarrativesInWindow(cutoffIso: string): Narrative[] {
+  const cutoff = new Date(cutoffIso).getTime()
+  return store.narratives
+    .filter((n) => {
+      const created = new Date(n.created_at).getTime()
+      const updated = new Date(n.updated_at).getTime()
+      return created >= cutoff || updated >= cutoff
+    })
+    .sort((a, b) => {
+      const aMissing = a.r0 == null && a.s_conv == null ? 0 : 1
+      const bMissing = b.r0 == null && b.s_conv == null ? 0 : 1
+      return (
+        aMissing - bMissing ||
+        new Date(a.updated_at).getTime() - new Date(b.updated_at).getTime()
+      )
+    })
+}
+
 export function memoryEngagementTicksForSignals(signalIds: string[]) {
   const set = new Set(signalIds)
   return store.engagementTicks
@@ -190,6 +228,8 @@ export function memoryUpsertLaunches(raw: RawLaunch[]): Launch[] {
         name: r.name,
         symbol: r.symbol,
         uri: r.uri ?? null,
+        description: null,
+        socials: null,
         lifecycle_stage: r.lifecycle_stage ?? 'launched',
         launched_at: r.launched_at,
         graduated_at: null,
@@ -209,7 +249,18 @@ export function memoryUpsertLaunches(raw: RawLaunch[]): Launch[] {
 
 export function memoryUpsertNarratives(
   rows: Array<
-    Omit<Narrative, 'id' | 'updated_at' | 'created_at'> & {
+    Omit<
+      Narrative,
+      | 'id'
+      | 'updated_at'
+      | 'created_at'
+      | 's_conv'
+      | 's_fringe'
+      | 'v_abn'
+      | 'r0'
+      | 'sentiment_band'
+      | 'bridge'
+    > & {
       updated_at?: string
       created_at?: string
       signalIds?: string[]
@@ -232,6 +283,12 @@ export function memoryUpsertNarratives(
         attention: r.attention,
         gap: r.gap,
         velocity: r.velocity,
+        s_conv: null,
+        s_fringe: null,
+        v_abn: null,
+        r0: null,
+        sentiment_band: null,
+        bridge: false,
         lore_score: r.lore_score ?? 0,
         lore_type: r.lore_type ?? null,
         coin_hook: r.coin_hook ?? null,
@@ -297,9 +354,9 @@ export function memoryListPulse(): NarrativeCard[] {
   const out: NarrativeCard[] = []
   const sorted = [...store.narratives].sort(
     (a, b) =>
-      (b.lore_score ?? 0) - (a.lore_score ?? 0) ||
-      b.attention - a.attention ||
-      b.gap - a.gap,
+      (b.r0 ?? -1) - (a.r0 ?? -1) ||
+      (b.v_abn ?? -1) - (a.v_abn ?? -1) ||
+      (b.lore_score ?? 0) - (a.lore_score ?? 0),
   )
   for (const n of sorted) {
     const links = store.narrativeLaunches.filter((x) => x.narrative_id === n.id)
@@ -325,6 +382,7 @@ export function memoryListPulse(): NarrativeCard[] {
       launches,
       sources,
       source_meta: sources.map((source) => ({ source, live: true })),
+      cover: coverFromSignals(linkedSignals),
     })
   }
   return out
@@ -405,11 +463,30 @@ export function memoryTicksForLaunch(launchId: string) {
     )
 }
 
+export function memoryNarrativeById(id: string): Narrative | null {
+  return store.narratives.find((n) => n.id === id) ?? null
+}
+
+export function memoryKeepNarrativeSignals(
+  narrativeId: string,
+  keepIds: string[],
+): void {
+  const keep = new Set(keepIds)
+  store.narrativeSignals = store.narrativeSignals.filter(
+    (row) => row.narrative_id !== narrativeId || keep.has(row.signal_id),
+  )
+}
+
 export function memorySignalsForNarrative(narrativeId: string): Signal[] {
   const signalIds = store.narrativeSignals
     .filter((x) => x.narrative_id === narrativeId)
     .map((x) => x.signal_id)
   return store.signals.filter((s) => signalIds.includes(s.id))
+}
+
+export function memorySignalsExcept(ids: string[]): Signal[] {
+  const skip = new Set(ids)
+  return store.signals.filter((s) => !skip.has(s.id))
 }
 
 export function memoryLaunchById(id: string): Launch | null {
@@ -504,6 +581,48 @@ export function memoryNarrativeLaunchIds(
   return store.narrativeLaunches.filter((x) => x.narrative_id === narrativeId)
 }
 
+export function memoryListEmbeddings(model: string, signalIds: string[]) {
+  const want = new Set(signalIds)
+  return store.embeddings.filter((e) => e.model === model && want.has(e.signal_id))
+}
+
+export function memoryPutEmbeddings(
+  model: string,
+  rows: Array<{ signal_id: string; vector: number[] }>,
+) {
+  for (const row of rows) {
+    const existing = store.embeddings.find(
+      (e) => e.signal_id === row.signal_id && e.model === model,
+    )
+    if (existing) existing.vector = row.vector
+    else store.embeddings.push({ signal_id: row.signal_id, model, vector: row.vector })
+  }
+}
+
+export function memoryListFrameBaselines() {
+  return store.frameBaselines.map((b) => ({ ...b }))
+}
+
+export function memoryUpsertFrameBaseline(frame: string, day: string, niche_hits: number) {
+  const existing = store.frameBaselines.find((b) => b.frame === frame && b.day === day)
+  if (existing) existing.niche_hits = niche_hits
+  else store.frameBaselines.push({ frame, day, niche_hits })
+}
+
+export function memoryApplySentiment(
+  narrativeId: string,
+  patch: Partial<
+    Pick<
+      Narrative,
+      's_conv' | 's_fringe' | 'v_abn' | 'r0' | 'sentiment_band' | 'bridge' | 'stage'
+    >
+  >,
+) {
+  const row = store.narratives.find((n) => n.id === narrativeId)
+  if (!row) return
+  Object.assign(row, patch)
+}
+
 export function memoryPatchNarrativeScores(
   narrativeId: string,
   patch: Partial<Pick<Narrative, 'attention' | 'gap' | 'velocity' | 'stage'>>,
@@ -588,7 +707,53 @@ export function memoryListAdmins(): import('#/data/adminTypes').AdminUser[] {
   return store.admins.map((a) => ({
     ...a,
     permissions: { ...a.permissions },
+    has_password: (store.adminPasswords[a.email] ?? '').startsWith('pbkdf2:'),
   }))
+}
+
+export function memoryPasswordHash(email: string): string | null {
+  return store.adminPasswords[email.trim().toLowerCase()] ?? null
+}
+
+export function memorySavePasswordHash(
+  email: string,
+  hash: string | null,
+): void {
+  const key = email.trim().toLowerCase()
+  if (!hash) delete store.adminPasswords[key]
+  else store.adminPasswords[key] = hash
+  const row = store.admins.find((a) => a.email === key)
+  if (row) row.has_password = (hash ?? '').startsWith('pbkdf2:')
+}
+
+export function memoryCreatePasswordReset(
+  email: string,
+  tokenHash: string,
+  expiresAt: string,
+): void {
+  const key = email.trim().toLowerCase()
+  store.passwordResets = store.passwordResets.filter((r) => r.email !== key)
+  store.passwordResets.push({
+    email: key,
+    token_hash: tokenHash,
+    expires_at: expiresAt,
+  })
+}
+
+export function memoryEmailForResetToken(
+  tokenHash: string,
+  nowIso: string,
+): string | null {
+  const row = store.passwordResets.find(
+    (r) => r.token_hash === tokenHash && r.expires_at > nowIso,
+  )
+  return row?.email ?? null
+}
+
+export function memoryConsumePasswordReset(tokenHash: string): void {
+  store.passwordResets = store.passwordResets.filter(
+    (r) => r.token_hash !== tokenHash,
+  )
 }
 
 export function memoryUpsertAdmin(input: {
@@ -604,7 +769,11 @@ export function memoryUpsertAdmin(input: {
     existing.role = input.role
     existing.permissions = { ...input.permissions }
     existing.updated_at = now
-    return { ...existing, permissions: { ...existing.permissions } }
+    return {
+      ...existing,
+      permissions: { ...existing.permissions },
+      has_password: (store.adminPasswords[email] ?? '').startsWith('pbkdf2:'),
+    }
   }
   const row: import('#/data/adminTypes').AdminUser = {
     id: id(),
@@ -614,6 +783,7 @@ export function memoryUpsertAdmin(input: {
     created_at: now,
     updated_at: now,
     created_by: input.createdBy,
+    has_password: false,
   }
   store.admins.push(row)
   return { ...row, permissions: { ...row.permissions } }

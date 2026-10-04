@@ -27,6 +27,43 @@ export const loginAdminFn = createServerFn({ method: 'POST' })
     return loginAdmin(data)
   })
 
+export const setOwnPasswordFn = createServerFn({ method: 'POST' })
+  .validator((data: unknown) =>
+    z
+      .object({
+        currentPassword: z.string().min(1),
+        nextPassword: z.string().min(8).max(200),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }) => {
+    const { setOwnPassword } = await import('#/server/auth.server')
+    return setOwnPassword(data)
+  })
+
+export const setPasswordFromResetFn = createServerFn({ method: 'POST' })
+  .validator((data: unknown) =>
+    z
+      .object({
+        token: z.string().min(10),
+        password: z.string().min(8).max(200),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }) => {
+    const { setPasswordFromReset } = await import('#/server/auth.server')
+    return setPasswordFromReset(data)
+  })
+
+export const resetLinkForSuperFn = createServerFn({ method: 'POST' })
+  .validator((data: unknown) =>
+    z.object({ email: z.string().email() }).parse(data),
+  )
+  .handler(async ({ data }) => {
+    const { resetLinkForSuper } = await import('#/server/auth.server')
+    return resetLinkForSuper(data.email)
+  })
+
 export const logoutAdminFn = createServerFn({ method: 'POST' }).handler(
   async () => {
     const { logoutAdmin } = await import('#/server/auth.server')

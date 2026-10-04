@@ -1,8 +1,24 @@
 export type Category = 'social' | 'news' | 'sports'
 export type NarrativeStage = 'early' | 'forming' | 'accelerating'
+export type SentimentBand = 'controlled' | 'endemic' | 'outbreak'
 export type LifecycleStage = 'launched' | 'graduated' | 'ath' | 'dust'
 export type Venue = 'pumpfun' | 'pons'
 export type SignalSource = 'x' | 'youtube' | 'news' | 'sports' | 'tiktok'
+/** Picture lane for a story. Reddit is stored as news, told apart by source id. */
+export type PostKind = 'youtube' | 'x' | 'news' | 'reddit'
+
+export type NarrativeCover = {
+  kind: PostKind
+  /** A real picture, when we have one. Otherwise the board uses the source default. */
+  src: string | null
+}
+
+export type LaunchSocial = {
+  type: string
+  url: string
+  /** Post text or profile bio. */
+  text: string | null
+}
 
 export type Launch = {
   id: string
@@ -12,6 +28,9 @@ export type Launch = {
   name: string
   symbol: string
   uri: string | null
+  /** What the token says it is. Null until we have read the launch socials. */
+  description: string | null
+  socials: LaunchSocial[] | null
   lifecycle_stage: LifecycleStage
   launched_at: string
   graduated_at: string | null
@@ -44,6 +63,17 @@ export type Narrative = {
   attention: number
   gap: number
   velocity: number
+  /** Semantic convergence. Null until two hourly windows have enough posts. */
+  s_conv: number | null
+  /** Fringe leak ratio. Above 1 means the frame left its niche. */
+  s_fringe: number | null
+  /** Abnormal audience velocity. 1 is this post's usual pace. */
+  v_abn: number | null
+  /** SIR reproduction number. */
+  r0: number | null
+  sentiment_band: SentimentBand | null
+  /** 1 when the story bridges two sources in the last hour. */
+  bridge: boolean
   lore_score?: number
   lore_type?: string | null
   coin_hook?: string | null
@@ -58,6 +88,7 @@ export type NarrativeCard = Narrative & {
   sources: SignalSource[]
   /** Per-source live vs sample (demo-*) provenance for Feed badges/filters. */
   source_meta: Array<{ source: SignalSource; live: boolean }>
+  cover: NarrativeCover
 }
 
 export type CoinRow = Launch & {

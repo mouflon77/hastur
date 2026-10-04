@@ -14,10 +14,13 @@ database_name = "hastur-db"
 database_id = "1cc10a23-0f05-4b0d-bad4-c839d00f2c90"
 migrations_dir = "migrations"
 
-# Free tier: max 3 cron expressions per Worker. One trigger + in-script rotation.
-# Every 5m: news → youtube → x → chain; grok every ~3h (see agentForTick).
+# Free tier: max 3 cron expressions. Each expression is its own invocation.
+# Posts every 5m, coins every 2m, scores on odd minutes so they miss the coin start.
 [triggers]
-crons = ["*/5 * * * *"]
+crons = ["*/5 * * * *", "*/2 * * * *", "3,13,23,33,43,53 * * * *"]
 
+# Free plan: CPU is capped at 10ms per request (Error 1102 above that).
+# Do not set [limits].cpu_ms — Cloudflare rejects it on this account.
+# Ingest stays on the cron. A page load only reads one page of stories.
 [observability]
 enabled = true

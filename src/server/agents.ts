@@ -30,17 +30,12 @@ export const refreshIndexFn = createServerFn({ method: 'POST' }).handler(
   },
 )
 
-/** Open-tab mention cadence — same as social agents without chain. Admin only. */
+/** Kept for older open tabs. Ingest runs on the cron, not on a page timer. */
 export const tickMentionsFn = createServerFn({ method: 'POST' }).handler(
   async () => {
     const { requireAdminSession } = await import('#/server/auth.server')
     await requireAdminSession()
-    try {
-      return await runRefreshIndex({ chain: false })
-    } catch (e) {
-      console.error('[refresh] mention tick failed', e)
-      return emptyRefresh()
-    }
+    return emptyRefresh()
   },
 )
 
@@ -79,7 +74,7 @@ export const runAgentFn = createServerFn({ method: 'POST' })
   .validator((data: unknown) =>
     z
       .object({
-        agent: z.enum(['news', 'youtube', 'x', 'grok', 'chain']),
+        agent: z.enum(['news', 'youtube', 'x', 'grok', 'chain', 'score']),
       })
       .parse(data),
   )

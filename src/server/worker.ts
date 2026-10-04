@@ -1,16 +1,16 @@
 /**
  * Cloudflare Worker entry — HTTP (TanStack Start) + Cron.
  *
- * Free-tier Workers allow at most 3 cron expressions per script.
- * We use ONE schedule (every 5 minutes) and pick the agent from UTC time so each
- * run stays a single-agent invocation (own budget) without multiple triggers.
- *
- * Rotation every 5m: news → youtube → chain; X once / hour; Grok every ~3h.
+ * Free tier allows 3 cron expressions. Each one is a separate invocation
+ * with its own CPU budget:
+ *   * /5  posts (news and youtube alternate; X once an hour; Grok off)
+ *   * /2  coins
+ *   3,13,… scores
  */
 import handler from '@tanstack/react-start/server-entry'
 import { setDbOverride } from '#/data/db'
 import { runAgent } from '#/modules/agents'
-import type { AgentId } from '#/modules/agents/types'
+import { GROK_ENABLED, type AgentId } from '#/modules/agents/types'
 
 type WorkerEnv = Env & {
   DB?: D1Database
@@ -36,17 +36,23 @@ const ENV_KEYS = [
   'ADMIN_SESSION_SECRET',
 ] as const
 
-/** Frequent agents — X is scheduled separately (1 search / hour budget). */
-const ROTATE: AgentId[] = ['news', 'youtube', 'chain']
+const POSTS_CRON = '*/5 * * * *'
+const COINS_CRON = '*/2 * * * *'
+const SCORES_CRON = '3,13,23,33,43,53 * * * *'
 
-/** One tick every 5 minutes → which agent to run. */
-export function agentForTick(nowMs = Date.now()): AgentId {
+/** Posts trigger: one source per fire. News and youtube still cannot share a run. */
+export function agentForPosts(nowMs = Date.now()): AgentId {
   const epoch5 = Math.floor(nowMs / (5 * 60_000))
-  // Every 36 ticks ≈ 3 hours → Grok discovery.
-  if (epoch5 % 36 === 0) return 'grok'
-  // Every 12 ticks = 60 minutes → one X Recent Search call.
+  if (GROK_ENABLED && epoch5 % 36 === 0) return 'grok'
   if (epoch5 % 12 === 0) return 'x'
-  return ROTATE[epoch5 % ROTATE.length]!
+  return epoch5 % 2 === 0 ? 'news' : 'youtube'
+}
+
+export function agentForCron(cron: string, nowMs = Date.now()): AgentId {
+  if (cron === COINS_CRON) return 'chain'
+  if (cron === SCORES_CRON) return 'score'
+  if (cron === POSTS_CRON) return agentForPosts(nowMs)
+  return agentForPosts(nowMs)
 }
 
 function applyWorkerEnv(env: WorkerEnv) {
@@ -85,7 +91,7 @@ export default {
       typeof controller.scheduledTime === 'number'
         ? controller.scheduledTime
         : Date.now()
-    const agent = agentForTick(when)
+    const agent = agentForCron(controller.cron, when)
 
     const job = (async () => {
       try {

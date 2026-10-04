@@ -7,6 +7,7 @@ import {
   useTransition,
   type FormEvent,
 } from 'react'
+import { CopyAddressButton } from '#/components/pulse/ContractLink'
 import { VenueLogo } from '#/components/pulse/VenueLogo'
 import { getLaunchExplorer } from '#/modules/chain/explorer'
 import { launchDisplayName } from '#/modules/chain/enrich'
@@ -76,6 +77,14 @@ function CoinChip({
       <span className="whitespace-nowrap text-muted-foreground">
         {ageLabel(coin.launched_at)}
       </span>
+      {coin.description ? (
+        <span
+          className="max-w-[16rem] truncate text-foreground/75"
+          title={coin.description}
+        >
+          {coin.description}
+        </span>
+      ) : null}
       <span
         className={cn(
           'rounded-full px-1.5 py-0.5 text-[10px] font-semibold tracking-wide',
@@ -88,6 +97,7 @@ function CoinChip({
       >
         {dust ? 'dust' : matched ? 'matched' : 'open'}
       </span>
+      <CopyAddressButton address={coin.address} />
       <button
         type="button"
         aria-label={`Remove $${ticker}`}

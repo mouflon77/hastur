@@ -13,6 +13,7 @@ import {
 import {
   deleteAdminFn,
   listAdminsFn,
+  resetLinkForSuperFn,
   upsertAdminFn,
 } from '#/server/auth'
 import { cn } from '#/lib/cn'
@@ -21,6 +22,9 @@ export function AdminUsersPanel({ session }: { session: AdminSession }) {
   const listFn = useServerFn(listAdminsFn)
   const upsertFn = useServerFn(upsertAdminFn)
   const deleteFn = useServerFn(deleteAdminFn)
+  const resetFn = useServerFn(resetLinkForSuperFn)
+  const [resetFor, setResetFor] = useState<string | null>(null)
+  const [resetUrl, setResetUrl] = useState<string | null>(null)
   const canManage = session.role === 'super' || session.permissions.manage_admins
 
   const [admins, setAdmins] = useState<AdminUser[] | null>(null)
@@ -96,9 +100,9 @@ export function AdminUsersPanel({ session }: { session: AdminSession }) {
       <div>
         <h2 className="text-sm font-semibold tracking-tight">Admin users</h2>
         <p className="mt-1 text-xs text-muted-foreground">
-          Allowlist emails for Settings. Env super:{' '}
-          <code className="text-foreground">SUPER_ADMIN_EMAIL</code>. Use Edit to
-          change role and permission checkboxes.
+          Allowlist emails. Each person chooses their own password. Until they
+          do, the shared admin password still signs them in. Reset clears that
+          password and gives you a one-time link to send them.
         </p>
       </div>
 
@@ -127,53 +131,85 @@ export function AdminUsersPanel({ session }: { session: AdminSession }) {
                 <p className="text-[11px] text-muted-foreground">
                   {a.role}
                   {' · '}
+                  {a.has_password ? 'own password' : 'shared password'}
+                  {' · '}
                   {ADMIN_PERMISSION_KEYS.filter((k) => a.permissions[k])
                     .map((k) => ADMIN_PERMISSION_LABELS[k])
                     .join(', ') || 'no permissions'}
                 </p>
               </div>
-              {!a.from_env ? (
-                <div className="flex flex-wrap gap-1.5">
-                  <button
-                    type="button"
-                    disabled={pending}
-                    className="btn-glass text-xs"
-                    onClick={() => startEdit(a)}
-                  >
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    disabled={pending || a.email === session.email}
-                    className="btn-glass text-xs"
-                    title={
-                      a.email === session.email
-                        ? 'Cannot remove your own access'
-                        : undefined
-                    }
-                    onClick={() =>
-                      start(async () => {
-                        setError(null)
-                        try {
-                          await deleteFn({ data: { email: a.email } })
-                          if (editingEmail === a.email) resetForm()
-                          setAdmins(await listFn())
-                        } catch (err) {
-                          setError(
-                            err instanceof Error ? err.message : 'Remove failed',
-                          )
-                        }
-                      })
-                    }
-                  >
-                    Remove
-                  </button>
-                </div>
-              ) : (
-                <p className="text-[10px] text-muted-foreground">
-                  Managed via env
-                </p>
-              )}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={pending}
+                  className="btn-glass text-xs"
+                  onClick={() =>
+                    start(async () => {
+                      setError(null)
+                      setResetUrl(null)
+                      try {
+                        const { token } = await resetFn({
+                          data: { email: a.email },
+                        })
+                        const url = `${window.location.origin}/settings?reset=${encodeURIComponent(token)}`
+                        setResetFor(a.email)
+                        setResetUrl(url)
+                        setAdmins(await listFn())
+                      } catch (err) {
+                        setError(
+                          err instanceof Error ? err.message : 'Reset failed',
+                        )
+                      }
+                    })
+                  }
+                >
+                  Reset password
+                </button>
+                {!a.from_env ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={pending}
+                      className="btn-glass text-xs"
+                      onClick={() => startEdit(a)}
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      disabled={pending || a.email === session.email}
+                      className="btn-glass text-xs"
+                      title={
+                        a.email === session.email
+                          ? 'Cannot remove your own access'
+                          : undefined
+                      }
+                      onClick={() =>
+                        start(async () => {
+                          setError(null)
+                          try {
+                            await deleteFn({ data: { email: a.email } })
+                            if (editingEmail === a.email) resetForm()
+                            setAdmins(await listFn())
+                          } catch (err) {
+                            setError(
+                              err instanceof Error
+                                ? err.message
+                                : 'Remove failed',
+                            )
+                          }
+                        })
+                      }
+                    >
+                      Remove
+                    </button>
+                  </>
+                ) : (
+                  <p className="text-[10px] text-muted-foreground">
+                    Managed via env
+                  </p>
+                )}
+              </div>
             </li>
           )
         })}
@@ -181,6 +217,21 @@ export function AdminUsersPanel({ session }: { session: AdminSession }) {
           <li className="text-xs text-muted-foreground">No DB admins yet.</li>
         ) : null}
       </ul>
+
+      {resetUrl && resetFor ? (
+        <div className="space-y-1.5">
+          <p className="text-xs text-muted-foreground">
+            Set-password link for {resetFor}. It works once, for 24 hours. Their
+            old password no longer signs them in.
+          </p>
+          <input
+            readOnly
+            value={resetUrl}
+            className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-xs text-foreground"
+            onFocus={(e) => e.currentTarget.select()}
+          />
+        </div>
+      ) : null}
 
       <form
         className="space-y-4 border-t border-white/8 pt-4"

@@ -1,6 +1,7 @@
 import { asNumber, parseJsonArray } from '#/data/db'
 import type {
   Launch,
+  LaunchSocial,
   LifecycleSettings,
   MatchExample,
   MatchExampleLabel,
@@ -19,6 +20,8 @@ export function mapLaunch(row: Record<string, unknown>): Launch {
     name: String(row.name),
     symbol: String(row.symbol),
     uri: row.uri == null ? null : String(row.uri),
+    description: row.description == null ? null : String(row.description),
+    socials: mapSocials(row.socials),
     lifecycle_stage: row.lifecycle_stage as Launch['lifecycle_stage'],
     launched_at: String(row.launched_at),
     graduated_at: row.graduated_at == null ? null : String(row.graduated_at),
@@ -28,6 +31,29 @@ export function mapLaunch(row: Record<string, unknown>): Launch {
     first_price_usd: asNumber(row.first_price_usd),
     final_price_usd: asNumber(row.final_price_usd),
     final_mcap_usd: asNumber(row.final_mcap_usd),
+  }
+}
+
+function mapSocials(raw: unknown): LaunchSocial[] | null {
+  if (raw == null || raw === '') return null
+  try {
+    const parsed = JSON.parse(String(raw)) as unknown
+    if (!Array.isArray(parsed)) return []
+    return parsed.flatMap((item) => {
+      if (!item || typeof item !== 'object') return []
+      const row = item as Record<string, unknown>
+      const url = String(row.url ?? '')
+      if (!url.startsWith('http')) return []
+      return [
+        {
+          type: String(row.type ?? 'social'),
+          url,
+          text: row.text == null || row.text === '' ? null : String(row.text),
+        },
+      ]
+    })
+  } catch {
+    return []
   }
 }
 
@@ -55,6 +81,17 @@ export function mapNarrative(row: Record<string, unknown>): Narrative {
     attention: Number(row.attention) || 0,
     gap: Number(row.gap) || 0,
     velocity: Number(row.velocity) || 0,
+    s_conv: asNumber(row.s_conv),
+    s_fringe: asNumber(row.s_fringe),
+    v_abn: asNumber(row.v_abn),
+    r0: asNumber(row.r0),
+    sentiment_band:
+      row.sentiment_band === 'controlled' ||
+      row.sentiment_band === 'endemic' ||
+      row.sentiment_band === 'outbreak'
+        ? row.sentiment_band
+        : null,
+    bridge: row.bridge === true || row.bridge === 1 || row.bridge === '1',
     lore_score: Number(row.lore_score) || 0,
     lore_type: row.lore_type == null ? null : String(row.lore_type),
     coin_hook: row.coin_hook == null ? null : String(row.coin_hook),

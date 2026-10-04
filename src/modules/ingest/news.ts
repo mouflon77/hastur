@@ -4,20 +4,27 @@
  * Later: extra aggregators / feeds can be appended to the lists below.
  */
 import { extractEntities } from '#/modules/ingest/trends'
+import { sameNarrative } from '#/lib/storyLinks'
 import type { RawSignal } from '#/data/types'
 
-const BROWSER_UA =
-  'Mozilla/5.0 (compatible; HasturBot/1.0; +https://hastur.mouflonover.workers.dev)'
+/** Google's edge 503s a UA that says "bot". A normal reader is what their RSS expects. */
+const READER_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+
+/** Reddit asks for an identifiable client and blocks a generic browser string. */
+const REDDIT_UA = 'hastur-pulse/1.0 (+https://hastur.mouflonover.workers.dev)'
 
 async function parseRss(
   url: string,
   source: 'news' | 'sports',
+  maxChars = 80_000,
 ): Promise<{ signals: RawSignal[]; error?: string }> {
   try {
     const res = await fetch(url, {
       headers: {
-        'User-Agent': BROWSER_UA,
+        'User-Agent': READER_UA,
         Accept: 'application/rss+xml, application/xml, text/xml, */*',
+        'Accept-Language': 'en-US,en;q=0.9',
       },
       signal: AbortSignal.timeout(12000),
     })
@@ -27,7 +34,7 @@ async function parseRss(
         error: `RSS ${res.status} ${url.slice(0, 60)}`,
       }
     }
-    const xml = await res.text()
+    const xml = (await res.text()).slice(0, maxChars)
     // Google sometimes returns a consent / empty HTML shell to datacenter IPs.
     if (!/<item[\s>]/i.test(xml) && !/<entry[\s>]/i.test(xml)) {
       return {
@@ -78,6 +85,25 @@ async function parseRss(
   }
 }
 
+/**
+ * One Google News search for this subject. Used when the library has the
+ * headline but not the rest of the coverage that decides whether it spreads.
+ */
+export async function searchNewsForSubject(phrase: string): Promise<RawSignal[]> {
+  const q = encodeURIComponent(phrase)
+  const google = `https://news.google.com/rss/search?q=${q}&hl=en-US&gl=US&ceid=US:en`
+  let { signals } = await parseRss(google, 'news')
+  // Cloudflare's address is a datacenter IP. Google often 503s it even with a
+  // browser UA. Bing's public news RSS is the same search, and it answers.
+  if (!signals.length) {
+    const bing = `https://www.bing.com/news/search?q=${q}&format=rss`
+    signals = (await parseRss(bing, 'news')).signals
+  }
+  return signals
+    .filter((signal) => sameNarrative(phrase, signal.body, phrase))
+    .slice(0, 8)
+}
+
 /** Reddit JSON — usually reachable from Cloudflare Workers when Google RSS is not. */
 async function fetchRedditNews(): Promise<RawSignal[]> {
   try {
@@ -85,7 +111,7 @@ async function fetchRedditNews(): Promise<RawSignal[]> {
       'https://www.reddit.com/r/internetculture+memes+viral+technology/hot.json?limit=25',
       {
         headers: {
-          'User-Agent': BROWSER_UA,
+          'User-Agent': REDDIT_UA,
           Accept: 'application/json',
         },
         signal: AbortSignal.timeout(12000),
@@ -197,6 +223,29 @@ const SPORTS_FEEDS = [
 export type NewsBatch = {
   signals: RawSignal[]
   error?: string
+  /** Set when the scheduled feed was blocked and another source filled the tick. */
+  skipped?: string
+}
+
+async function fetchLightSource(slot: number): Promise<NewsBatch> {
+  if (slot === 0) {
+    const reddit = (await fetchRedditNews()).slice(0, 12)
+    return {
+      signals: reddit,
+      error: reddit.length ? undefined : 'Reddit returned 0 items',
+    }
+  }
+  if (slot === 1) {
+    const hn = (await fetchHnNews()).slice(0, 12)
+    return { signals: hn, error: hn.length ? undefined : 'HN returned 0 items' }
+  }
+  const url = NEWS_FEEDS[slot - 2]
+  if (!url) return { signals: [], error: 'News slot out of range' }
+  const r = await parseRss(url, 'news', 32_000)
+  return {
+    signals: r.signals.slice(0, 12),
+    error: r.signals.length ? undefined : r.error,
+  }
 }
 
 export async function fetchNewsSignals(): Promise<RawSignal[]> {
@@ -204,7 +253,34 @@ export async function fetchNewsSignals(): Promise<RawSignal[]> {
   return batch.signals
 }
 
-export async function fetchNewsBatch(): Promise<NewsBatch> {
+export async function fetchNewsBatch(opts?: {
+  light?: boolean
+}): Promise<NewsBatch> {
+  // Cron gets one source. Parsing every feed in one invoke exceeds the
+  // free-plan 10ms CPU limit.
+  if (opts?.light) {
+    const sources = 2 + NEWS_FEEDS.length
+    const slot = Math.floor(Date.now() / (5 * 60_000)) % sources
+    const primary = await fetchLightSource(slot)
+    if (primary.signals.length) return primary
+    // One other source. Google 503s the worker; failing the whole tick
+    // leaves the board with no new headlines.
+    const bbcSlot = 2 + NEWS_FEEDS.findIndex((u) => u.includes('bbci.co.uk'))
+    const fallbackSlot =
+      bbcSlot >= 2 && slot !== bbcSlot ? bbcSlot : slot === 1 ? -1 : 1
+    if (fallbackSlot < 0) return primary
+    const fallback = await fetchLightSource(fallbackSlot)
+    if (fallback.signals.length) {
+      return {
+        signals: fallback.signals,
+        skipped: primary.error ?? 'primary feed returned 0 items',
+      }
+    }
+    return {
+      signals: [],
+      error: primary.error ?? fallback.error ?? 'News feeds returned 0 items',
+    }
+  }
   // Prefer Worker-reachable JSON sources first — Google RSS often returns empty
   // shells from Cloudflare IPs and burns the request budget.
   const [reddit, hn] = await Promise.all([fetchRedditNews(), fetchHnNews()])

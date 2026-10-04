@@ -21,11 +21,13 @@ export type ChainPassResult = {
  * Launch ingest + rematch with Settings match brain + lifecycle prices.
  * Never throw out of cron — log and return zeros so the trigger stays healthy.
  */
-export async function runChainPass(): Promise<ChainPassResult> {
+export async function runChainPass(opts?: {
+  light?: boolean
+}): Promise<ChainPassResult> {
   try {
     await hydrateMatchContext()
     const [pump, pons] = await Promise.all([
-      fetchPumpfunLaunches().catch((e) => {
+      fetchPumpfunLaunches(opts?.light ? 8 : 40).catch((e) => {
         console.error('[chain] pumpfun failed', e)
         return [] as Awaited<ReturnType<typeof fetchPumpfunLaunches>>
       }),
@@ -34,13 +36,16 @@ export async function runChainPass(): Promise<ChainPassResult> {
         return [] as Awaited<ReturnType<typeof fetchPonsLaunches>>
       }),
     ])
-    const raw = [...pump, ...pons]
+    const raw = opts?.light ? [...pump, ...pons].slice(0, 8) : [...pump, ...pons]
     const saved = raw.length ? await upsertLaunches(raw) : []
-    const linked = await relinkLaunchesToNarratives().catch((e) => {
-      console.error('[chain] relink failed', e)
-      return 0
-    })
-    const life = await runLifecyclePass()
+    // Relink walks every narrative. That alone exceeds the free-plan cron CPU cap.
+    const linked = opts?.light
+      ? 0
+      : await relinkLaunchesToNarratives().catch((e) => {
+          console.error('[chain] relink failed', e)
+          return 0
+        })
+    const life = await runLifecyclePass(opts?.light ? { maxTicks: 4 } : undefined)
 
     return {
       pumpfun: pump.length,

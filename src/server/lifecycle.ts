@@ -15,10 +15,22 @@ function fromAgent(r: Awaited<ReturnType<typeof runChainAgent>>) {
 }
 
 /**
- * Public open-tab cadence (Pulse). Worker cron uses runAgent('chain').
+ * Kept for older open tabs. Chain ingest runs on the cron, not on a page timer.
  */
 export const tickChainPassFn = createServerFn({ method: 'POST' }).handler(
-  async () => fromAgent(await runChainAgent('pulse_refresh')),
+  async () => {
+    const { requireAdminSession } = await import('#/server/auth.server')
+    await requireAdminSession()
+    return {
+      pumpfun: 0,
+      pons: 0,
+      launches: 0,
+      linked: 0,
+      graduated: 0,
+      ticked: 0,
+      dusted: 0,
+    }
+  },
 )
 
 /** Settings: manual Alchemy chain pass (admin only). */

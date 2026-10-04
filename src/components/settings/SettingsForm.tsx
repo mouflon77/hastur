@@ -42,25 +42,25 @@ export function SettingsForm({
       />
       <Field
         label="Dust drawdown %"
-        hint="Percent off ATH required for Dust (AND idle or mcap floor)."
+        hint="A real price this far under its ATH is Dust."
         value={form.dust_drawdown_pct}
         onChange={(v) => setForm((f) => ({ ...f, dust_drawdown_pct: v }))}
       />
       <Field
         label="Dust idle hours"
-        hint="No fresh tick for this many hours counts toward Dust."
+        hint="No real price for this long, after launch, is Dust. The first day is the new-coin window."
         value={form.dust_idle_hours}
         onChange={(v) => setForm((f) => ({ ...f, dust_idle_hours: v }))}
       />
       <Field
         label="Dust max mcap USD"
-        hint="Mcap at or below this counts toward Dust."
+        hint="Kept for the threshold. Dust itself is the drawdown, a day with no real price, or 7 days."
         value={form.dust_max_mcap_usd}
         onChange={(v) => setForm((f) => ({ ...f, dust_max_mcap_usd: v }))}
       />
       <Field
         label="Tick interval minutes"
-        hint="Alchemy chain Cron cadence (wrangler every 15 min)."
+        hint="Stored threshold. The coins cron itself runs every 2 minutes."
         value={form.tick_interval_minutes}
         onChange={(v) => setForm((f) => ({ ...f, tick_interval_minutes: v }))}
       />

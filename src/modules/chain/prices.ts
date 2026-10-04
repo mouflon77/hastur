@@ -64,7 +64,7 @@ export async function fetchLaunchPrices(
           signal: AbortSignal.timeout(15000),
         })
         if (!res.ok) {
-          for (const l of chunk) out.set(l.id, synthesizeStub(l))
+          for (const l of chunk) out.set(l.id, null)
           continue
         }
         const json = (await res.json()) as {
@@ -83,8 +83,8 @@ export async function fetchLaunchPrices(
         }
         for (const l of chunk) {
           const value = byAddr.get(l.address.toLowerCase())
-          if (value == null) {
-            out.set(l.id, synthesizeStub(l))
+          if (value == null || isStubPrice(l.address, value)) {
+            out.set(l.id, null)
           } else {
             out.set(l.id, {
               price_usd: value,
@@ -93,7 +93,7 @@ export async function fetchLaunchPrices(
           }
         }
       } catch {
-        for (const l of chunk) out.set(l.id, synthesizeStub(l))
+        for (const l of chunk) out.set(l.id, null)
       }
     }
   }
@@ -101,12 +101,11 @@ export async function fetchLaunchPrices(
   return out
 }
 
-/** Deterministic stub so lifecycle can demo without live price coverage. */
-function synthesizeStub(launch: Launch): PriceTick | null {
-  if (launch.lifecycle_stage === 'dust') return null
-  const seed = [...launch.address].reduce((n, c) => n + c.charCodeAt(0), 0)
-  const base = (seed % 900) / 1_000_000 + 0.000001
-  return { price_usd: base, mcap_usd: base * 1_000_000_000 }
+/** Old passes stored this stand-in when Alchemy had no price. It never moves, so it cannot show a drop. */
+export function isStubPrice(address: string, price: number): boolean {
+  const seed = [...address].reduce((n, c) => n + c.charCodeAt(0), 0)
+  const stub = (seed % 900) / 1_000_000 + 0.000001
+  return Math.abs(price - stub) < 1e-12
 }
 
 export async function pingChainRpcs(): Promise<{ solana: boolean; robinhood: boolean }> {

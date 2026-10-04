@@ -39,6 +39,9 @@ function mapAdmin(row: Record<string, unknown>): AdminUser {
     created_at: String(row.created_at),
     updated_at: String(row.updated_at),
     created_by: row.created_by == null ? null : String(row.created_by),
+    has_password:
+      typeof row.password_hash === 'string' &&
+      row.password_hash.startsWith('pbkdf2:'),
   }
 }
 
@@ -94,6 +97,7 @@ export async function findAdminByEmail(
       created_at: now,
       updated_at: now,
       created_by: null,
+      has_password: false,
       from_env: true,
     }
   }
@@ -121,6 +125,7 @@ export async function listAdmins(): Promise<AdminUser[]> {
       created_at: now,
       updated_at: now,
       created_by: null,
+      has_password: false,
       from_env: true,
     })
   } else if (envSuper && byEmail.has(envSuper)) {
@@ -208,6 +213,7 @@ export async function upsertAdmin(input: {
     created_at: now,
     updated_at: now,
     created_by: input.createdBy,
+    has_password: false,
   }
 }
 
@@ -226,6 +232,188 @@ export async function deleteAdmin(email: string): Promise<void> {
   await dbRun(db, `DELETE FROM admins WHERE email = ? COLLATE NOCASE`, [
     normalized,
   ])
+}
+
+export async function passwordHashForEmail(
+  email: string,
+): Promise<string | null> {
+  const normalized = normalizeEmail(email)
+  const db = await getDb()
+  if (!db) {
+    const { memoryPasswordHash } = await import('#/data/memory')
+    return memoryPasswordHash(normalized)
+  }
+  const row = await dbFirst<{ password_hash: string | null }>(
+    db,
+    `SELECT password_hash FROM admins WHERE email = ? COLLATE NOCASE`,
+    [normalized],
+  )
+  const hash = row?.password_hash
+  return typeof hash === 'string' && hash.length > 0 ? hash : null
+}
+
+/** Store a personal password. Creates the env-super row if it only lived in env. */
+export async function savePasswordHash(
+  email: string,
+  passwordHash: string,
+): Promise<void> {
+  const normalized = normalizeEmail(email)
+  const admin = await findAdminByEmail(normalized)
+  if (!admin) throw new Error('Email is not on the allowlist')
+  const db = await getDb()
+  const now = nowIso()
+  if (!db) {
+    const { memorySavePasswordHash, memoryUpsertAdmin } = await import(
+      '#/data/memory'
+    )
+    if (admin.from_env && admin.id === 'env-super') {
+      memoryUpsertAdmin({
+        email: normalized,
+        role: 'super',
+        permissions: admin.permissions,
+        createdBy: normalized,
+      })
+    }
+    memorySavePasswordHash(normalized, passwordHash)
+    return
+  }
+  const existing = await dbFirst(
+    db,
+    `SELECT id FROM admins WHERE email = ? COLLATE NOCASE`,
+    [normalized],
+  )
+  if (!existing) {
+    await dbRun(
+      db,
+      `INSERT INTO admins (id, email, role, permissions, password_hash, created_at, updated_at, created_by)
+       VALUES (?, ?, 'super', ?, ?, ?, ?, ?)`,
+      [
+        newId(),
+        normalized,
+        toJson(defaultPermissions('super')),
+        passwordHash,
+        now,
+        now,
+        normalized,
+      ],
+    )
+    return
+  }
+  await dbRun(
+    db,
+    `UPDATE admins SET password_hash = ?, updated_at = ? WHERE email = ? COLLATE NOCASE`,
+    [passwordHash, now, normalized],
+  )
+}
+
+export async function clearPasswordHash(email: string): Promise<void> {
+  const normalized = normalizeEmail(email)
+  const admin = await findAdminByEmail(normalized)
+  if (!admin) throw new Error('Email is not on the allowlist')
+  const db = await getDb()
+  const now = nowIso()
+  if (!db) {
+    const { memorySavePasswordHash, memoryUpsertAdmin } = await import(
+      '#/data/memory'
+    )
+    if (admin.id === 'env-super') {
+      memoryUpsertAdmin({
+        email: normalized,
+        role: 'super',
+        permissions: admin.permissions,
+        createdBy: normalized,
+      })
+    }
+    memorySavePasswordHash(normalized, 'pending:reset')
+    return
+  }
+  const existing = await dbFirst(
+    db,
+    `SELECT id FROM admins WHERE email = ? COLLATE NOCASE`,
+    [normalized],
+  )
+  if (!existing) {
+    await dbRun(
+      db,
+      `INSERT INTO admins (id, email, role, permissions, password_hash, created_at, updated_at, created_by)
+       VALUES (?, ?, 'super', ?, 'pending:reset', ?, ?, ?)`,
+      [
+        newId(),
+        normalized,
+        toJson(defaultPermissions('super')),
+        now,
+        now,
+        normalized,
+      ],
+    )
+    return
+  }
+  await dbRun(
+    db,
+    `UPDATE admins SET password_hash = 'pending:reset', updated_at = ? WHERE email = ? COLLATE NOCASE`,
+    [now, normalized],
+  )
+}
+
+export async function createPasswordReset(email: string): Promise<string> {
+  const normalized = normalizeEmail(email)
+  const admin = await findAdminByEmail(normalized)
+  if (!admin) throw new Error('Email is not on the allowlist')
+  const { hashResetToken, newResetToken } = await import(
+    '#/server/password.server'
+  )
+  const token = newResetToken()
+  const tokenHash = await hashResetToken(token)
+  const expires = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+  const db = await getDb()
+  if (!db) {
+    const { memoryCreatePasswordReset } = await import('#/data/memory')
+    memoryCreatePasswordReset(normalized, tokenHash, expires)
+    return token
+  }
+  await dbRun(db, `DELETE FROM password_resets WHERE email = ? COLLATE NOCASE`, [
+    normalized,
+  ])
+  await dbRun(
+    db,
+    `INSERT INTO password_resets (id, email, token_hash, expires_at, created_at)
+     VALUES (?, ?, ?, ?, ?)`,
+    [newId(), normalized, tokenHash, expires, nowIso()],
+  )
+  return token
+}
+
+export async function emailForResetToken(token: string): Promise<string | null> {
+  const { hashResetToken } = await import('#/server/password.server')
+  const tokenHash = await hashResetToken(token)
+  const db = await getDb()
+  const now = nowIso()
+  if (!db) {
+    const { memoryEmailForResetToken } = await import('#/data/memory')
+    return memoryEmailForResetToken(tokenHash, now)
+  }
+  const row = await dbFirst<{ email: string }>(
+    db,
+    `SELECT email FROM password_resets
+     WHERE token_hash = ? AND expires_at > ?`,
+    [tokenHash, now],
+  )
+  return row ? normalizeEmail(row.email) : null
+}
+
+export async function consumePasswordReset(token: string): Promise<string | null> {
+  const email = await emailForResetToken(token)
+  if (!email) return null
+  const { hashResetToken } = await import('#/server/password.server')
+  const tokenHash = await hashResetToken(token)
+  const db = await getDb()
+  if (!db) {
+    const { memoryConsumePasswordReset } = await import('#/data/memory')
+    memoryConsumePasswordReset(tokenHash)
+    return email
+  }
+  await dbRun(db, `DELETE FROM password_resets WHERE token_hash = ?`, [tokenHash])
+  return email
 }
 
 export function canManageAdmins(user: {
