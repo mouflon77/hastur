@@ -712,7 +712,7 @@ export function NarrativeDetail({
             {overlay.sources.length ? ` (${overlay.sources.join(', ')})` : ''}.
             Δ1h compares the latest point to ~1 hour earlier.
             {fetchLivePrice
-              ? ' Token line is 5-minute high and low from GeckoTerminal, shown as market cap or price, refreshed while this story is open.'
+              ? ' Token line is 5-minute high and low from GeckoTerminal, refreshed while this story is open. MCAP above it is the current market cap.'
               : ''}
           </p>
         ) : null}

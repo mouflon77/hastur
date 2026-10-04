@@ -4,12 +4,12 @@ export type GeckoCandle = { t: number; price_usd: number }
 
 export type GeckoSeries = {
   candles: GeckoCandle[]
-  /** Token units. `price_usd * supply` is market cap. */
-  supply: number | null
+  /** Current USD market cap from Gecko, not a historical series. */
+  mcapUsd: number | null
 }
 
 const CANDLE_MS = 5 * 60_000
-const EMPTY_SERIES: GeckoSeries = { candles: [], supply: null }
+const EMPTY_SERIES: GeckoSeries = { candles: [], mcapUsd: null }
 
 /**
  * 5-minute high/low from GeckoTerminal.
@@ -20,7 +20,7 @@ export async function fetchGeckoCandles(mint: string): Promise<GeckoSeries> {
   if (!isLikelyRealMint(mint, 'solana')) return EMPTY_SERIES
   const pool = await geckoPool(mint)
   if (!pool) return EMPTY_SERIES
-  const supply = pool.supply ?? (await geckoTokenSupply(mint))
+  const mcapUsd = pool.mcapUsd ?? (await geckoTokenMcap(mint))
   const url = new URL(
     `https://api.geckoterminal.com/api/v2/networks/solana/pools/${pool.address}/ohlcv/minute`,
   )
@@ -31,17 +31,17 @@ export async function fetchGeckoCandles(mint: string): Promise<GeckoSeries> {
     headers: { Accept: 'application/json' },
     signal: AbortSignal.timeout(12000),
   })
-  if (!res.ok) return { candles: [], supply }
+  if (!res.ok) return { candles: [], mcapUsd }
   const json = (await res.json()) as {
     data?: { attributes?: { ohlcv_list?: number[][] } }
   }
   return {
     candles: candlesToSamples(json.data?.attributes?.ohlcv_list ?? []),
-    supply,
+    mcapUsd,
   }
 }
 
-type PoolPick = { address: string; supply: number | null }
+type PoolPick = { address: string; mcapUsd: number | null }
 
 async function geckoPool(mint: string): Promise<PoolPick | null> {
   const url = new URL(
@@ -64,7 +64,7 @@ async function geckoPool(mint: string): Promise<PoolPick | null> {
       }
     }>
   }
-  let best: { address: string; usd: number; supply: number | null } | null =
+  let best: { address: string; usd: number; mcapUsd: number | null } | null =
     null
   for (const pool of json.data ?? []) {
     const address = pool.attributes?.address
@@ -74,15 +74,15 @@ async function geckoPool(mint: string): Promise<PoolPick | null> {
       best = {
         address,
         usd,
-        supply: supplyFromCap(pool.attributes),
+        mcapUsd: capUsd(pool.attributes),
       }
     }
   }
-  return best ? { address: best.address, supply: best.supply } : null
+  return best ? { address: best.address, mcapUsd: best.mcapUsd } : null
 }
 
-/** Circulating cap when Gecko has it, otherwise FDV. Both are price × supply. */
-function supplyFromCap(
+/** Circulating cap when Gecko has it, otherwise FDV. */
+function capUsd(
   attrs:
     | {
         base_token_price_usd?: string
@@ -94,24 +94,19 @@ function supplyFromCap(
     | undefined,
 ): number | null {
   if (!attrs) return null
-  const price = Number(attrs.base_token_price_usd ?? attrs.price_usd)
   const mcap = Number(attrs.market_cap_usd)
+  if (Number.isFinite(mcap) && mcap > 0) return mcap
   const fdv = Number(attrs.fdv_usd)
-  const cap =
-    Number.isFinite(mcap) && mcap > 0
-      ? mcap
-      : Number.isFinite(fdv) && fdv > 0
-        ? fdv
-        : null
-  if (Number.isFinite(price) && price > 0 && cap != null) {
-    const supply = cap / price
-    if (Number.isFinite(supply) && supply > 0) return supply
-  }
+  if (Number.isFinite(fdv) && fdv > 0) return fdv
+  const price = Number(attrs.base_token_price_usd ?? attrs.price_usd)
   const listed = Number(attrs.normalized_total_supply)
-  return Number.isFinite(listed) && listed > 0 ? listed : null
+  if (Number.isFinite(price) && price > 0 && Number.isFinite(listed) && listed > 0) {
+    return price * listed
+  }
+  return null
 }
 
-async function geckoTokenSupply(mint: string): Promise<number | null> {
+async function geckoTokenMcap(mint: string): Promise<number | null> {
   const res = await fetch(
     `https://api.geckoterminal.com/api/v2/networks/solana/tokens/${mint}`,
     {
@@ -130,7 +125,7 @@ async function geckoTokenSupply(mint: string): Promise<number | null> {
       }
     }
   }
-  return supplyFromCap(json.data?.attributes)
+  return capUsd(json.data?.attributes)
 }
 
 /** Up candles travel low → high. Down candles travel high → low. */
