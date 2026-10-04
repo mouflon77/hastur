@@ -8,7 +8,7 @@ import {
   getRequest,
   setCookie,
 } from '@tanstack/react-start/server'
-import type { AdminRole, AdminSession } from '#/data/adminTypes'
+import type { AdminRole, AdminSession, SessionRole } from '#/data/adminTypes'
 import { defaultPermissions, parsePermissions } from '#/data/adminTypes'
 import { getServerEnv } from '#/server/env.server'
 
@@ -63,9 +63,15 @@ function jsonToBase64Url(value: unknown): string {
 
 type TokenBody = {
   email: string
-  role: AdminRole
+  role: SessionRole
   permissions: AdminSession['permissions']
   exp: number
+}
+
+function sessionRole(role: string | undefined): SessionRole {
+  if (role === 'super') return 'super'
+  if (role === 'member') return 'member'
+  return 'admin'
 }
 
 function isSecureRequest(): boolean {
@@ -116,11 +122,20 @@ export async function readAdminSession(): Promise<AdminSession | null> {
   const body = base64UrlToJson<TokenBody>(payload)
   if (!body?.email || !body.exp) return null
   if (body.exp < Math.floor(Date.now() / 1000)) return null
-  const role = body.role === 'super' ? 'super' : 'admin'
+  const role = sessionRole(body.role)
+  const permissions =
+    role === 'member'
+      ? parsePermissions({}, 'admin')
+      : parsePermissions(body.permissions, role)
+  if (role === 'member') {
+    for (const key of Object.keys(permissions) as Array<keyof typeof permissions>) {
+      permissions[key] = false
+    }
+  }
   return {
     email: body.email.trim().toLowerCase(),
     role,
-    permissions: parsePermissions(body.permissions, role),
+    permissions,
     has_password: false,
   }
 }

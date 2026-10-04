@@ -72,9 +72,14 @@ export const Route = createFileRoute('/pulse')({
   loader: async () => {
     try {
       const session = await getAdminSessionFn()
-      return { isAdmin: Boolean(session) }
+      const role = session?.role ?? null
+      return {
+        role,
+        isAdmin: role === 'super' || role === 'admin',
+        signedIn: role != null,
+      }
     } catch {
-      return { isAdmin: false }
+      return { role: null, isAdmin: false, signedIn: false }
     }
   },
   head: () => ({
@@ -108,6 +113,7 @@ function PulsePageView() {
   const [board, setBoard] = useState<PulsePage>(() => emptyBoard(view))
   const [coins, setCoins] = useState<CoinRow[]>([])
   const [isAdmin] = useState(data.isAdmin)
+  const [signedIn] = useState(data.signedIn)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   /** Keeps the open story on screen after it leaves the Watching shelf. */
   const [opened, setOpened] = useState<NarrativeCard | null>(null)
@@ -123,7 +129,7 @@ function PulsePageView() {
   const attachLaunch = useServerFn(attachNarrativeLaunchFn)
   const [pending, start] = useTransition()
   const [layout, setLayout] = useState<'feed' | 'board'>(() => {
-    if (!data.isAdmin || typeof localStorage === 'undefined') return 'feed'
+    if (!data.signedIn || typeof localStorage === 'undefined') return 'feed'
     return localStorage.getItem(LAYOUT_KEY) === 'board' ? 'board' : 'feed'
   })
   const [laneNarratives, setLaneNarratives] = useState<NarrativeCard[]>([])
@@ -160,7 +166,7 @@ function PulsePageView() {
     })
     setBoard(next)
     setLoadError(null)
-    if (isAdmin) {
+    if (signedIn) {
       try {
         setCoins(await reloadCoins())
       } catch {
@@ -245,7 +251,7 @@ function PulsePageView() {
   }
 
   useEffect(() => {
-    if (!isAdmin || layout !== 'board' || view === 'watching') return
+    if (!signedIn || layout !== 'board' || view === 'watching') return
     let cancelled = false
     setLanesLoading(true)
     reloadLanes()
@@ -261,7 +267,7 @@ function PulsePageView() {
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAdmin, layout, source, view])
+  }, [signedIn, layout, source, view])
 
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -269,7 +275,7 @@ function PulsePageView() {
       reloadAll().catch(() => {
         /* cron keeps ingesting; the next reload can pick it up */
       })
-      if (isAdmin && layout === 'board' && view !== 'watching') {
+      if (signedIn && layout === 'board' && view !== 'watching') {
         reloadLanes().catch(() => {
           /* next tick */
         })
@@ -277,7 +283,7 @@ function PulsePageView() {
     }, BOARD_RELOAD_MS)
     return () => window.clearInterval(id)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, source, view, isAdmin, layout])
+  }, [page, source, view, signedIn, layout])
 
   useEffect(() => {
     if (!selectedId) return
@@ -354,10 +360,18 @@ function PulsePageView() {
     >
       <main
         className={cn(
-          'mx-auto px-4 py-10 md:px-6 md:py-14',
-          layout === 'board' && isAdmin ? 'max-w-[1440px]' : 'max-w-3xl',
+          'mx-auto px-4 pb-10 md:px-6 md:pb-14',
+          signedIn ? 'pt-0' : 'pt-10 md:pt-14',
+          layout === 'board' && signedIn ? 'max-w-[1440px]' : 'max-w-3xl',
         )}
       >
+        {signedIn ? (
+          <AdminCoinRail
+            coins={coins}
+            onCoinsChange={setCoins}
+            readOnly={!isAdmin}
+          />
+        ) : null}
         <div className="mb-3 inline-flex items-center gap-2 rounded-full border border-white/10 bg-surface/70 px-3.5 py-1.5 text-[11px] font-bold tracking-widest text-brand uppercase shadow-[0_4px_20px_rgba(0,0,0,0.4)] backdrop-blur-xl">
           <span className="relative flex h-2 w-2">
             <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-brand opacity-75" />
@@ -386,17 +400,17 @@ function PulsePageView() {
             </button>
           ) : null}
           <p className="rounded-full border border-white/10 bg-[#0d0e13]/80 px-4 py-2.5 text-xs text-muted-foreground backdrop-blur-md">
-            {isAdmin && layout === 'board'
+            {signedIn && layout === 'board'
               ? `${(view === 'watching' ? narratives : laneNarratives).length} stories`
               : board.total === 0
                 ? '0 stories'
                 : `${from}–${to} of ${board.total} stories`}
-            {isAdmin ? ` · ${coins.length} launches` : ''}
+            {signedIn ? ` · ${coins.length} launches` : ''}
           </p>
           {matchMsg ? (
             <p className="text-xs text-muted-foreground">{matchMsg}</p>
           ) : null}
-          {isAdmin ? (
+          {signedIn ? (
             <button
               type="button"
               aria-pressed={layout === 'board'}
@@ -419,11 +433,7 @@ function PulsePageView() {
           ) : null}
         </div>
 
-        {isAdmin ? (
-          <AdminCoinRail coins={coins} onCoinsChange={setCoins} />
-        ) : null}
-
-        {layout === 'feed' || !isAdmin ? (
+        {layout === 'feed' || !signedIn ? (
         <div className="mb-3 flex flex-wrap gap-2">
           {(
             [
@@ -552,7 +562,7 @@ function PulsePageView() {
           </div>
         ) : null}
 
-        {isAdmin && layout === 'board' ? (
+        {signedIn && layout === 'board' ? (
           <NarrativeBoard
             narratives={view === 'watching' ? narratives : laneNarratives}
             loading={lanesLoading || (view === 'watching' && loadingBoard)}
@@ -664,7 +674,7 @@ function PulsePageView() {
             setLaneNarratives((prev) =>
               prev.map((n) => (n.id === next.id ? next : n)),
             )
-            if (isAdmin) {
+            if (signedIn) {
               start(async () => {
                 try {
                   setCoins(await reloadCoins())

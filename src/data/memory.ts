@@ -60,8 +60,76 @@ const store = {
     token_hash: string
     expires_at: string
   }>,
+  members: [] as Array<{
+    id: string
+    email: string
+    created_at: string
+    created_by: string | null
+  }>,
+  loginCodes: [] as Array<{
+    id: string
+    email: string
+    code_hash: string
+    expires_at: string
+    attempts: number
+    created_at: string
+  }>,
   agentRuns: [] as import('#/modules/agents/types').AgentRunRow[],
   grokStrategies: [] as import('#/modules/agents/types').GrokStrategy[],
+  rssFeeds: [
+    {
+      id: 'rss-google-viral',
+      name: 'Google News · viral & culture',
+      url: 'https://news.google.com/rss/search?q=viral+OR+meme+OR+internet+culture&hl=en-US&gl=US&ceid=US:en',
+      enabled: true,
+      builtin: true,
+      last_checked_at: null as string | null,
+      last_ok: null as boolean | null,
+      last_items: null as number | null,
+      last_error: null as string | null,
+      last_sample: null as string | null,
+      created_at: '2026-01-01T00:00:00.000Z',
+    },
+    {
+      id: 'rss-google-tech',
+      name: 'Google News · technology',
+      url: 'https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=en-US&gl=US&ceid=US:en',
+      enabled: true,
+      builtin: true,
+      last_checked_at: null as string | null,
+      last_ok: null as boolean | null,
+      last_items: null as number | null,
+      last_error: null as string | null,
+      last_sample: null as string | null,
+      created_at: '2026-01-01T00:00:01.000Z',
+    },
+    {
+      id: 'rss-bbc-tech',
+      name: 'BBC Technology',
+      url: 'https://feeds.bbci.co.uk/news/technology/rss.xml',
+      enabled: true,
+      builtin: true,
+      last_checked_at: null as string | null,
+      last_ok: null as boolean | null,
+      last_items: null as number | null,
+      last_error: null as string | null,
+      last_sample: null as string | null,
+      created_at: '2026-01-01T00:00:02.000Z',
+    },
+    {
+      id: 'rss-reddit-culture',
+      name: 'Reddit · r/internetculture',
+      url: 'https://www.reddit.com/r/internetculture/.rss',
+      enabled: true,
+      builtin: true,
+      last_checked_at: null as string | null,
+      last_ok: null as boolean | null,
+      last_items: null as number | null,
+      last_error: null as string | null,
+      last_sample: null as string | null,
+      created_at: '2026-01-01T00:00:03.000Z',
+    },
+  ],
   embeddings: [] as { signal_id: string; model: string; vector: number[] }[],
   frameBaselines: [] as { frame: string; day: string; niche_hits: number }[],
 }
@@ -844,5 +912,111 @@ export function memoryReplaceGrokStrategies(
   }
   if (store.grokStrategies.length > 80) store.grokStrategies.length = 80
   return n
+}
+
+export type MemoryRssFeed = (typeof store.rssFeeds)[number]
+
+export function memoryListRssFeeds(): MemoryRssFeed[] {
+  return store.rssFeeds.map((f) => ({ ...f }))
+}
+
+export function memoryAddRssFeed(name: string, url: string): MemoryRssFeed {
+  if (store.rssFeeds.some((f) => f.url === url)) {
+    throw new Error('That feed is already listed')
+  }
+  const feed: MemoryRssFeed = {
+    id: id(),
+    name,
+    url,
+    enabled: true,
+    builtin: false,
+    last_checked_at: null,
+    last_ok: null,
+    last_items: null,
+    last_error: null,
+    last_sample: null,
+    created_at: new Date().toISOString(),
+  }
+  store.rssFeeds.push(feed)
+  return { ...feed }
+}
+
+export function memorySetRssFeedEnabled(id: string, enabled: boolean) {
+  const feed = store.rssFeeds.find((f) => f.id === id)
+  if (feed) feed.enabled = enabled
+}
+
+export function memoryDeleteRssFeed(id: string) {
+  const feed = store.rssFeeds.find((f) => f.id === id)
+  if (!feed) return
+  if (feed.builtin) {
+    throw new Error('Built-in feeds stay in the list. Turn one off instead.')
+  }
+  store.rssFeeds = store.rssFeeds.filter((f) => f.id !== id)
+}
+
+export function memoryListMembers() {
+  return store.members.map((m) => ({ ...m }))
+}
+
+export function memoryAddMember(email: string, createdBy: string) {
+  const existing = store.members.find((m) => m.email === email)
+  if (existing) return { ...existing }
+  const row = {
+    id: id(),
+    email,
+    created_at: new Date().toISOString(),
+    created_by: createdBy,
+  }
+  store.members.push(row)
+  return { ...row }
+}
+
+export function memoryDeleteMember(email: string) {
+  store.members = store.members.filter((m) => m.email !== email)
+}
+
+export function memoryListLoginCodes(email: string) {
+  return store.loginCodes
+    .filter((c) => c.email === email)
+    .sort((a, b) => b.created_at.localeCompare(a.created_at))
+    .map((c) => ({ ...c }))
+}
+
+export function memoryInsertLoginCode(row: (typeof store.loginCodes)[number]) {
+  store.loginCodes = store.loginCodes.filter((c) => c.email !== row.email)
+  store.loginCodes.unshift({ ...row })
+}
+
+export function memoryUpdateLoginCode(
+  idOrEmail: string,
+  patch: { bump?: boolean; clearEmail?: boolean },
+): number {
+  if (patch.clearEmail) {
+    store.loginCodes = store.loginCodes.filter((c) => c.email !== idOrEmail)
+    return 0
+  }
+  const row = store.loginCodes.find((c) => c.id === idOrEmail)
+  if (!row) return 5
+  if (patch.bump) row.attempts += 1
+  return row.attempts
+}
+
+export function memoryRecordRssProbe(
+  url: string,
+  result: {
+    ok: boolean
+    items: number
+    error: string | null
+    sample: string | null
+  },
+) {
+  const feed = store.rssFeeds.find((f) => f.url === url)
+  if (!feed) return
+  feed.last_checked_at = new Date().toISOString()
+  feed.last_ok = result.ok
+  feed.last_items = result.items
+  feed.last_error = result.error
+  feed.last_sample = result.sample
 }
 

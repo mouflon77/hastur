@@ -53,10 +53,10 @@ export const getWatchedFn = createServerFn({ method: 'GET' })
   )
   .handler(async ({ data }) => getNarrativesByIds(data.ids))
 
-/** Coins board — admin only (hidden from public Pulse). */
+/** Coins board — signed-in admins and members. Matching stays admin-only. */
 export const getCoinsFn = createServerFn({ method: 'GET' }).handler(async () => {
-  const { requireAdminSession } = await import('#/server/auth.server')
-  await requireAdminSession()
+  const { requireSignedInSession } = await import('#/server/auth.server')
+  await requireSignedInSession()
   return getCoinsBoard()
 })
 

@@ -2,15 +2,16 @@ import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useServerFn } from '@tanstack/react-start'
 import { useState, useTransition } from 'react'
 import { z } from 'zod'
-import { AccountPasswordCard } from '#/components/settings/AccountPasswordCard'
 import { AdminLoginPanel } from '#/components/settings/AdminLoginPanel'
 import { AdminUsersPanel } from '#/components/settings/AdminUsersPanel'
+import { MembersPanel } from '#/components/settings/MembersPanel'
 import {
   ActivityLogPanel,
   AgentsPanel,
 } from '#/components/settings/AgentsPanel'
 import { MatchLabPanel } from '#/components/settings/MatchLabPanel'
 import { SettingsForm } from '#/components/settings/SettingsForm'
+import { RssFeedsPanel } from '#/components/settings/RssFeedsPanel'
 import { TikTokApiStatusPanel } from '#/components/settings/TikTokApiStatusPanel'
 import { AppShell } from '#/components/shell/AppShell'
 import type { AdminSession } from '#/data/adminTypes'
@@ -27,7 +28,7 @@ import { cn } from '#/lib/cn'
 
 const settingsSearchSchema = z.object({
   tab: z
-    .enum(['agents', 'matching', 'lifecycle', 'admins', 'api'])
+    .enum(['agents', 'matching', 'lifecycle', 'admins', 'members', 'api', 'rss'])
     .default('agents')
     .catch('agents'),
   reset: z.string().min(10).optional().catch(undefined),
@@ -39,8 +40,9 @@ const TABS: Array<{ id: SettingsTab; label: string; hint: string }> = [
   { id: 'agents', label: 'Agents', hint: 'Run ingest · activity log' },
   { id: 'matching', label: 'Matching', hint: 'Match lab · teach AI' },
   { id: 'lifecycle', label: 'Lifecycle', hint: 'ATH / dust thresholds' },
-  { id: 'admins', label: 'Admins', hint: 'Emails · permissions' },
+  { id: 'members', label: 'Members', hint: 'Admins · members' },
   { id: 'api', label: 'API status', hint: 'TikTok / keys health' },
+  { id: 'rss', label: 'News RSS', hint: 'Feeds · names · links' },
 ]
 
 export const Route = createFileRoute('/settings')({
@@ -48,6 +50,14 @@ export const Route = createFileRoute('/settings')({
   loader: async () => {
     const session = await getAdminSessionFn()
     if (!session) return { session: null as AdminSession | null }
+    if (session.role === 'member') {
+      return {
+        session,
+        settings: null,
+        matchBrain: null,
+        agentRuns: [] as AgentRunRow[],
+      }
+    }
     const [settings, matchBrain, agentRuns] = await Promise.all([
       getSettingsFn(),
       getMatchBrainFn(),
@@ -69,15 +79,16 @@ export const Route = createFileRoute('/settings')({
 
 function SettingsPage() {
   const data = Route.useLoaderData()
-  const { tab } = Route.useSearch()
+  const { tab: tabRaw } = Route.useSearch()
+  const tab = tabRaw === 'admins' ? 'members' : tabRaw
   const navigate = useNavigate({ from: '/settings' })
   const { reset } = Route.useSearch()
   const [session, setSession] = useState<AdminSession | null>(data.session)
   const [settings, setSettings] = useState<LifecycleSettings | null>(
-    data.session ? data.settings! : null,
+    data.session && data.session.role !== 'member' ? data.settings! : null,
   )
   const [matchBrain, setMatchBrain] = useState<MatchBrain | null>(
-    data.session ? data.matchBrain! : null,
+    data.session && data.session.role !== 'member' ? data.matchBrain! : null,
   )
   const [agentRuns, setAgentRuns] = useState<AgentRunRow[]>(
     data.session ? (data.agentRuns ?? []) : [],
@@ -92,6 +103,12 @@ function SettingsPage() {
 
   async function hydrateAfterLogin(next: AdminSession) {
     setSession(next)
+    if (next.role === 'member') {
+      setSettings(null)
+      setMatchBrain(null)
+      setAgentRuns([])
+      return
+    }
     const [s, b, runs] = await Promise.all([
       loadSettings(),
       loadBrain(),
@@ -151,9 +168,16 @@ function SettingsPage() {
               void hydrateAfterLogin(s)
             }}
           />
+        ) : session.role === 'member' ? (
+          <div className="panel mx-auto mt-10 max-w-lg space-y-3 p-6">
+            <h2 className="text-sm font-semibold">Member access</h2>
+            <p className="text-sm text-muted-foreground">
+              Signed in as {session.email}. Members can view coins and the
+              multi-column board on Pulse. Settings stay with admins.
+            </p>
+          </div>
         ) : settings && matchBrain ? (
           <div className="mt-8 space-y-6">
-            <AccountPasswordCard session={session} onUpdated={setSession} />
             <div className="flex flex-wrap gap-2 border-b border-white/8 pb-3">
               {TABS.map((t) => (
                 <button
@@ -213,11 +237,16 @@ function SettingsPage() {
               />
             ) : null}
 
-            {tab === 'admins' ? (
-              <AdminUsersPanel session={session} />
+            {tab === 'members' ? (
+              <div className="space-y-6">
+                <AdminUsersPanel session={session} />
+                <MembersPanel />
+              </div>
             ) : null}
 
             {tab === 'api' ? <TikTokApiStatusPanel /> : null}
+
+            {tab === 'rss' ? <RssFeedsPanel /> : null}
           </div>
         ) : null}
       </main>

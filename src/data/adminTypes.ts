@@ -2,6 +2,9 @@
 
 export type AdminRole = 'super' | 'admin'
 
+/** Signed-in person. Members can view coins and the board. They cannot match. */
+export type SessionRole = AdminRole | 'member'
+
 /** Granular flags — stored now, enforced gradually. */
 export type AdminPermissionKey =
   | 'settings'
@@ -47,7 +50,7 @@ export type AdminUser = {
 
 export type AdminSession = {
   email: string
-  role: AdminRole
+  role: SessionRole
   permissions: AdminPermissions
   /** False until they replace the shared password with their own. */
   has_password: boolean

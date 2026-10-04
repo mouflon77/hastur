@@ -34,6 +34,8 @@ const ENV_KEYS = [
   'SUPER_ADMIN_EMAIL',
   'ADMIN_PASSWORD',
   'ADMIN_SESSION_SECRET',
+  'RESEND_API_KEY',
+  'RESEND_FROM',
 ] as const
 
 const POSTS_CRON = '*/5 * * * *'

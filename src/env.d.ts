@@ -18,6 +18,8 @@ declare namespace Cloudflare {
     SUPER_ADMIN_EMAIL?: string
     ADMIN_PASSWORD?: string
     ADMIN_SESSION_SECRET?: string
+    RESEND_API_KEY?: string
+    RESEND_FROM?: string
   }
 }
 

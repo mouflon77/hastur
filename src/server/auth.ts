@@ -13,6 +13,55 @@ export const getAdminSessionFn = createServerFn({ method: 'GET' }).handler(
   },
 )
 
+export const requestLoginCodeFn = createServerFn({ method: 'POST' })
+  .validator((data: unknown) =>
+    z.object({ email: z.string().email() }).parse(data),
+  )
+  .handler(async ({ data }) => {
+    const { requestLoginCode } = await import('#/server/auth.server')
+    return requestLoginCode(data.email)
+  })
+
+export const verifyLoginCodeFn = createServerFn({ method: 'POST' })
+  .validator((data: unknown) =>
+    z
+      .object({
+        email: z.string().email(),
+        code: z.string().trim().min(6).max(12),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }) => {
+    const { verifyLoginCode } = await import('#/server/auth.server')
+    return verifyLoginCode(data)
+  })
+
+export const listMembersFn = createServerFn({ method: 'GET' }).handler(
+  async () => {
+    const { listMembersForSuper } = await import('#/server/auth.server')
+    return listMembersForSuper()
+  },
+)
+
+export const addMemberFn = createServerFn({ method: 'POST' })
+  .validator((data: unknown) =>
+    z.object({ email: z.string().email() }).parse(data),
+  )
+  .handler(async ({ data }) => {
+    const { addMemberForSuper } = await import('#/server/auth.server')
+    return addMemberForSuper(data.email)
+  })
+
+export const deleteMemberFn = createServerFn({ method: 'POST' })
+  .validator((data: unknown) =>
+    z.object({ email: z.string().email() }).parse(data),
+  )
+  .handler(async ({ data }) => {
+    const { deleteMemberForSuper } = await import('#/server/auth.server')
+    await deleteMemberForSuper(data.email)
+    return { ok: true as const }
+  })
+
 export const loginAdminFn = createServerFn({ method: 'POST' })
   .validator((data: unknown) =>
     z

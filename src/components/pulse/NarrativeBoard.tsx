@@ -6,12 +6,18 @@ import { isDemoLaunch } from '#/modules/index/demoLaunch'
 import { ageLabel } from '#/modules/ingest/trends'
 import type { Launch, NarrativeCard, PostKind } from '#/data/types'
 import { defaultCoverSrc } from '#/lib/postCover'
-import { formatSentiment } from '#/lib/sentiment'
+import {
+  formatSentiment,
+  FRINGE_TIP,
+  R0_TIP,
+  SIGNAL_TIP,
+  VELOCITY_TIP,
+} from '#/lib/sentiment'
 import { cn } from '#/lib/cn'
 
 export type NarrativeLane = 'early' | 'forming' | 'outbreak'
 
-const LANE_PAGE_SIZE = 8
+const LANE_PAGE_SIZE = 6
 
 const LANES: Array<{
   id: NarrativeLane
@@ -60,7 +66,7 @@ function leadLaunch(narrative: NarrativeCard): Launch | null {
 }
 
 function money(usd: number | null): string {
-  if (usd == null || !Number.isFinite(usd) || usd <= 0) return '—'
+  if (usd == null || !Number.isFinite(usd) || usd <= 0) return ''
   if (usd >= 1_000_000_000) return `$${(usd / 1_000_000_000).toFixed(2)}B`
   if (usd >= 1_000_000) return `$${(usd / 1_000_000).toFixed(2)}M`
   if (usd >= 1_000) return `$${(usd / 1_000).toFixed(1)}K`
@@ -179,6 +185,53 @@ export function NarrativeBoard({
   )
 }
 
+const METRIC_TONE = {
+  brand: 'border-brand/35 bg-brand/12 text-brand',
+  cool: 'border-cool/35 bg-cool/12 text-cool',
+  signal: 'border-signal/35 bg-signal/12 text-signal',
+} as const
+
+function MetricCapsule({
+  icon,
+  label,
+  tip,
+  value,
+  tone,
+}: {
+  icon: string
+  label: string
+  tip: string
+  value: string
+  tone: keyof typeof METRIC_TONE
+}) {
+  return (
+    <span
+      title={`${label}. ${tip}`}
+      className={cn(
+        'inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-bold tabular-nums',
+        METRIC_TONE[tone],
+      )}
+    >
+      <span
+        aria-hidden
+        className="inline-block h-3.5 w-3.5 shrink-0 bg-current"
+        style={{
+          WebkitMaskImage: `url(${icon})`,
+          maskImage: `url(${icon})`,
+          WebkitMaskSize: 'contain',
+          maskSize: 'contain',
+          WebkitMaskRepeat: 'no-repeat',
+          maskRepeat: 'no-repeat',
+          WebkitMaskPosition: 'center',
+          maskPosition: 'center',
+        }}
+      />
+      <span className="sr-only">{label}</span>
+      {value}
+    </span>
+  )
+}
+
 function CoverImage({
   kind,
   src,
@@ -216,6 +269,7 @@ function BoardRow({
   const display = launch ? launchDisplayName(launch) : null
   const dust = launch?.lifecycle_stage === 'dust'
   const when = compactAge(narrative.updated_at)
+  const mcap = money(launch?.final_mcap_usd ?? null)
 
   return (
     <button
@@ -244,56 +298,85 @@ function BoardRow({
           : undefined
       }
       className={cn(
-        'panel flex w-full items-center gap-2.5 p-2.5 text-left transition-colors hover:border-white/20',
+        'panel flex w-full flex-col gap-2 p-2.5 text-left transition-colors hover:border-white/20',
         dragOver && 'border-brand/70 bg-brand/10',
       )}
     >
-      <CoverImage
-        kind={narrative.cover?.kind ?? 'news'}
-        src={narrative.cover?.src ?? null}
-        alt=""
-      />
-      <span className="min-w-0 flex-1">
-        <span className="flex items-baseline gap-1.5">
-          <span className="truncate text-[13px] font-semibold tracking-tight">
-            {display ? display.title : narrative.title}
-          </span>
-          {display && !display.unpaired ? (
-            <span
-              className={cn(
-                'shrink-0 font-mono text-[11px] font-bold',
-                dust ? 'text-red-400' : 'text-muted-foreground',
-              )}
-            >
-              ${display.ticker}
+      <span className="flex w-full items-center gap-2.5">
+        <CoverImage
+          kind={narrative.cover?.kind ?? 'news'}
+          src={narrative.cover?.src ?? null}
+          alt=""
+        />
+        <span className="min-w-0 flex-1">
+          <span className="flex items-baseline gap-1.5">
+            <span className="truncate text-[13px] font-semibold tracking-tight">
+              {display ? display.title : narrative.title}
             </span>
-          ) : null}
-          {extra > 1 ? (
-            <span className="shrink-0 text-[10px] font-semibold text-muted-foreground">
-              +{extra - 1}
+            {display && !display.unpaired ? (
+              <span
+                className={cn(
+                  'shrink-0 font-mono text-[11px] font-bold',
+                  dust ? 'text-red-400' : 'text-muted-foreground',
+                )}
+              >
+                ${display.ticker}
+              </span>
+            ) : null}
+            {extra > 1 ? (
+              <span className="shrink-0 text-[10px] font-semibold text-muted-foreground">
+                +{extra - 1}
+              </span>
+            ) : null}
+          </span>
+          <span className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+            <span className="shrink-0 text-signal">{when}</span>
+            {launch ? <VenueLogo venue={launch.venue} size={12} /> : null}
+            <span className="truncate">
+              {display ? narrative.title : 'No matching coin yet'}
             </span>
-          ) : null}
-        </span>
-        <span className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-          <span className="shrink-0 text-signal">{when}</span>
-          {launch ? <VenueLogo venue={launch.venue} size={12} /> : null}
-          <span className="truncate">
-            {display ? narrative.title : 'No matching coin yet'}
           </span>
         </span>
+        {mcap ? (
+          <span
+            className={cn(
+              'shrink-0 text-[13px] font-semibold tabular-nums',
+              dust ? 'text-red-400' : 'text-foreground',
+            )}
+          >
+            {mcap}
+          </span>
+        ) : null}
       </span>
-      <span className="shrink-0 text-right">
-        <span
-          className={cn(
-            'block text-[13px] font-semibold tabular-nums',
-            dust ? 'text-red-400' : 'text-foreground',
-          )}
-        >
-          {money(launch?.final_mcap_usd ?? null)}
-        </span>
-        <span className="block text-[11px] text-muted-foreground tabular-nums">
-          R0 {formatSentiment('r0', narrative.r0)}
-        </span>
+      <span className="flex flex-wrap gap-1">
+        <MetricCapsule
+          icon="/brand/metrics/signal.png"
+          label="Signal"
+          tip={SIGNAL_TIP}
+          value={formatSentiment('signal', narrative.s_conv)}
+          tone="brand"
+        />
+        <MetricCapsule
+          icon="/brand/metrics/fringe.png"
+          label="Fringe"
+          tip={FRINGE_TIP}
+          value={formatSentiment('fringe', narrative.s_fringe)}
+          tone="cool"
+        />
+        <MetricCapsule
+          icon="/brand/metrics/velocity.png"
+          label="Velocity"
+          tip={VELOCITY_TIP}
+          value={formatSentiment('velocity', narrative.v_abn)}
+          tone="signal"
+        />
+        <MetricCapsule
+          icon="/brand/metrics/r0.png"
+          label="R0"
+          tip={R0_TIP}
+          value={formatSentiment('r0', narrative.r0)}
+          tone="brand"
+        />
       </span>
     </button>
   )

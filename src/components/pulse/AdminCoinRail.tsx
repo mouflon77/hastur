@@ -21,9 +21,11 @@ export const HASTUR_LAUNCH_DND = 'application/x-hastur-launch'
 function CoinChip({
   coin,
   onRemoved,
+  readOnly = false,
 }: {
   coin: CoinRow
   onRemoved: (id: string) => void
+  readOnly?: boolean
 }) {
   const remove = useServerFn(deleteLaunchFn)
   const [pending, start] = useTransition()
@@ -35,7 +37,7 @@ function CoinChip({
 
   return (
     <div
-      draggable={!pending}
+      draggable={!pending && !readOnly}
       onDragStart={(e) => {
         e.dataTransfer.setData(HASTUR_LAUNCH_DND, coin.id)
         e.dataTransfer.effectAllowed = 'link'
@@ -48,7 +50,9 @@ function CoinChip({
         pending && 'opacity-50',
       )}
     >
-      <GripVertical className="h-3.5 w-3.5 shrink-0 cursor-grab text-muted-foreground/50 active:cursor-grabbing" />
+      {readOnly ? null : (
+        <GripVertical className="h-3.5 w-3.5 shrink-0 cursor-grab text-muted-foreground/50 active:cursor-grabbing" />
+      )}
       <VenueLogo venue={coin.venue} size={16} />
       {explorer ? (
         <a
@@ -98,6 +102,7 @@ function CoinChip({
         {dust ? 'dust' : matched ? 'matched' : 'open'}
       </span>
       <CopyAddressButton address={coin.address} />
+      {readOnly ? null : (
       <button
         type="button"
         aria-label={`Remove $${ticker}`}
@@ -116,6 +121,7 @@ function CoinChip({
       >
         <X className="h-3.5 w-3.5" />
       </button>
+      )}
     </div>
   )
 }
@@ -127,9 +133,12 @@ function CoinChip({
 export function AdminCoinRail({
   coins,
   onCoinsChange,
+  readOnly = false,
 }: {
   coins: CoinRow[]
   onCoinsChange: (next: CoinRow[]) => void
+  /** Members can see tokens. They cannot add, remove, or drag them. */
+  readOnly?: boolean
 }) {
   const addCa = useServerFn(addLaunchByCaFn)
   const [ca, setCa] = useState('')
@@ -215,10 +224,13 @@ export function AdminCoinRail({
               <p className="text-[11px] font-semibold tracking-wide text-foreground">
                 Launches
               </p>
-              <p className="text-[10px] text-muted-foreground">
-                Stays pinned while you scroll · drag a token onto a narrative
+                <p className="text-[10px] text-muted-foreground">
+                {readOnly
+                  ? 'Stays pinned while you scroll'
+                  : 'Stays pinned while you scroll · drag a token onto a narrative'}
               </p>
             </div>
+            {readOnly ? null : (
             <form
               onSubmit={onAdd}
               className="flex min-w-0 flex-1 items-center gap-1.5 sm:max-w-xs sm:flex-initial"
@@ -238,6 +250,7 @@ export function AdminCoinRail({
                 Add
               </button>
             </form>
+            )}
           </div>
           {msg ? (
             <p className="mb-2 text-[10px] text-muted-foreground">{msg}</p>
@@ -265,6 +278,7 @@ export function AdminCoinRail({
                   <CoinChip
                     key={c.id}
                     coin={c}
+                    readOnly={readOnly}
                     onRemoved={(id) =>
                       onCoinsChange(coins.filter((x) => x.id !== id))
                     }
@@ -284,8 +298,8 @@ export function AdminCoinRail({
           </div>
         </div>
       </div>
-      {/* Keeps page content from sitting under the fixed bar */}
-      <div aria-hidden style={{ height: barH }} className="mb-4 shrink-0" />
+      {/* Clears the fixed bar. It has to be the first thing in the page. */}
+      <div aria-hidden style={{ height: barH }} className="shrink-0" />
     </>
   )
 }

@@ -1,11 +1,27 @@
-import { useEffect, useState } from 'react'
-import { fetchGeckoCandles, type GeckoCandle } from '#/lib/geckoCandles'
+import { useEffect, useState, type ReactNode } from 'react'
+import { fetchGeckoCandles, type GeckoSeries } from '#/lib/geckoCandles'
+import { cn } from '#/lib/cn'
 import type { NarrativeOverlay, OverlayPoint } from '#/modules/index/overlay'
+
+/** Pump.fun mints use a 1B supply when Gecko omits market cap. */
+const PUMP_SUPPLY = 1_000_000_000
+
+type MarketMode = 'mcap' | 'price'
 
 function fmtPrice(n: number) {
   if (n >= 1) return `$${n.toFixed(2)}`
   if (n >= 0.01) return `$${n.toFixed(4)}`
   return `$${n.toExponential(2)}`
+}
+
+function fmtMcap(n: number) {
+  if (!Number.isFinite(n) || n <= 0) return '$0'
+  if (n >= 1_000_000_000) return `$${(n / 1_000_000_000).toFixed(2)}B`
+  if (n >= 1_000_000) {
+    return `$${(n / 1_000_000).toFixed(n >= 10_000_000 ? 1 : 2)}M`
+  }
+  if (n >= 1_000) return `$${(n / 1_000).toFixed(n >= 10_000 ? 0 : 1)}K`
+  return `$${Math.round(n)}`
 }
 
 function fmtAxisCount(n: number) {
@@ -167,6 +183,40 @@ function polyline(
     .join(' ')
 }
 
+function MarketSwitch({
+  mode,
+  onChange,
+}: {
+  mode: MarketMode
+  onChange: (mode: MarketMode) => void
+}) {
+  return (
+    <div className="inline-flex shrink-0 rounded-lg border border-white/25 bg-black p-0.5">
+      {(
+        [
+          ['mcap', 'MCAP'],
+          ['price', 'Price'],
+        ] as const
+      ).map(([id, label]) => (
+        <button
+          key={id}
+          type="button"
+          aria-pressed={mode === id}
+          onClick={() => onChange(id)}
+          className={cn(
+            'rounded-md px-2.5 py-1 text-[11px] font-bold tracking-wide transition-colors',
+            mode === id
+              ? 'bg-cool text-[#07111c]'
+              : 'text-foreground/70 hover:text-foreground',
+          )}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
 function SingleSeriesChart({
   points,
   valueOf,
@@ -175,6 +225,7 @@ function SingleSeriesChart({
   formatY,
   emptyHint,
   yMode = 'fit',
+  headerExtra,
 }: {
   points: OverlayPoint[]
   valueOf: (p: OverlayPoint) => number | null
@@ -183,6 +234,7 @@ function SingleSeriesChart({
   formatY: (n: number) => string
   emptyHint: string
   yMode?: 'fit' | 'log'
+  headerExtra?: ReactNode
 }) {
   const series = points.filter((p) => {
     const v = valueOf(p)
@@ -191,8 +243,13 @@ function SingleSeriesChart({
   })
   if (series.length === 0) {
     return (
-      <div className="rounded-2xl border border-white/8 bg-black/25 px-4 py-10 text-center text-sm text-muted-foreground">
-        {emptyHint}
+      <div className="w-full">
+        {headerExtra ? (
+          <div className="mb-2 flex justify-end">{headerExtra}</div>
+        ) : null}
+        <div className="rounded-2xl border border-white/8 bg-black/25 px-4 py-10 text-center text-sm text-muted-foreground">
+          {emptyHint}
+        </div>
       </div>
     )
   }
@@ -229,13 +286,18 @@ function SingleSeriesChart({
 
   return (
     <div className="w-full">
-      <div className="mb-2 flex items-center gap-1.5 text-xs text-muted-foreground">
-        <span
-          className="h-2 w-2 rounded-full"
-          style={{ backgroundColor: color }}
-        />
-        {label}
-        <span className="ml-auto opacity-70">Scale · {scale}</span>
+      <div className="mb-2 flex items-center justify-between gap-3 text-xs text-muted-foreground">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span
+            className="h-2 w-2 shrink-0 rounded-full"
+            style={{ backgroundColor: color }}
+          />
+          <span className="truncate">{label}</span>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {headerExtra}
+          <span className="opacity-70">Scale · {scale}</span>
+        </div>
       </div>
       <div className="w-full overflow-x-auto">
         <svg
@@ -321,6 +383,43 @@ function SingleSeriesChart({
   )
 }
 
+function TokenMarketChart({
+  points,
+  supply,
+  loading,
+}: {
+  points: OverlayPoint[]
+  supply: number | null
+  loading: boolean
+}) {
+  const [mode, setMode] = useState<MarketMode>('mcap')
+  const mcap = mode === 'mcap'
+  const canScale = supply != null && supply > 0
+  return (
+    <SingleSeriesChart
+      points={points}
+      valueOf={(p) => {
+        const price = p.price_usd
+        if (price == null) return null
+        if (!mcap) return price
+        return canScale ? price * supply : null
+      }}
+      color="#4e95ff"
+      label={mcap ? 'Market cap (USD)' : 'Token price (USD)'}
+      formatY={mcap ? fmtMcap : fmtPrice}
+      yMode="log"
+      headerExtra={<MarketSwitch mode={mode} onChange={setMode} />}
+      emptyHint={
+        loading
+          ? 'Loading market candles…'
+          : mcap && !canScale
+            ? 'Market cap is not available for this mint yet.'
+            : 'No market candles yet for this mint.'
+      }
+    />
+  )
+}
+
 /**
  * Virality / price charts.
  * Admin + coin → side-by-side panels so impressions stay readable.
@@ -341,20 +440,20 @@ export function PriceMentionsChart({
     (overlay.launch.chain === 'solana' || overlay.launch.venue === 'pumpfun')
       ? overlay.launch.address
       : null
-  const [candles, setCandles] = useState<GeckoCandle[] | null>(null)
+  const [market, setMarket] = useState<GeckoSeries | null>(null)
 
   useEffect(() => {
     if (!mint) {
-      setCandles(null)
+      setMarket(null)
       return
     }
     let cancelled = false
     async function load() {
       try {
         const rows = await fetchGeckoCandles(mint!)
-        if (!cancelled) setCandles(rows)
+        if (!cancelled) setMarket(rows)
       } catch {
-        if (!cancelled) setCandles([])
+        if (!cancelled) setMarket({ candles: [], supply: null })
       }
     }
     void load()
@@ -368,11 +467,15 @@ export function PriceMentionsChart({
     }
   }, [mint])
 
-  const pricePoints: OverlayPoint[] = (candles ?? []).map((c) => ({
+  const pricePoints: OverlayPoint[] = (market?.candles ?? []).map((c) => ({
     t: c.t,
     mentions: 0,
     price_usd: c.price_usd,
   }))
+  const supply =
+    market?.supply ??
+    (overlay.launch?.venue === 'pumpfun' ? PUMP_SUPPLY : null)
+  const marketLoading = mint != null && market == null
 
   if (points.length === 0) {
     return (
@@ -421,8 +524,8 @@ export function PriceMentionsChart({
               : 'none'}
         {overlay.isDemo
           ? ' · demo mint'
-          : mint && candles == null
-            ? ' · loading price'
+          : marketLoading
+            ? ' · loading market'
             : pricePoints.length
               ? ' · GeckoTerminal 5m'
               : ' · no market candles'}
@@ -447,18 +550,10 @@ export function PriceMentionsChart({
             />
           </div>
           <div className="rounded-2xl border border-white/8 bg-black/20 p-3">
-            <SingleSeriesChart
+            <TokenMarketChart
               points={pricePoints}
-              valueOf={(p) => p.price_usd}
-              color="#4e95ff"
-              label="Token price (USD)"
-              formatY={fmtPrice}
-              yMode="log"
-              emptyHint={
-                candles == null
-                  ? 'Loading market candles…'
-                  : 'No market candles yet for this mint.'
-              }
+              supply={supply}
+              loading={marketLoading}
             />
           </div>
         </div>
@@ -485,18 +580,10 @@ export function PriceMentionsChart({
       </div>
       {hasPrice ? (
         <div className="mt-3 rounded-2xl border border-white/8 bg-black/20 p-3">
-          <SingleSeriesChart
+          <TokenMarketChart
             points={pricePoints}
-            valueOf={(p) => p.price_usd}
-            color="#4e95ff"
-            label="Token price (USD)"
-            formatY={fmtPrice}
-            yMode="log"
-            emptyHint={
-              candles == null
-                ? 'Loading market candles…'
-                : 'No market candles yet for this mint.'
-            }
+            supply={supply}
+            loading={marketLoading}
           />
         </div>
       ) : null}

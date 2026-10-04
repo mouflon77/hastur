@@ -14,11 +14,21 @@ import {
   savePasswordHash,
   upsertAdmin,
 } from '#/data/queries/admins'
+import { findMemberByEmail } from '#/data/queries/members'
+import {
+  bumpLoginCodeAttempt,
+  deleteLoginCodes,
+  insertLoginCode,
+  latestLoginCode,
+  LOGIN_CODE_MAX_ATTEMPTS,
+  loginCodeSendBlocked,
+} from '#/data/queries/loginCodes'
 import {
   ADMIN_PERMISSION_KEYS,
   type AdminPermissions,
   type AdminRole,
   type AdminSession,
+  type SessionRole,
   normalizeEmail,
 } from '#/data/adminTypes'
 import {
@@ -51,13 +61,20 @@ async function passwordMatches(input: string): Promise<boolean> {
 
 export async function requireAdminSession(): Promise<AdminSession> {
   const session = await readAdminSession()
-  if (!session) throw new Error('Unauthorized')
+  if (!session || session.role === 'member') throw new Error('Unauthorized')
   const admin = await findAdminByEmail(session.email)
   if (!admin) {
     clearAdminSession()
     throw new Error('Unauthorized')
   }
   return sessionFromAdmin(admin)
+}
+
+/** Admin or whitelisted member. */
+export async function requireSignedInSession(): Promise<AdminSession> {
+  const session = await getAdminSession()
+  if (!session) throw new Error('Unauthorized')
+  return session
 }
 
 export async function requireSuperSession(): Promise<AdminSession> {
@@ -71,6 +88,14 @@ export async function requireSuperSession(): Promise<AdminSession> {
 export async function getAdminSession(): Promise<AdminSession | null> {
   const session = await readAdminSession()
   if (!session) return null
+  if (session.role === 'member') {
+    const member = await findMemberByEmail(session.email)
+    if (!member) {
+      clearAdminSession()
+      return null
+    }
+    return session
+  }
   const admin = await findAdminByEmail(session.email)
   if (!admin) {
     clearAdminSession()
@@ -81,6 +106,116 @@ export async function getAdminSession(): Promise<AdminSession | null> {
     ...admin,
     has_password: Boolean(hash?.startsWith('pbkdf2:')),
   })
+}
+
+async function accessRole(email: string): Promise<SessionRole | null> {
+  const admin = await findAdminByEmail(email)
+  if (admin) return admin.role
+  const member = await findMemberByEmail(email)
+  if (member) return 'member'
+  return null
+}
+
+function randomLoginCode(): string {
+  const digits: string[] = []
+  while (digits.length < 8) {
+    const buf = new Uint8Array(16)
+    crypto.getRandomValues(buf)
+    for (const byte of buf) {
+      if (digits.length === 8) break
+      if (byte >= 250) continue
+      digits.push(String(byte % 10))
+    }
+  }
+  return digits.join('')
+}
+
+async function hashLoginCode(email: string, code: string): Promise<string> {
+  const pepper =
+    (await getServerEnv('ADMIN_SESSION_SECRET')) ||
+    (await getServerEnv('ADMIN_PASSWORD')) ||
+    'hastur-dev-insecure-session'
+  const data = new TextEncoder().encode(`${pepper}:${email}:${code}`)
+  const digest = await crypto.subtle.digest('SHA-256', data)
+  return [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+}
+
+function hashesMatch(a: string, b: string): boolean {
+  if (a.length !== b.length) return false
+  let out = 0
+  for (let i = 0; i < a.length; i++) out |= a.charCodeAt(i) ^ b.charCodeAt(i)
+  return out === 0
+}
+
+/** Same reply whether or not the email is allowlisted. */
+export async function requestLoginCode(email: string): Promise<{ ok: true }> {
+  const key = await getServerEnv('RESEND_API_KEY')
+  const from = await getServerEnv('RESEND_FROM')
+  if (!key || !from) throw new Error('Sign-in email is not set up yet')
+  const normalized = normalizeEmail(email)
+  const role = await accessRole(normalized)
+  if (!role) return { ok: true }
+  if (await loginCodeSendBlocked(normalized)) return { ok: true }
+  const code = randomLoginCode()
+  await insertLoginCode(normalized, await hashLoginCode(normalized, code))
+  try {
+    const { sendLoginCodeEmail } = await import('#/server/resend.server')
+    await sendLoginCodeEmail(normalized, code)
+  } catch (err) {
+    await deleteLoginCodes(normalized)
+    throw err
+  }
+  return { ok: true }
+}
+
+export async function verifyLoginCode(input: {
+  email: string
+  code: string
+}): Promise<AdminSession> {
+  const normalized = normalizeEmail(input.email)
+  const code = input.code.replace(/\s/g, '')
+  const role = await accessRole(normalized)
+  const row = await latestLoginCode(normalized)
+  const fail = (): never => {
+    throw new Error('That code is wrong or expired')
+  }
+  if (!role || !row) fail()
+  if (Date.parse(row!.expires_at) < Date.now() || row!.attempts >= LOGIN_CODE_MAX_ATTEMPTS) {
+    await deleteLoginCodes(normalized)
+    fail()
+  }
+  const attempts = await bumpLoginCodeAttempt(row!.id)
+  const expected = row!.code_hash
+  const actual = await hashLoginCode(normalized, code)
+  if (!hashesMatch(expected, actual)) {
+    if (attempts >= LOGIN_CODE_MAX_ATTEMPTS) await deleteLoginCodes(normalized)
+    fail()
+  }
+  await deleteLoginCodes(normalized)
+  if (role === 'member') {
+    const session: AdminSession = {
+      email: normalized,
+      role: 'member',
+      permissions: {
+        settings: false,
+        match_lab: false,
+        lifecycle: false,
+        tiktok_status: false,
+        chain_pass: false,
+        manage_admins: false,
+      },
+      has_password: false,
+    }
+    await issueAdminSession(session)
+    return session
+  }
+  const admin = await findAdminByEmail(normalized)
+  if (!admin) fail()
+  const session = sessionFromAdmin(admin!)
+  await issueAdminSession(session)
+  return session
 }
 
 export async function loginAdmin(input: {
@@ -181,6 +316,27 @@ export async function upsertAdminForSuper(input: {
     permissions,
     createdBy: actor.email,
   })
+}
+
+export async function listMembersForSuper() {
+  await requireSuperSession()
+  const { listMembers } = await import('#/data/queries/members')
+  return listMembers()
+}
+
+export async function addMemberForSuper(email: string) {
+  const actor = await requireSuperSession()
+  const { addMember } = await import('#/data/queries/members')
+  if (await findAdminByEmail(email)) {
+    throw new Error('That email is already an admin')
+  }
+  return addMember(email, actor.email)
+}
+
+export async function deleteMemberForSuper(email: string) {
+  await requireSuperSession()
+  const { deleteMember } = await import('#/data/queries/members')
+  await deleteMember(email)
 }
 
 export async function deleteAdminForSuper(email: string) {

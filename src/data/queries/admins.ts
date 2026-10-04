@@ -417,7 +417,7 @@ export async function consumePasswordReset(token: string): Promise<string | null
 }
 
 export function canManageAdmins(user: {
-  role: AdminRole
+  role: AdminRole | 'member'
   permissions: AdminPermissions
 }): boolean {
   return user.role === 'super' || Boolean(user.permissions.manage_admins)
