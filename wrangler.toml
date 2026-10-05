@@ -5,6 +5,8 @@ compatibility_flags = ["nodejs_compat", "nodejs_compat_populate_process_env"]
 
 [vars]
 APP_NAME = "hastur"
+# Verified Resend sender. The API key stays a Worker secret, not a var.
+RESEND_FROM = "info@frontiertechhub.com"
 
 # D1 — create once, then paste database_id here (see README → Cloudflare setup)
 [[d1_databases]]

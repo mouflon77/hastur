@@ -30,6 +30,14 @@ export async function sendLoginCodeEmail(
     signal: AbortSignal.timeout(12000),
   })
   if (!res.ok) {
+    let detail = ''
+    try {
+      const body = (await res.json()) as { message?: string }
+      if (typeof body.message === 'string') detail = body.message
+    } catch {
+      /* Resend sometimes returns an empty body */
+    }
+    console.error('[resend] send failed', res.status, detail)
     throw new Error('Could not send the sign-in code')
   }
 }
