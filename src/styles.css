@@ -224,9 +224,25 @@
   }
 }
 
+@keyframes coin-arrive {
+  from {
+    opacity: 0;
+    transform: translateX(-18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.coin-arrive {
+  animation: coin-arrive 0.45s ease;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .live-dot,
-  .rise {
+  .rise,
+  .coin-arrive {
     animation: none !important;
   }
 }

@@ -1,6 +1,6 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useServerFn } from '@tanstack/react-start'
-import { Bolt, ChevronLeft, ChevronRight, Columns3 } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Columns3 } from 'lucide-react'
 import { useEffect, useState, useTransition } from 'react'
 import { z } from 'zod'
 import { FeedCard } from '#/components/feed/FeedCard'
@@ -350,9 +350,6 @@ function PulsePageView() {
     })
   }
 
-  const from = board.total === 0 ? 0 : (page - 1) * board.pageSize + 1
-  const to = Math.min(page * board.pageSize, board.total)
-
   return (
     <AppShell
       onRefresh={isAdmin ? onRefresh : undefined}
@@ -372,70 +369,16 @@ function PulsePageView() {
             readOnly={!isAdmin}
           />
         ) : null}
-        <div className="mb-3 inline-flex items-center gap-2 rounded-full border border-white/10 bg-surface/70 px-3.5 py-1.5 text-[11px] font-bold tracking-widest text-brand uppercase shadow-[0_4px_20px_rgba(0,0,0,0.4)] backdrop-blur-xl">
-          <span className="relative flex h-2 w-2">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-brand opacity-75" />
-            <span className="live-dot relative" />
-          </span>
-          <Bolt className="h-3.5 w-3.5" />
-          Live · Signal · Fringe · Velocity
-        </div>
-
         <h1 className="max-w-4xl text-4xl leading-[1.08] font-bold tracking-tight text-foreground md:text-6xl">
           Pulse
         </h1>
-        <p className="mt-4 max-w-2xl text-base leading-relaxed text-muted-foreground md:text-lg">
+        <p className="mt-3 max-w-2xl text-base leading-relaxed text-muted-foreground md:text-lg">
           Early lore worth following — Signal, Fringe, Velocity, and R0.
         </p>
 
-        <div className="mt-8 mb-6 flex flex-wrap items-center gap-3">
-          {isAdmin ? (
-            <button
-              type="button"
-              className="btn-amber"
-              onClick={onRefresh}
-              disabled={pending}
-            >
-              {pending ? 'Syncing…' : 'Refresh'}
-            </button>
-          ) : null}
-          <p className="rounded-full border border-white/10 bg-[#0d0e13]/80 px-4 py-2.5 text-xs text-muted-foreground backdrop-blur-md">
-            {signedIn && layout === 'board'
-              ? `${(view === 'watching' ? narratives : laneNarratives).length} stories`
-              : board.total === 0
-                ? '0 stories'
-                : `${from}–${to} of ${board.total} stories`}
-            {signedIn ? ` · ${coins.length} launches` : ''}
-          </p>
-          {matchMsg ? (
-            <p className="text-xs text-muted-foreground">{matchMsg}</p>
-          ) : null}
-          {signedIn ? (
-            <button
-              type="button"
-              aria-pressed={layout === 'board'}
-              aria-label="Multi-column narrative dashboard"
-              title="Multi-column narrative dashboard"
-              onClick={() => {
-                const next = layout === 'board' ? 'feed' : 'board'
-                setLayout(next)
-                localStorage.setItem(LAYOUT_KEY, next)
-              }}
-              className={cn(
-                'ml-auto inline-flex h-9 w-9 items-center justify-center rounded-full border transition-colors',
-                layout === 'board'
-                  ? 'border-brand/40 bg-brand/15 text-brand'
-                  : 'border-white/10 bg-black/25 text-muted-foreground hover:border-white/20 hover:text-foreground',
-              )}
-            >
-              <Columns3 className="h-4 w-4" />
-            </button>
-          ) : null}
-        </div>
-
-        {layout === 'feed' || !signedIn ? (
-        <div className="mb-3 flex flex-wrap gap-2">
-          {(
+        <div className="mt-4 mb-3 flex flex-wrap items-center gap-2">
+          {layout === 'feed' || !signedIn ? (
+            (
             [
               {
                 id: 'latest' as const,
@@ -489,9 +432,33 @@ function PulsePageView() {
               {t.label}
               <span className="ml-1.5 opacity-70">{t.count}</span>
             </button>
-          ))}
+          ))
+          ) : null}
+          {signedIn ? (
+            <button
+              type="button"
+              aria-pressed={layout === 'board'}
+              aria-label="Multi-column narrative dashboard"
+              title="Multi-column narrative dashboard"
+              onClick={() => {
+                const next = layout === 'board' ? 'feed' : 'board'
+                setLayout(next)
+                localStorage.setItem(LAYOUT_KEY, next)
+              }}
+              className={cn(
+                'inline-flex h-8 w-8 items-center justify-center rounded-full border transition-colors',
+                layout === 'board'
+                  ? 'border-brand/40 bg-brand/15 text-brand'
+                  : 'border-white/10 bg-black/25 text-muted-foreground hover:border-white/20 hover:text-foreground',
+              )}
+            >
+              <Columns3 className="h-4 w-4" />
+            </button>
+          ) : null}
+          {matchMsg ? (
+            <p className="text-xs text-muted-foreground">{matchMsg}</p>
+          ) : null}
         </div>
-        ) : null}
 
         <div className="mb-4 flex flex-wrap gap-2">
           {(

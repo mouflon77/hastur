@@ -2,6 +2,8 @@ import { ChevronLeft, ChevronRight, GripVertical, Plus, X } from 'lucide-react'
 import { useServerFn } from '@tanstack/react-start'
 import {
   useEffect,
+  useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useTransition,
@@ -22,10 +24,13 @@ function CoinChip({
   coin,
   onRemoved,
   readOnly = false,
+  fresh = false,
 }: {
   coin: CoinRow
   onRemoved: (id: string) => void
   readOnly?: boolean
+  /** Arrived in the latest fetch. Clears on the next fetch. */
+  fresh?: boolean
 }) {
   const remove = useServerFn(deleteLaunchFn)
   const [pending, start] = useTransition()
@@ -42,11 +47,13 @@ function CoinChip({
         e.dataTransfer.setData(HASTUR_LAUNCH_DND, coin.id)
         e.dataTransfer.effectAllowed = 'link'
       }}
+      data-coin-id={coin.id}
       className={cn(
         'inline-flex shrink-0 items-center gap-1.5 rounded-full border py-1 pr-1 pl-1.5 text-[11px]',
         dust
           ? 'border-red-500/50 bg-red-500/15'
           : 'border-white/10 bg-black/40',
+        fresh && 'coin-arrive',
         pending && 'opacity-50',
       )}
     >
@@ -78,6 +85,11 @@ function CoinChip({
           ${ticker}
         </span>
       )}
+      {fresh ? (
+        <span className="rounded-full bg-signal/20 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-signal uppercase">
+          new
+        </span>
+      ) : null}
       <span className="whitespace-nowrap text-muted-foreground">
         {ageLabel(coin.launched_at)}
       </span>
@@ -146,7 +158,23 @@ export function AdminCoinRail({
   const [pending, start] = useTransition()
   const scrollerRef = useRef<HTMLDivElement>(null)
   const barRef = useRef<HTMLDivElement>(null)
+  const prevKey = useRef<string | null>(null)
+  const positions = useRef(new Map<string, number>())
   const [barH, setBarH] = useState(112)
+  const [freshIds, setFreshIds] = useState<Set<string>>(() => new Set())
+  const coinKey = coins.map((c) => c.id).join('\0')
+  const ordered = useMemo(() => {
+    const byNewest = [...coins].sort((a, b) => {
+      const dt = Date.parse(b.launched_at) - Date.parse(a.launched_at)
+      if (dt !== 0) return dt
+      return a.id < b.id ? 1 : -1
+    })
+    if (freshIds.size === 0) return byNewest
+    return [
+      ...byNewest.filter((c) => freshIds.has(c.id)),
+      ...byNewest.filter((c) => !freshIds.has(c.id)),
+    ]
+  }, [coins, freshIds])
   const [canLeft, setCanLeft] = useState(false)
   const [canRight, setCanRight] = useState(false)
 
@@ -161,6 +189,44 @@ export function AdminCoinRail({
     setCanLeft(el.scrollLeft > 2)
     setCanRight(max > 2 && el.scrollLeft < max - 2)
   }
+
+  useEffect(() => {
+    const ids = coinKey ? coinKey.split('\0') : []
+    if (prevKey.current == null) {
+      prevKey.current = coinKey
+      return
+    }
+    if (prevKey.current === coinKey) return
+    const prev = new Set(prevKey.current ? prevKey.current.split('\0') : [])
+    prevKey.current = coinKey
+    if (prev.size === 0) return
+    setFreshIds(new Set(ids.filter((id) => !prev.has(id))))
+  }, [coinKey])
+
+  useLayoutEffect(() => {
+    const el = scrollerRef.current
+    if (!el) return
+    const chips = el.querySelectorAll<HTMLElement>('[data-coin-id]')
+    const next = new Map<string, number>()
+    chips.forEach((node) => {
+      const id = node.dataset.coinId
+      if (!id) return
+      const left = node.offsetLeft
+      const prev = positions.current.get(id)
+      if (prev != null && prev !== left) {
+        const dx = prev - left
+        node.style.transition = 'none'
+        node.style.transform = `translateX(${dx}px)`
+        requestAnimationFrame(() => {
+          node.style.transition = 'transform 0.45s ease'
+          node.style.transform = ''
+        })
+      }
+      next.set(id, left)
+    })
+    positions.current = next
+    if (freshIds.size > 0) el.scrollTo({ left: 0, behavior: 'smooth' })
+  }, [coinKey, freshIds])
 
   useEffect(() => {
     syncScroll()
@@ -274,11 +340,12 @@ export function AdminCoinRail({
                   No launches indexed — Refresh Pulse or paste a CA.
                 </p>
               ) : (
-                coins.map((c) => (
+                ordered.map((c) => (
                   <CoinChip
                     key={c.id}
                     coin={c}
                     readOnly={readOnly}
+                    fresh={freshIds.has(c.id)}
                     onRemoved={(id) =>
                       onCoinsChange(coins.filter((x) => x.id !== id))
                     }
