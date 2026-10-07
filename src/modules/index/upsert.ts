@@ -378,7 +378,7 @@ export async function writeClustersFromSignals(
         coinHook: d.coinHook,
         entities: d.entities,
         bodies,
-      }, { useGemini: false })
+      })
     ).map((m) => m.launch)
     const scored = scoreNarrative(d, matched)
     payload.push({
@@ -442,7 +442,8 @@ export async function writeClustersFromSignals(
       await dbRun(
         db,
         `UPDATE narratives SET
-          title = ?, thesis = ?, category = ?, stage = ?,
+          title = ?, thesis = ?, category = ?,
+          stage = CASE WHEN sentiment_band IS NULL THEN ? ELSE stage END,
           attention = ?, gap = ?, velocity = ?,
           lore_score = ?, lore_type = ?, coin_hook = ?, updated_at = ?
          WHERE id = ?`,

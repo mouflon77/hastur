@@ -15,6 +15,7 @@ import {
   SIGNAL_TIP,
   VELOCITY_TIP,
   formatSentiment,
+  stageForBand,
 } from '#/lib/sentiment'
 
 const stageTone = {
@@ -123,10 +124,10 @@ export function FeedCard({
         <span
           className={cn(
             'rounded-full px-2.5 py-0.5 text-[11px] font-bold tracking-wide',
-            stageTone[narrative.stage],
+            stageTone[stageForBand(narrative.sentiment_band) ?? 'early'],
           )}
         >
-          {stageLabel[narrative.stage]}
+          {stageLabel[stageForBand(narrative.sentiment_band) ?? 'early']}
         </span>
         {narrative.sentiment_band === 'outbreak' ? (
           <span className="rounded-full bg-red-500/15 px-2.5 py-0.5 text-[11px] font-bold tracking-wide text-red-400">

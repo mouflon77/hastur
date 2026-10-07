@@ -1,5 +1,4 @@
 import type { Launch, MatchBrain, MatchExample } from '#/data/types'
-import { sameNarrative } from '#/lib/storyLinks'
 import { rankCoinStories, STORY_MATCH_THRESHOLD } from '#/modules/index/narrativeRank'
 import { isDemoLaunch } from '#/modules/index/demoLaunch'
 import {
@@ -178,14 +177,9 @@ function postNamesCoin(launch: Launch, postText: string): boolean {
   )
 }
 
-/** The coin's own post or bio is the same situation as this story. */
-function coinStoryRelates(
-  postText: string,
-  description: string,
-  cosine?: number,
-): boolean {
-  if (cosine != null && cosine < STORY_MATCH_THRESHOLD) return false
-  return sameNarrative(postText, description) || sameNarrative(description, postText)
+/** The coin's own post clears the cosine floor against this story. */
+function coinStoryRelates(cosine?: number): boolean {
+  return cosine != null && cosine >= STORY_MATCH_THRESHOLD
 }
 
 function jaccard(a: string[], b: string[]): number {
@@ -380,31 +374,31 @@ export function scoreLaunchAgainstNarrative(
   }
 
   const described = (launch.description ?? '').trim()
-  const storyRelates = described
-    ? coinStoryRelates(postText, described, storyCosine)
-    : false
-  if (described && !storyRelates) {
+  const named = postNamesCoin(launch, postText)
+  const storyRelates = described ? coinStoryRelates(storyCosine) : false
+  if (described && storyCosine != null && storyCosine < STORY_MATCH_THRESHOLD && !named) {
     return {
       launch,
       score: 0,
-      reasons: ['coin story does not match this post'],
+      reasons: [`coin story ${storyCosine.toFixed(2)} is below ${STORY_MATCH_THRESHOLD}`],
     }
   }
-  if (storyRelates) {
+  if (described && storyCosine == null && !named) {
+    return {
+      launch,
+      score: 0,
+      reasons: ['coin story has no similarity score'],
+    }
+  }
+  if (storyRelates && storyCosine != null) {
     score += 22
-    reasons.push(
-      storyCosine != null && storyCosine >= STORY_MATCH_THRESHOLD
-        ? `coin story matches the post (${storyCosine.toFixed(2)})`
-        : 'coin story matches the post',
-    )
+    reasons.push(`coin story matches the post (${storyCosine.toFixed(2)})`)
   } else if (
-    !postNamesCoin(launch, postText) &&
+    !named &&
     !reasons.some(
       (reason) =>
         reason.startsWith('ALIAS ') ||
         (reason.startsWith('coin hook equals') && !COMMON_TICKER.has(sym)) ||
-        reason.startsWith('hook tokens:') ||
-        reason.startsWith('strong hook token:') ||
         reason.startsWith('entity equals name'),
     )
   ) {
@@ -484,8 +478,8 @@ export function matchLaunchesToNarrative(
 }
 
 /**
- * Rules first, then optional Gemini (when GEMINI_API_KEY + use_gemini).
- * Gemini can promote borderline coins or fill gaps when rules find nothing.
+ * Two steps. Cosine (or an exact name/ticker in the post) decides who may match.
+ * Gemini only confirms that short list. It cannot add a coin the first step dropped.
  */
 export async function matchLaunchesToNarrativeSmart(
   launches: Launch[],
@@ -519,14 +513,26 @@ export async function matchLaunchesToNarrativeSmart(
     storyCosines,
   })
 
-  if (!wantGemini) return rulesStrict
+  const postText = [input.title, input.coinHook ?? '', ...(input.bodies ?? [])]
+    .filter((part) => part.trim().length > 0)
+    .join('\n')
+  const liveOnly =
+    opts?.liveOnly ?? launches.some((l) => !isDemoLaunch(l))
+  const pool = liveOnly ? launches.filter((l) => !isDemoLaunch(l)) : launches
+  const verified = pool.filter((launch) => {
+    const cosine = storyCosines.get(launch.address.toLowerCase())
+    return coinStoryRelates(cosine) || postNamesCoin(launch, postText)
+  })
+  if (!verified.length) return []
+
+  const rulesOnVerified = rulesStrict.filter((match) =>
+    verified.some(
+      (launch) => launch.address.toLowerCase() === match.launch.address.toLowerCase(),
+    ),
+  )
+  if (!wantGemini) return rulesOnVerified
 
   try {
-    const liveOnly =
-      opts?.liveOnly ?? launches.some((l) => !isDemoLaunch(l))
-    const pool = (liveOnly ? launches.filter((l) => !isDemoLaunch(l)) : launches)
-      .slice(0, 40)
-
     const picks = await geminiPickMatches({
       brief: ctx.prompt ?? '',
       loreTitle: input.title,
@@ -540,21 +546,27 @@ export async function matchLaunchesToNarrativeSmart(
         note: e.note,
         understanding: e.understanding,
       })),
-      candidates: pool.map((l) => ({
+      candidates: verified.slice(0, 12).map((l) => ({
         address: l.address,
         symbol: l.symbol,
         name: l.name,
         venue: l.venue,
         story: l.description,
+        cosine: storyCosines.get(l.address.toLowerCase()) ?? null,
       })),
     })
 
-    const byAddr = new Map(pool.map((l) => [l.address.toLowerCase(), l]))
+    const byAddr = new Map(verified.map((l) => [l.address.toLowerCase(), l]))
+    const named = new Set(
+      verified
+        .filter((launch) => postNamesCoin(launch, postText))
+        .map((launch) => launch.address.toLowerCase()),
+    )
     const geminiMatches: LaunchMatch[] = []
     for (const p of picks) {
       const launch = byAddr.get(p.address.toLowerCase())
       if (!launch) continue
-      if (p.score < Math.max(50, minScore)) continue
+      if (p.score < Math.max(60, minScore)) continue
       geminiMatches.push({
         launch,
         score: p.score,
@@ -563,7 +575,11 @@ export async function matchLaunchesToNarrativeSmart(
     }
 
     const merged = new Map<string, LaunchMatch>()
-    for (const m of [...rulesStrict, ...geminiMatches]) {
+    for (const m of rulesOnVerified) {
+      if (!named.has(m.launch.address.toLowerCase())) continue
+      merged.set(m.launch.address.toLowerCase(), m)
+    }
+    for (const m of geminiMatches) {
       const key = m.launch.address.toLowerCase()
       const prev = merged.get(key)
       if (!prev || m.score > prev.score) {
@@ -584,7 +600,7 @@ export async function matchLaunchesToNarrativeSmart(
       .sort((a, b) => b.score - a.score)
       .slice(0, limit)
   } catch {
-    return rulesStrict
+    return rulesOnVerified
   }
 }
 

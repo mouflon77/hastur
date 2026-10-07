@@ -34,7 +34,7 @@ const LANES: Array<{
   {
     id: 'forming',
     label: 'Forming',
-    hint: 'Forming or accelerating, and not an outbreak',
+    hint: 'R0 from 1 to 2. No score means it stays in Early.',
     accent: 'bg-cool',
   },
   {
@@ -45,12 +45,10 @@ const LANES: Array<{
   },
 ]
 
-/** Outbreak wins, so a story sits in one column. */
+/** Column follows the sentiment band. An unscored story stays in Early. */
 export function narrativeLane(narrative: NarrativeCard): NarrativeLane {
   if (narrative.sentiment_band === 'outbreak') return 'outbreak'
-  if (narrative.stage === 'forming' || narrative.stage === 'accelerating') {
-    return 'forming'
-  }
+  if (narrative.sentiment_band === 'endemic') return 'forming'
   return 'early'
 }
 

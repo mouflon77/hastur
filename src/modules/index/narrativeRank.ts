@@ -2,8 +2,11 @@ import { dbAll, dbAllInChunks, dbRun, getDb, nowIso } from '#/data/db'
 import type { Launch } from '#/data/types'
 import { EMBED_MODEL, geminiEmbedBatch, getGeminiKey } from '#/modules/index/gemini'
 
-/** Cosine is not a cross-encoder logit. Related stories sit near here; unrelated ones do not. */
-export const STORY_MATCH_THRESHOLD = 0.72
+/**
+ * Cosine floor for a coin story against the post.
+ * 0.62 is the lowest alignment that still counts. Below 0.60 is noise and is dropped.
+ */
+export const STORY_MATCH_THRESHOLD = 0.62
 
 const EMBED_CAP = 4
 const LOOKUP_CAP = 200
@@ -119,6 +122,21 @@ export async function rankCoinStories(
       described.map((launch) => textHash(launch.description!.trim())),
     )
     const cached = await loadVectors(db, [...new Set([summaryHash, ...hashes])])
+    const missing = described
+      .map((launch, i) => ({ launch, hash: hashes[i]! }))
+      .filter((row) => !cached.has(row.hash))
+      .slice(0, 8)
+    if (missing.length) {
+      const vectors = await geminiEmbedBatch(
+        missing.map((row) => row.launch.description!.trim()),
+      )
+      for (let i = 0; i < missing.length; i++) {
+        const vector = vectors[i]
+        if (!vector?.length) continue
+        await saveVector(db, missing[i]!.hash, vector)
+        cached.set(missing[i]!.hash, vector)
+      }
+    }
     if (!hashes.some((hash) => cached.has(hash))) return []
     let summaryVec = cached.get(summaryHash)
     if (!summaryVec) {

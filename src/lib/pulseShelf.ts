@@ -32,15 +32,16 @@ export function isNarrativeActive(
 }
 
 /**
- * Left the Early column via the sentiment formulas.
- * R0 above 2 is Outbreak. R0 from 1 to 2, or a forming/accelerating stage, is Forming.
+ * Left Early only when the sentiment formulas say so.
+ * Endemic is R0 from 1 to 2 (Forming). Outbreak is R0 above 2.
  */
 export function hasLeftEarly(narrative: {
-  stage?: string | null
   sentiment_band?: string | null
 }): boolean {
-  if (narrative.sentiment_band === 'outbreak') return true
-  return narrative.stage === 'forming' || narrative.stage === 'accelerating'
+  return (
+    narrative.sentiment_band === 'endemic' ||
+    narrative.sentiment_band === 'outbreak'
+  )
 }
 
 /**

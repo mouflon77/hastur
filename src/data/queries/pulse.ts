@@ -18,6 +18,7 @@ import type {
   SignalSource,
 } from '#/data/types'
 import { coverFromSignals } from '#/lib/postCover'
+import { fillMissingSentiment } from '#/modules/index/sentimentPass'
 import {
   hasLeftEarly,
   isNarrativeActive,
@@ -135,6 +136,36 @@ async function getPulseSourceCounts(
   }
 }
 
+/** Write Signal, Fringe, Velocity, and R0 onto stories the page is about to show. */
+async function scoreUnscored(rows: Narrative[]): Promise<void> {
+  const missing = rows.filter((n) => n.r0 == null).map((n) => n.id)
+  if (!missing.length) return
+  const filled = await fillMissingSentiment(missing)
+  const byId = new Map(filled.map((row) => [row.id, row]))
+  for (const row of rows) {
+    const next = byId.get(row.id)
+    if (!next) continue
+    row.s_conv = next.s_conv
+    row.s_fringe = next.s_fringe
+    row.v_abn = next.v_abn
+    row.r0 = next.r0
+    row.bridge = next.bridge
+    row.sentiment_band =
+      next.sentiment_band === 'controlled' ||
+      next.sentiment_band === 'endemic' ||
+      next.sentiment_band === 'outbreak'
+        ? next.sentiment_band
+        : null
+    if (
+      next.stage === 'early' ||
+      next.stage === 'forming' ||
+      next.stage === 'accelerating'
+    ) {
+      row.stage = next.stage
+    }
+  }
+}
+
 function launchedAt(n: { created_at?: string; updated_at: string }): string {
   return n.created_at || n.updated_at
 }
@@ -247,8 +278,8 @@ function sortMemoryForView(all: NarrativeCard[], view: PulseView): NarrativeCard
   )
 }
 
-/** Forming or Outbreak. Early stories are everyone else. */
-const LEFT_EARLY_SQL = `(n.sentiment_band = 'outbreak' OR n.stage IN ('forming', 'accelerating'))`
+/** Forming (R0 1–2) or Outbreak (R0 above 2). A stage label alone does not count. */
+const LEFT_EARLY_SQL = `(n.sentiment_band IN ('endemic', 'outbreak'))`
 
 function ageClauseForView(view: PulseView): string {
   if (view === 'highest' || view === 'latest') {
@@ -525,6 +556,7 @@ export async function getPulsePage(opts?: {
     )
   ).map(mapNarrative)
 
+  await scoreUnscored(rows)
   const narratives = await hydrateNarrativeCards(rows)
   return {
     narratives,
@@ -565,7 +597,9 @@ export async function getNarrativesByIds(ids: string[]): Promise<NarrativeCard[]
     (inSql) => `SELECT * FROM narratives WHERE id IN ${inSql}`,
     unique,
   )
-  const cards = await hydrateNarrativeCards(rows.map(mapNarrative))
+  const mapped = rows.map(mapNarrative)
+  await scoreUnscored(mapped)
+  const cards = await hydrateNarrativeCards(mapped)
   const byId = new Map(cards.map((n) => [n.id, n]))
   return unique
     .map((id) => byId.get(id))
@@ -583,7 +617,9 @@ export async function getNarrativeCard(
     narrativeId,
   ])
   if (!row) return null
-  const cards = await hydrateNarrativeCards([mapNarrative(row)])
+  const mapped = [mapNarrative(row)]
+  await scoreUnscored(mapped)
+  const cards = await hydrateNarrativeCards(mapped)
   return cards[0] ?? null
 }
 

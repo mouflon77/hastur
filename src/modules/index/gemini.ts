@@ -113,6 +113,8 @@ export type GeminiCoinCandidate = {
   venue: string
   /** Description, social post, or bio from the token itself. */
   story?: string | null
+  /** Cosine of this coin's story against the post. Already passed the 0.62 floor, or null when the post names the coin. */
+  cosine?: number | null
 }
 
 export type GeminiMatchPick = {
@@ -159,6 +161,8 @@ export async function geminiPickMatches(input: {
     .map(
       (c) =>
         `- ${c.address} | $${c.symbol} | ${c.name} | ${c.venue}${
+          c.cosine != null ? ` | cosine=${c.cosine.toFixed(2)}` : ''
+        }${
           c.story ? ` | story=${JSON.stringify(c.story.slice(0, 180))}` : ''
         }`,
     )
@@ -189,9 +193,9 @@ Return JSON only:
 }
 
 Rules:
-- Return 0–3 matches. Empty matches[] if none are credible.
-- Prefer exact ticker/name/hook equality. Never spray one coin onto unrelated lore.
-- If a candidate includes story=, that is the token's own description or social post. Match it only when that story is the same situation as the lore.
+- These candidates already passed a cosine floor of 0.62, or the post names the coin. Do not add anyone else. Do not change cosine.
+- Return 0–3 matches. Empty matches[] when the coin is a different situation from the lore.
+- story= is the token's own description. A shared word like viral, news, or coin is not a match.
 - score >= 60 only when a trencher would agree this coin IS that story.
 - address MUST be copied exactly from the candidate list.`
 
