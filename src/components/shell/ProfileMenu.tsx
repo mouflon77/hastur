@@ -2,6 +2,7 @@ import { useNavigate } from '@tanstack/react-router'
 import { useServerFn } from '@tanstack/react-start'
 import { User } from 'lucide-react'
 import { useEffect, useRef, useState, useTransition } from 'react'
+import { BetaTesterBadge } from '#/components/brand/Hastur'
 import type { AdminSession } from '#/data/adminTypes'
 import { parseProfileName } from '#/lib/profileName'
 import { logoutAdminFn, setProfileNameFn } from '#/server/auth'
@@ -55,8 +56,11 @@ export function ProfileMenu({
       </button>
       {open ? (
         <div className="absolute right-0 z-50 mt-2 w-72 rounded-2xl border border-white/10 bg-[#12131a] p-4 shadow-[0_16px_40px_rgba(0,0,0,0.45)]">
-          <p className="truncate text-sm font-semibold">
-            {session.name || session.email}
+          <p className="flex flex-wrap items-center gap-2">
+            <span className="truncate text-sm font-semibold">
+              {session.name || session.email}
+            </span>
+            {session.role === 'member' ? <BetaTesterBadge /> : null}
           </p>
           <p className="mt-0.5 truncate text-xs text-muted-foreground">{session.email}</p>
           {session.role === 'member' ? (

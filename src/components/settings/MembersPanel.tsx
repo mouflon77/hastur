@@ -1,5 +1,6 @@
 import { useServerFn } from '@tanstack/react-start'
 import { useEffect, useState, useTransition } from 'react'
+import { BetaTesterBadge } from '#/components/brand/Hastur'
 import type { MemberUser } from '#/data/queries/members'
 import { addMemberFn, deleteMemberFn, listMembersFn } from '#/server/auth'
 
@@ -46,13 +47,14 @@ export function MembersPanel() {
             key={member.id}
             className="flex items-center justify-between gap-2 rounded-xl border border-white/8 bg-black/25 px-3 py-2.5"
           >
-            <p className="truncate text-sm text-foreground">
+            <p className="flex min-w-0 flex-wrap items-center gap-2 text-sm text-foreground">
               {member.name ? (
                 <span className="font-semibold">{member.name}</span>
               ) : (
                 <span className="text-muted-foreground">no name</span>
               )}
-              <span className="text-muted-foreground"> · {member.email}</span>
+              <span className="truncate text-muted-foreground">{member.email}</span>
+              <BetaTesterBadge />
             </p>
             <button
               type="button"

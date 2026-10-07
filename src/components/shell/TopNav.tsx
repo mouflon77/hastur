@@ -2,7 +2,7 @@ import { Link } from '@tanstack/react-router'
 import { useServerFn } from '@tanstack/react-start'
 import { Menu, RefreshCw, Search, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { HasturLogo } from '#/components/brand/Hastur'
+import { BetaTesterBadge, HasturLogo } from '#/components/brand/Hastur'
 import { ProfileMenu } from '#/components/shell/ProfileMenu'
 import type { AdminSession } from '#/data/adminTypes'
 import { cn } from '#/lib/cn'
@@ -102,7 +102,10 @@ export function TopNav({
           {!ready ? (
             <span className="inline-block h-9 w-9" aria-hidden />
           ) : session ? (
-            <ProfileMenu session={session} onSession={setSession} />
+            <span className="inline-flex items-center gap-2">
+              {session.role === 'member' ? <BetaTesterBadge /> : null}
+              <ProfileMenu session={session} onSession={setSession} />
+            </span>
           ) : (
             <Link
               to="/login"

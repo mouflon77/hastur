@@ -1,5 +1,6 @@
 import { useServerFn } from '@tanstack/react-start'
 import { useEffect, useState, useTransition } from 'react'
+import { BetaTesterBadge } from '#/components/brand/Hastur'
 import type { AccessRequest } from '#/data/queries/accessRequests'
 import { decideEarlyAccessFn, listAccessRequestsFn } from '#/server/auth'
 
@@ -61,7 +62,10 @@ export function AccessRequestsPanel() {
             className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/8 bg-black/25 px-3 py-2.5"
           >
             <div className="min-w-0">
-              <p className="truncate text-sm text-foreground">{row.email}</p>
+              <p className="flex flex-wrap items-center gap-2 truncate text-sm text-foreground">
+                <span className="truncate">{row.email}</span>
+                {row.status === 'approved' ? <BetaTesterBadge /> : null}
+              </p>
               <p className="mt-0.5 text-[11px] text-muted-foreground">
                 {row.status === 'pending'
                   ? `Waiting · ${when(row.created_at)}`
