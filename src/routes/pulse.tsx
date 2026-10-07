@@ -562,7 +562,7 @@ function PulsePageView() {
                 ? view === 'watching'
                   ? 'No stories on your watch list yet. Heart one to keep it here.'
                   : view === 'archived'
-                  ? 'No archived lore — stories that are neither new nor updated in 24h land here.'
+                  ? 'No archived lore. Stories that stay Early past 24 hours, or go quiet for 24 hours, land here.'
                   : view === 'updated'
                     ? 'No older stories refreshed in the last 24h.'
                     : view === 'highest'

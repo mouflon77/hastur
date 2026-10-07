@@ -75,7 +75,12 @@ export function mapNarrative(row: Record<string, unknown>): Narrative {
     id: String(row.id),
     slug: String(row.slug),
     title: String(row.title),
-    thesis: String(row.thesis),
+    thesis: String(row.thesis)
+      .replace(
+        /\s*If other trenchers see this next, the ask is whether the same opportunity is obvious\.?/g,
+        '',
+      )
+      .trim(),
     category: row.category as Narrative['category'],
     stage: row.stage as Narrative['stage'],
     attention: Number(row.attention) || 0,

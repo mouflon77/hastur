@@ -28,7 +28,7 @@ const LANES: Array<{
   {
     id: 'early',
     label: 'Early',
-    hint: 'Stories still early, and not an outbreak',
+    hint: 'First 24 hours. R0 under 1 stays here, then it archives.',
     accent: 'bg-signal',
   },
   {

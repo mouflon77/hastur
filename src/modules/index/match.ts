@@ -8,8 +8,8 @@ import {
 } from '#/modules/index/matchBrief'
 
 /**
- * Tickers that are ordinary words. "see" is in every generated thesis, and
- * "cat" / "home" / "king" show up in headlines that are not about those mints.
+ * Tickers that are ordinary words. "see", "cat", "home", and "king"
+ * show up in headlines that are not about those mints.
  * A coin still matches when its own story is the same situation, or its full
  * name is in the post.
  */

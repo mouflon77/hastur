@@ -30,3 +30,35 @@ export function isNarrativeActive(
 ): boolean {
   return withinWindow(updatedAt, now)
 }
+
+/**
+ * Left the Early column via the sentiment formulas.
+ * R0 above 2 is Outbreak. R0 from 1 to 2, or a forming/accelerating stage, is Forming.
+ */
+export function hasLeftEarly(narrative: {
+  stage?: string | null
+  sentiment_band?: string | null
+}): boolean {
+  if (narrative.sentiment_band === 'outbreak') return true
+  return narrative.stage === 'forming' || narrative.stage === 'accelerating'
+}
+
+/**
+ * Off the live shelves. Quiet for 24h, or still Early after the first 24h.
+ * A later edit does not keep an Early story on the board.
+ */
+export function isNarrativeArchived(
+  narrative: {
+    created_at?: string | null
+    updated_at: string
+    stage?: string | null
+    sentiment_band?: string | null
+  },
+  now = Date.now(),
+): boolean {
+  if (isNarrativeLaunchedRecently(narrative.created_at || narrative.updated_at, now)) {
+    return false
+  }
+  if (!isNarrativeActive(narrative.updated_at, now)) return true
+  return !hasLeftEarly(narrative)
+}

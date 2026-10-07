@@ -139,8 +139,8 @@ export function clusterSignals(signals: Signal[]): ClusterDraft[] {
       : ''
     const thesis =
       group.length === 1 && (top.source === 'x' || top.source === 'youtube')
-        ? `Trending on ${sourceLabel}.${hookLine}`
-        : `${loreTypeLabel(lore.loreType)} forming across ${sourceLabel}.${hookLine} If other trenchers see this next, the ask is whether the same opportunity is obvious.`
+        ? `Trending on ${sourceLabel}.${hookLine}`.trim()
+        : `${loreTypeLabel(lore.loreType)} forming across ${sourceLabel}.${hookLine}`.trim()
 
     const key = subjectKey(top.body)
     drafts.push({

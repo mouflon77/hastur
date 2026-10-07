@@ -19,7 +19,9 @@ import type {
 } from '#/data/types'
 import { coverFromSignals } from '#/lib/postCover'
 import {
+  hasLeftEarly,
   isNarrativeActive,
+  isNarrativeArchived,
   isNarrativeLaunchedRecently,
   pulseActiveCutoffIso,
   type PulseView,
@@ -151,11 +153,7 @@ async function getPulseViewCounts(
       isNarrativeLaunchedRecently(launchedAt(n)),
     ).length
     const refreshed = all.filter((n) => isNarrativeRefreshed(n)).length
-    const archived = all.filter(
-      (n) =>
-        !isNarrativeLaunchedRecently(launchedAt(n)) &&
-        !isNarrativeActive(n.updated_at),
-    ).length
+    const archived = all.filter((n) => isNarrativeArchived(n)).length
     return { latest: firstSeen, updated: refreshed, highest: firstSeen, archived }
   }
 
@@ -180,11 +178,11 @@ async function getPulseViewCounts(
     db,
     `SELECT
        SUM(CASE WHEN COALESCE(n.created_at, n.updated_at) >= ? THEN 1 ELSE 0 END) as latest,
-       SUM(CASE WHEN n.updated_at >= ? AND COALESCE(n.created_at, n.updated_at) < ? THEN 1 ELSE 0 END) as updated,
+       SUM(CASE WHEN n.updated_at >= ? AND COALESCE(n.created_at, n.updated_at) < ? AND ${LEFT_EARLY_SQL} THEN 1 ELSE 0 END) as updated,
        SUM(CASE WHEN COALESCE(n.created_at, n.updated_at) >= ? THEN 1 ELSE 0 END) as first_seen,
        SUM(CASE
          WHEN COALESCE(n.created_at, n.updated_at) < ?
-          AND n.updated_at < ? THEN 1 ELSE 0 END) as archived
+          AND (n.updated_at < ? OR NOT ${LEFT_EARLY_SQL}) THEN 1 ELSE 0 END) as archived
      FROM narratives n
      WHERE n.category != 'sports'
        ${sourceJoin}`,
@@ -249,14 +247,17 @@ function sortMemoryForView(all: NarrativeCard[], view: PulseView): NarrativeCard
   )
 }
 
+/** Forming or Outbreak. Early stories are everyone else. */
+const LEFT_EARLY_SQL = `(n.sentiment_band = 'outbreak' OR n.stage IN ('forming', 'accelerating'))`
+
 function ageClauseForView(view: PulseView): string {
   if (view === 'highest' || view === 'latest') {
     return 'AND COALESCE(n.created_at, n.updated_at) >= ?'
   }
   if (view === 'updated') {
-    return 'AND n.updated_at >= ? AND COALESCE(n.created_at, n.updated_at) < ?'
+    return `AND n.updated_at >= ? AND COALESCE(n.created_at, n.updated_at) < ? AND ${LEFT_EARLY_SQL}`
   }
-  return 'AND COALESCE(n.created_at, n.updated_at) < ? AND n.updated_at < ?'
+  return `AND COALESCE(n.created_at, n.updated_at) < ? AND (n.updated_at < ? OR NOT ${LEFT_EARLY_SQL})`
 }
 
 function ageBindsForView(view: PulseView, cutoff: string): string[] {
@@ -264,24 +265,23 @@ function ageBindsForView(view: PulseView, cutoff: string): string[] {
   return [cutoff]
 }
 
-/** Already on the board, then refreshed inside the 24h window. */
+/** Already on the board, refreshed inside 24h, and no longer Early. */
 function isNarrativeRefreshed(n: {
   created_at?: string
   updated_at: string
+  stage?: string | null
+  sentiment_band?: string | null
 }): boolean {
   return (
     isNarrativeActive(n.updated_at) &&
-    !isNarrativeLaunchedRecently(launchedAt(n))
+    !isNarrativeLaunchedRecently(launchedAt(n)) &&
+    hasLeftEarly(n)
   )
 }
 
 function memoryShelf(all: NarrativeCard[], view: PulseView): NarrativeCard[] {
   if (view === 'archived') {
-    return all.filter(
-      (n) =>
-        !isNarrativeLaunchedRecently(launchedAt(n)) &&
-        !isNarrativeActive(n.updated_at),
-    )
+    return all.filter((n) => isNarrativeArchived(n))
   }
   if (view === 'updated') {
     return all.filter((n) => isNarrativeRefreshed(n))
@@ -404,7 +404,7 @@ async function hydrateNarrativeCards(
  * latest = first seen <24h, newest first
  * updated = first seen earlier, refreshed <24h
  * highest = first-seen window, R0 first (no live price API)
- * archived = neither launched nor updated in 24h.
+ * archived = quiet for 24h, or still Early after the first 24h.
  */
 export async function getPulsePage(opts?: {
   page?: number
@@ -448,11 +448,7 @@ export async function getPulsePage(opts?: {
       isNarrativeLaunchedRecently(launchedAt(n)),
     )
     const refreshed = all.filter((n) => isNarrativeRefreshed(n))
-    const archived = all.filter(
-      (n) =>
-        !isNarrativeLaunchedRecently(launchedAt(n)) &&
-        !isNarrativeActive(n.updated_at),
-    )
+    const archived = all.filter((n) => isNarrativeArchived(n))
     const pool =
       view === 'archived'
         ? archived
