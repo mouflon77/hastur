@@ -121,23 +121,17 @@ async function fetchPonsFromDex(limit: number): Promise<RawLaunch[]> {
 }
 
 async function fetchPonsFromAlchemy(lookbackBlocks: number): Promise<RawLaunch[]> {
-  const url = robinhoodRpcUrl()
+  const url = await robinhoodRpcUrl()
   if (!url) return []
   const latest = await getBlockNumber(url)
   if (latest == null) return []
 
   const from = Math.max(0, latest - lookbackBlocks)
-  const chunk = 2000
-  const logs: Log[] = []
-
-  for (let start = from; start <= latest; start += chunk) {
-    const end = Math.min(latest, start + chunk - 1)
-    const [v1, v2] = await Promise.all([
-      getLogs(url, PONS_V1_FACTORY, PONS_V1_TOKEN_LAUNCHED, start, end),
-      getLogs(url, PONS_V2_FACTORY, PONS_V2_TOKEN_LAUNCHED, start, end),
-    ])
-    logs.push(...v1, ...v2)
-  }
+  const [v1, v2] = await Promise.all([
+    getLogsRanged(url, PONS_V1_FACTORY, PONS_V1_TOKEN_LAUNCHED, from, latest),
+    getLogsRanged(url, PONS_V2_FACTORY, PONS_V2_TOKEN_LAUNCHED, from, latest),
+  ])
+  const logs = [...v1, ...v2]
 
   const out: RawLaunch[] = []
   for (const log of logs.slice(-40)) {
@@ -164,6 +158,12 @@ async function getBlockNumber(url: string): Promise<number | null> {
   return Number.parseInt(hex, 16)
 }
 
+/**
+ * Robinhood / "other chains" on Alchemy cap eth_getLogs ranges
+ * (often 1k–10k blocks). Stay under that and walk the lookback.
+ */
+const LOG_CHUNK_BLOCKS = 1_000
+
 async function getLogs(
   url: string,
   address: string,
@@ -180,6 +180,23 @@ async function getLogs(
     },
   ])
   return result ?? []
+}
+
+async function getLogsRanged(
+  url: string,
+  address: string,
+  topic0: string,
+  fromBlock: number,
+  toBlock: number,
+): Promise<Log[]> {
+  if (toBlock < fromBlock) return []
+  const logs: Log[] = []
+  for (let start = fromBlock; start <= toBlock; start += LOG_CHUNK_BLOCKS) {
+    const end = Math.min(toBlock, start + LOG_CHUNK_BLOCKS - 1)
+    const chunk = await getLogs(url, address, topic0, start, end)
+    logs.push(...chunk)
+  }
+  return logs
 }
 
 async function tokenMeta(
@@ -206,12 +223,12 @@ async function tokenMeta(
 export async function fetchPonsGraduations(
   lookbackBlocks = 12_000,
 ): Promise<string[]> {
-  const url = robinhoodRpcUrl()
+  const url = await robinhoodRpcUrl()
   if (!url) return []
   const latest = await getBlockNumber(url)
   if (latest == null) return []
   const from = Math.max(0, latest - lookbackBlocks)
-  const logs = await getLogs(
+  const logs = await getLogsRanged(
     url,
     PONS_V2_FACTORY,
     PONS_V2_POOL_GRADUATED,

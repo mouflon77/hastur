@@ -1,15 +1,24 @@
-export function getAlchemyKey(): string | null {
-  return process.env.ALCHEMY_API_KEY || null
+/** Resolve Alchemy key from Worker secrets / process.env. Never log the value. */
+export async function getAlchemyKey(): Promise<string | null> {
+  try {
+    const { getServerEnv } = await import('#/server/env.server')
+    const fromEnv = await getServerEnv('ALCHEMY_API_KEY')
+    if (fromEnv) return fromEnv
+  } catch {
+    /* outside Workers request context */
+  }
+  const fallback = process.env.ALCHEMY_API_KEY?.trim()
+  return fallback || null
 }
 
-export function solanaRpcUrl(): string | null {
-  const key = getAlchemyKey()
+export async function solanaRpcUrl(): Promise<string | null> {
+  const key = await getAlchemyKey()
   if (!key) return null
   return `https://solana-mainnet.g.alchemy.com/v2/${key}`
 }
 
-export function robinhoodRpcUrl(): string | null {
-  const key = getAlchemyKey()
+export async function robinhoodRpcUrl(): Promise<string | null> {
+  const key = await getAlchemyKey()
   if (!key) return null
   return `https://robinhood-mainnet.g.alchemy.com/v2/${key}`
 }
@@ -18,21 +27,64 @@ export async function rpcCall<T>(
   url: string,
   method: string,
   params: unknown[],
+  opts?: { retries?: number },
 ): Promise<T | null> {
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-      signal: AbortSignal.timeout(20000),
-    })
-    if (!res.ok) return null
-    const json = (await res.json()) as { result?: T; error?: { message: string } }
-    if (json.error) return null
-    return json.result ?? null
-  } catch {
-    return null
+  const retries = opts?.retries ?? 2
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+        signal: AbortSignal.timeout(20000),
+      })
+      if (res.status === 429 && attempt < retries) {
+        await sleep(400 * 2 ** attempt)
+        continue
+      }
+      if (!res.ok) {
+        console.warn(`[alchemy] ${method} HTTP ${res.status}`)
+        return null
+      }
+      const json = (await res.json()) as {
+        result?: T
+        error?: { code?: number; message?: string }
+      }
+      if (json.error) {
+        const msg = json.error.message ?? ''
+        // Block-range / rate limits sometimes show up as RPC errors.
+        if (
+          attempt < retries &&
+          /rate limit|too many|exceed|block range|response size/i.test(msg)
+        ) {
+          await sleep(400 * 2 ** attempt)
+          continue
+        }
+        console.warn(
+          `[alchemy] ${method} RPC error`,
+          json.error.code ?? '',
+          msg,
+        )
+        return null
+      }
+      return json.result ?? null
+    } catch (err) {
+      if (attempt < retries) {
+        await sleep(400 * 2 ** attempt)
+        continue
+      }
+      console.warn(
+        `[alchemy] ${method} failed`,
+        err instanceof Error ? err.message : err,
+      )
+      return null
+    }
   }
+  return null
+}
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
 export const PUMPFUN_PROGRAM = '6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P'

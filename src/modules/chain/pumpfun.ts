@@ -158,7 +158,7 @@ async function fetchPumpfunFromDex(limit: number): Promise<RawLaunch[]> {
 }
 
 async function fetchPumpfunFromAlchemy(limit: number): Promise<RawLaunch[]> {
-  const url = solanaRpcUrl()
+  const url = await solanaRpcUrl()
   if (!url) return []
 
   // Scan deeper — Creates are sparse among Buy/Sell spam.
@@ -232,7 +232,7 @@ function decodeCreate(tx: Tx): RawLaunch | null {
 export async function fetchPumpfunGraduations(
   knownMints: string[],
 ): Promise<string[]> {
-  const url = solanaRpcUrl()
+  const url = await solanaRpcUrl()
   if (!url || knownMints.length === 0) return []
   const set = new Set(knownMints.map((m) => m.toLowerCase()))
   const sigs = await rpcCall<SignatureInfo[]>(url, 'getSignaturesForAddress', [

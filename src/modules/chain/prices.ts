@@ -32,8 +32,9 @@ export async function fetchLaunchPrices(
   const out = new Map<string, PriceTick | null>()
   if (!launches.length) return out
 
-  const key = getAlchemyKey()
+  const key = await getAlchemyKey()
   if (!key) {
+    console.warn('[alchemy] prices skipped — ALCHEMY_API_KEY missing')
     for (const l of launches) out.set(l.id, null)
     return out
   }
@@ -64,6 +65,7 @@ export async function fetchLaunchPrices(
           signal: AbortSignal.timeout(15000),
         })
         if (!res.ok) {
+          console.warn(`[alchemy] prices HTTP ${res.status} (${network})`)
           for (const l of chunk) out.set(l.id, null)
           continue
         }
@@ -108,12 +110,20 @@ export function isStubPrice(address: string, price: number): boolean {
   return Math.abs(price - stub) < 1e-12
 }
 
-export async function pingChainRpcs(): Promise<{ solana: boolean; robinhood: boolean }> {
-  const sol = solanaRpcUrl()
-  const rh = robinhoodRpcUrl()
+export async function pingChainRpcs(): Promise<{
+  keyPresent: boolean
+  solana: boolean
+  robinhood: boolean
+}> {
+  const key = await getAlchemyKey()
+  if (!key) {
+    return { keyPresent: false, solana: false, robinhood: false }
+  }
+  const sol = await solanaRpcUrl()
+  const rh = await robinhoodRpcUrl()
   const [s, r] = await Promise.all([
     sol ? rpcCall<string>(sol, 'getHealth', []) : Promise.resolve(null),
     rh ? rpcCall<string>(rh, 'eth_blockNumber', []) : Promise.resolve(null),
   ])
-  return { solana: Boolean(s), robinhood: Boolean(r) }
+  return { keyPresent: true, solana: Boolean(s), robinhood: Boolean(r) }
 }
