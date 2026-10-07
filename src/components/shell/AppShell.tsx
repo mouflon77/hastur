@@ -1,5 +1,6 @@
 import { AtmosphereShader } from '#/components/brand/AtmosphereShader'
 import { CookieNotice } from '#/components/shell/CookieNotice'
+import { SiteFooter } from '#/components/shell/SiteFooter'
 import { TopNav } from '#/components/shell/TopNav'
 
 export function AppShell({
@@ -17,6 +18,7 @@ export function AppShell({
       <div className="relative z-10 flex min-h-screen flex-col">
         <TopNav onRefresh={onRefresh} refreshing={refreshing} />
         {children}
+        <SiteFooter />
         <CookieNotice />
       </div>
     </div>
