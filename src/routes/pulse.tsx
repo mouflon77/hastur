@@ -380,9 +380,6 @@ function PulsePageView() {
         <h1 className="max-w-4xl text-4xl leading-[1.08] font-bold tracking-tight text-foreground md:text-6xl">
           Pulse
         </h1>
-        <p className="mt-3 max-w-2xl text-base leading-relaxed text-muted-foreground md:text-lg">
-          Early lore worth following — Signal, Fringe, Velocity, and R0.
-        </p>
         {signedIn ? null : <EarlyAccessForm />}
 
         <div className="mt-4 mb-3 flex flex-wrap items-center gap-2">
@@ -443,33 +440,12 @@ function PulsePageView() {
             </button>
           ))
           ) : null}
-          {signedIn ? (
-            <button
-              type="button"
-              aria-pressed={layout === 'board'}
-              aria-label="Multi-column narrative dashboard"
-              title="Multi-column narrative dashboard"
-              onClick={() => {
-                const next = layout === 'board' ? 'feed' : 'board'
-                setLayout(next)
-                localStorage.setItem(LAYOUT_KEY, next)
-              }}
-              className={cn(
-                'inline-flex h-8 w-8 items-center justify-center rounded-full border transition-colors',
-                layout === 'board'
-                  ? 'border-brand/40 bg-brand/15 text-brand'
-                  : 'border-white/10 bg-black/25 text-muted-foreground hover:border-white/20 hover:text-foreground',
-              )}
-            >
-              <Columns3 className="h-4 w-4" />
-            </button>
-          ) : null}
           {matchMsg ? (
             <p className="text-xs text-muted-foreground">{matchMsg}</p>
           ) : null}
         </div>
 
-        <div className="mb-4 flex flex-wrap gap-2">
+        <div className="mb-4 flex flex-wrap items-center gap-2">
           {(
             [
               {
@@ -513,6 +489,27 @@ function PulsePageView() {
               <span className="ml-1.5 opacity-70">{t.count}</span>
             </button>
           ))}
+          {signedIn ? (
+            <button
+              type="button"
+              aria-pressed={layout === 'board'}
+              aria-label="Multi-column narrative dashboard"
+              title="Multi-column narrative dashboard"
+              onClick={() => {
+                const next = layout === 'board' ? 'feed' : 'board'
+                setLayout(next)
+                localStorage.setItem(LAYOUT_KEY, next)
+              }}
+              className={cn(
+                'ml-auto inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition-colors',
+                layout === 'board'
+                  ? 'border-brand/40 bg-brand/15 text-brand'
+                  : 'border-white/10 bg-black/25 text-muted-foreground hover:border-white/20 hover:text-foreground',
+              )}
+            >
+              <Columns3 className="h-4 w-4" />
+            </button>
+          ) : null}
         </div>
 
         {loadError ? (
