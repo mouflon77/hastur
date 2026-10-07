@@ -6,9 +6,11 @@ import { getAdminSessionFn } from '#/server/auth'
 export const Route = createFileRoute('/login')({
   loader: async () => {
     const session = await getAdminSessionFn()
-    if (session && (session.role !== 'member' || session.name)) {
-      throw redirect({ to: '/pulse' })
+    if (session?.role === 'member') {
+      if (!session.name) return { session }
+      throw redirect({ to: session.onboarded ? '/pulse' : '/onboarding' })
     }
+    if (session) throw redirect({ to: '/pulse' })
     return { session }
   },
   head: () => ({
@@ -32,7 +34,11 @@ function LoginPage() {
       <main className="mx-auto max-w-7xl px-4 py-10 md:px-6 md:py-14">
         <ProfileAuth
           session={session}
-          onDone={() => {
+          onDone={(next) => {
+            if (next.role === 'member' && !next.onboarded) {
+              void navigate({ to: '/onboarding' })
+              return
+            }
             void navigate({ to: '/pulse' })
           }}
         />

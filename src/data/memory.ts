@@ -67,6 +67,12 @@ const store = {
     created_by: string | null
     name: string | null
   }>,
+  onboarding: [] as Array<{
+    member_id: string
+    question_id: string
+    option_id: string
+    updated_at: string
+  }>,
   loginCodes: [] as Array<{
     id: string
     email: string
@@ -985,7 +991,51 @@ export function memorySetMemberName(email: string, name: string) {
 }
 
 export function memoryDeleteMember(email: string) {
+  const member = store.members.find((m) => m.email === email)
   store.members = store.members.filter((m) => m.email !== email)
+  if (member) {
+    store.onboarding = store.onboarding.filter((row) => row.member_id !== member.id)
+  }
+}
+
+export function memoryListOnboarding(memberId: string) {
+  return store.onboarding
+    .filter((row) => row.member_id === memberId)
+    .map((row) => ({ ...row }))
+}
+
+export function memoryUpsertOnboarding(
+  memberId: string,
+  questionId: string,
+  optionId: string,
+) {
+  const updated_at = new Date().toISOString()
+  const existing = store.onboarding.find(
+    (row) => row.member_id === memberId && row.question_id === questionId,
+  )
+  if (existing) {
+    existing.option_id = optionId
+    existing.updated_at = updated_at
+    return
+  }
+  store.onboarding.push({
+    member_id: memberId,
+    question_id: questionId,
+    option_id: optionId,
+    updated_at,
+  })
+}
+
+export function memoryOnboardingCounts() {
+  const counts = new Map<string, number>()
+  for (const row of store.onboarding) {
+    const key = `${row.question_id}\0${row.option_id}`
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  return [...counts.entries()].map(([key, count]) => {
+    const [question_id, option_id] = key.split('\0')
+    return { question_id, option_id, count }
+  })
 }
 
 export function memoryListLoginCodes(email: string) {

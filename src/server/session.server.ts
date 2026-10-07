@@ -141,6 +141,7 @@ export async function readAdminSession(): Promise<AdminSession | null> {
     permissions,
     has_password: false,
     name: name || null,
+    onboarded: role !== 'member',
   }
 }
 
@@ -159,5 +160,6 @@ export function sessionFromAdmin(admin: {
         : admin.permissions,
     has_password: Boolean(admin.has_password),
     name: null,
+    onboarded: true,
   }
 }

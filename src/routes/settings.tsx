@@ -11,6 +11,7 @@ import {
 import { MatchLabPanel } from '#/components/settings/MatchLabPanel'
 import { SettingsForm } from '#/components/settings/SettingsForm'
 import { RssFeedsPanel } from '#/components/settings/RssFeedsPanel'
+import { OnboardingCharts } from '#/components/settings/OnboardingCharts'
 import { TikTokApiStatusPanel } from '#/components/settings/TikTokApiStatusPanel'
 import { AppShell } from '#/components/shell/AppShell'
 import type { AdminSession } from '#/data/adminTypes'
@@ -27,7 +28,7 @@ import { cn } from '#/lib/cn'
 
 const settingsSearchSchema = z.object({
   tab: z
-    .enum(['agents', 'matching', 'lifecycle', 'admins', 'members', 'api', 'rss'])
+    .enum(['agents', 'matching', 'lifecycle', 'admins', 'members', 'onboarding', 'api', 'rss'])
     .default('agents')
     .catch('agents'),
   reset: z.string().min(10).optional().catch(undefined),
@@ -40,6 +41,7 @@ const TABS: Array<{ id: SettingsTab; label: string; hint: string }> = [
   { id: 'matching', label: 'Matching', hint: 'Match lab · teach AI' },
   { id: 'lifecycle', label: 'Lifecycle', hint: 'ATH / dust thresholds' },
   { id: 'members', label: 'Members', hint: 'Admins · members' },
+  { id: 'onboarding', label: 'Onboarding', hint: 'Answer charts' },
   { id: 'api', label: 'API status', hint: 'TikTok / keys health' },
   { id: 'rss', label: 'News RSS', hint: 'Feeds · names · links' },
 ]
@@ -186,6 +188,8 @@ function SettingsPage() {
                 <MembersPanel />
               </div>
             ) : null}
+
+            {tab === 'onboarding' ? <OnboardingCharts /> : null}
 
             {tab === 'api' ? <TikTokApiStatusPanel /> : null}
 

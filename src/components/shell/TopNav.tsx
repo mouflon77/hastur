@@ -1,11 +1,12 @@
-import { Link, useNavigate } from '@tanstack/react-router'
+import { Link } from '@tanstack/react-router'
 import { useServerFn } from '@tanstack/react-start'
 import { Menu, RefreshCw, Search, X } from 'lucide-react'
-import { useEffect, useState, useTransition } from 'react'
+import { useEffect, useState } from 'react'
 import { HasturLogo } from '#/components/brand/Hastur'
+import { ProfileMenu } from '#/components/shell/ProfileMenu'
 import type { AdminSession } from '#/data/adminTypes'
 import { cn } from '#/lib/cn'
-import { getAdminSessionFn, logoutAdminFn } from '#/server/auth'
+import { getAdminSessionFn } from '#/server/auth'
 
 const links = [
   { to: '/pulse', label: 'Pulse' },
@@ -27,9 +28,6 @@ export function TopNav({
   const [session, setSession] = useState<AdminSession | null>(null)
   const [ready, setReady] = useState(false)
   const loadSession = useServerFn(getAdminSessionFn)
-  const logout = useServerFn(logoutAdminFn)
-  const navigate = useNavigate()
-  const [pending, start] = useTransition()
 
   useEffect(() => {
     let cancelled = false
@@ -49,7 +47,6 @@ export function TopNav({
   }, [loadSession])
 
   const navLinks = links.filter((l) => l.to !== '/settings' || isAdmin(session))
-  const label = session?.name || (isAdmin(session) ? session?.email : null)
 
   return (
     <header className="sticky top-0 z-50 h-16 border-b border-white/10 bg-[#0d0e13]/80 shadow-[0_4px_30px_rgba(0,0,0,0.5)] backdrop-blur-xl">
@@ -103,28 +100,9 @@ export function TopNav({
           ) : null}
 
           {!ready ? (
-            <span className="inline-block h-9 w-28" aria-hidden />
-          ) : label ? (
-            <div className="flex items-center gap-2">
-              <span className="max-w-[9rem] truncate text-xs font-semibold text-foreground">
-                {label}
-              </span>
-              <button
-                type="button"
-                className="btn-glass text-xs"
-                disabled={pending}
-                onClick={() =>
-                  start(async () => {
-                    await logout()
-                    setSession(null)
-                    setOpen(false)
-                    void navigate({ to: '/pulse' })
-                  })
-                }
-              >
-                Sign out
-              </button>
-            </div>
+            <span className="inline-block h-9 w-9" aria-hidden />
+          ) : session ? (
+            <ProfileMenu session={session} onSession={setSession} />
           ) : (
             <Link
               to="/login"

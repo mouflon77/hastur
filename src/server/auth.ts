@@ -122,6 +122,34 @@ export const setProfileNameFn = createServerFn({ method: 'POST' })
     return setProfileName(data.name)
   })
 
+export const getMyOnboardingFn = createServerFn({ method: 'GET' }).handler(
+  async () => {
+    const { getMyOnboarding } = await import('#/server/auth.server')
+    return getMyOnboarding()
+  },
+)
+
+export const saveOnboardingAnswerFn = createServerFn({ method: 'POST' })
+  .validator((data: unknown) =>
+    z
+      .object({
+        questionId: z.string().min(1).max(40),
+        optionId: z.string().min(1).max(40),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }) => {
+    const { saveOnboardingAnswer } = await import('#/server/auth.server')
+    return saveOnboardingAnswer(data)
+  })
+
+export const onboardingStatsFn = createServerFn({ method: 'GET' }).handler(
+  async () => {
+    const { onboardingStatsForAdmin } = await import('#/server/auth.server')
+    return onboardingStatsForAdmin()
+  },
+)
+
 export const logoutAdminFn = createServerFn({ method: 'POST' }).handler(
   async () => {
     const { logoutAdmin } = await import('#/server/auth.server')

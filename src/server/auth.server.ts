@@ -22,6 +22,18 @@ import {
 } from '#/data/queries/members'
 import { parseProfileName } from '#/lib/profileName'
 import {
+  isOnboardingComplete,
+  onboardingOption,
+  onboardingStats,
+  type OnboardingAnswers,
+  type OnboardingQuestionStats,
+} from '#/lib/onboarding'
+import {
+  answersForMember,
+  onboardingCounts,
+  upsertOnboardingAnswer,
+} from '#/data/queries/onboarding'
+import {
   bumpLoginCodeAttempt,
   deleteLoginCodes,
   insertLoginCode,
@@ -100,7 +112,12 @@ export async function getAdminSession(): Promise<AdminSession | null> {
       clearAdminSession()
       return null
     }
-    return { ...session, name: member.name }
+    const answers = await answersForMember(member.id)
+    return {
+      ...session,
+      name: member.name,
+      onboarded: isOnboardingComplete(answers),
+    }
   }
   const admin = await findAdminByEmail(session.email)
   if (!admin) {
@@ -114,7 +131,11 @@ export async function getAdminSession(): Promise<AdminSession | null> {
   })
 }
 
-function memberSession(email: string, name: string | null): AdminSession {
+function memberSession(
+  email: string,
+  name: string | null,
+  onboarded: boolean,
+): AdminSession {
   const permissions = Object.fromEntries(
     ADMIN_PERMISSION_KEYS.map((key) => [key, false]),
   ) as AdminPermissions
@@ -124,6 +145,7 @@ function memberSession(email: string, name: string | null): AdminSession {
     permissions,
     has_password: false,
     name,
+    onboarded,
   }
 }
 
@@ -132,16 +154,58 @@ export async function setProfileName(raw: string): Promise<AdminSession> {
   if (session.role !== 'member') {
     throw new Error('Profile names are for signed-up accounts')
   }
-  if (session.name) throw new Error('This account already has a name')
   const name = parseProfileName(raw)
+  if (name.toLowerCase() === session.name?.toLowerCase()) return session
   const taken = await findMemberByName(name)
   if (taken && taken.email !== session.email) {
     throw new Error('That name is already taken')
   }
   await updateMemberName(session.email, name)
-  const next = memberSession(session.email, name)
+  const next = memberSession(session.email, name, session.onboarded)
   await issueAdminSession(next)
   return next
+}
+
+export async function getMyOnboarding(): Promise<OnboardingAnswers> {
+  const session = await requireSignedInSession()
+  if (session.role !== 'member') return {}
+  const member = await findMemberByEmail(session.email)
+  if (!member) return {}
+  return answersForMember(member.id)
+}
+
+export async function saveOnboardingAnswer(input: {
+  questionId: string
+  optionId: string
+}): Promise<AdminSession> {
+  const session = await requireSignedInSession()
+  if (session.role !== 'member') {
+    throw new Error('Onboarding is for signed-up profiles')
+  }
+  const choice = onboardingOption(input.questionId, input.optionId)
+  const member = await findMemberByEmail(session.email)
+  if (!member) throw new Error('Account not found')
+  await upsertOnboardingAnswer(member.id, choice.questionId, choice.optionId)
+  const answers = await answersForMember(member.id)
+  const next = memberSession(
+    session.email,
+    member.name,
+    isOnboardingComplete(answers),
+  )
+  await issueAdminSession(next)
+  return next
+}
+
+export async function onboardingStatsForAdmin(): Promise<OnboardingQuestionStats[]> {
+  await requireAdminSession()
+  const rows = await onboardingCounts()
+  return onboardingStats(
+    rows.map((row) => ({
+      question_id: row.question_id,
+      option_id: row.option_id,
+      count: Number(row.count) || 0,
+    })),
+  )
 }
 
 async function accessRole(email: string): Promise<SessionRole | null> {
@@ -234,7 +298,12 @@ export async function verifyLoginCode(input: {
   }
   if (role === 'member') {
     const member = await findMemberByEmail(normalized)
-    const session = memberSession(normalized, member?.name ?? null)
+    const answers = member ? await answersForMember(member.id) : {}
+    const session = memberSession(
+      normalized,
+      member?.name ?? null,
+      isOnboardingComplete(answers),
+    )
     await issueAdminSession(session)
     return session
   }

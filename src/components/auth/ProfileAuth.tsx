@@ -13,7 +13,7 @@ export function ProfileAuth({
   onDone,
 }: {
   session: AdminSession | null
-  onDone: () => void
+  onDone: (session: AdminSession) => void
 }) {
   const requestCode = useServerFn(requestLoginCodeFn)
   const verifyCode = useServerFn(verifyLoginCodeFn)
@@ -35,8 +35,8 @@ export function ProfileAuth({
         </h1>
         <p className="mt-1.5 text-sm text-muted-foreground">
           {naming
-            ? 'This name is public on your profile. No spaces, under 20 characters, and it has to be unique.'
-            : 'Enter your email and we will send a one-time code. New accounts pick a name after that.'}
+            ? 'This name is public on your profile. No spaces, under 20 characters, and it has to be unique. A few questions come next.'
+            : 'Enter your email and we will send a one-time code. New accounts pick a name, then answer a few questions.'}
         </p>
       </div>
 
@@ -49,8 +49,8 @@ export function ProfileAuth({
             start(async () => {
               try {
                 parseProfileName(name)
-                await saveName({ data: { name } })
-                onDone()
+                const next = await saveName({ data: { name } })
+                onDone(next)
               } catch (err) {
                 setError(err instanceof Error ? err.message : 'Could not save that name')
               }
@@ -93,7 +93,7 @@ export function ProfileAuth({
                   setNaming(true)
                   return
                 }
-                onDone()
+                onDone(next)
               } catch (err) {
                 setError(err instanceof Error ? err.message : 'Sign-in failed')
               }

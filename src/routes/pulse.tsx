@@ -79,6 +79,9 @@ export const Route = createFileRoute('/pulse')({
     if (session?.role === 'member' && !session.name) {
       throw redirect({ to: '/login' })
     }
+    if (session?.role === 'member' && !session.onboarded) {
+      throw redirect({ to: '/onboarding' })
+    }
     const role = session?.role ?? null
     return {
       role,
