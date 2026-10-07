@@ -8,12 +8,27 @@ import type { RawLaunch } from '#/data/types'
 type SignatureInfo = { signature: string; blockTime?: number | null }
 type Tx = {
   blockTime?: number | null
-  meta?: { logMessages?: string[] | null; err?: unknown }
+  meta?: {
+    logMessages?: string[] | null
+    err?: unknown
+    loadedAddresses?: {
+      writable?: string[] | null
+      readonly?: string[] | null
+    } | null
+  }
   transaction?: {
     message?: {
       accountKeys?: Array<string | { pubkey: string }>
+      staticAccountKeys?: string[]
     }
   }
+}
+
+/** v0 and v1 versioned transactions. 0 rejects the version-1 creates in the logs. */
+const TX_READ = {
+  encoding: 'jsonParsed' as const,
+  maxSupportedTransactionVersion: 1,
+  commitment: 'confirmed' as const,
 }
 
 type DexPair = {
@@ -27,6 +42,18 @@ type DexPair = {
 
 function pubkeyOf(k: string | { pubkey: string }) {
   return typeof k === 'string' ? k : k.pubkey
+}
+
+function accountKeysOf(tx: Tx): string[] {
+  const message = tx.transaction?.message
+  const direct = (message?.accountKeys ?? []).map(pubkeyOf).filter(Boolean)
+  if (direct.length) return direct
+  const loaded = tx.meta?.loadedAddresses
+  return [
+    ...(message?.staticAccountKeys ?? []),
+    ...(loaded?.writable ?? []),
+    ...(loaded?.readonly ?? []),
+  ]
 }
 
 /**
@@ -145,14 +172,7 @@ async function fetchPumpfunFromAlchemy(limit: number): Promise<RawLaunch[]> {
   const seen = new Set<string>()
   for (const s of sigs) {
     if (launches.length >= limit) break
-    const tx = await rpcCall<Tx>(url, 'getTransaction', [
-      s.signature,
-      {
-        encoding: 'json',
-        maxSupportedTransactionVersion: 0,
-        commitment: 'confirmed',
-      },
-    ])
+    const tx = await rpcCall<Tx>(url, 'getTransaction', [s.signature, TX_READ])
     if (!tx || tx.meta?.err) continue
     const decoded = decodeCreate(tx)
     if (!decoded) continue
@@ -173,7 +193,7 @@ function decodeCreate(tx: Tx): RawLaunch | null {
     /Instruction:\s*create_v2\b/i.test(join)
   if (!isCreate) return null
 
-  const keys = (tx.transaction?.message?.accountKeys ?? []).map(pubkeyOf)
+  const keys = accountKeysOf(tx)
   // Create account layout: mint is typically the first writable non-program key.
   // Prefer addresses that look like pump mints (suffix "pump") when present.
   const mint =
@@ -222,13 +242,10 @@ export async function fetchPumpfunGraduations(
   if (!sigs) return []
   const graduated: string[] = []
   for (const s of sigs.slice(0, 20)) {
-    const tx = await rpcCall<Tx>(url, 'getTransaction', [
-      s.signature,
-      { encoding: 'json', maxSupportedTransactionVersion: 0 },
-    ])
+    const tx = await rpcCall<Tx>(url, 'getTransaction', [s.signature, TX_READ])
     const logs = tx?.meta?.logMessages?.join('\n') ?? ''
     if (!/migrat|graduate|complete/i.test(logs)) continue
-    const keys = (tx?.transaction?.message?.accountKeys ?? []).map(pubkeyOf)
+    const keys = tx ? accountKeysOf(tx) : []
     for (const k of keys) {
       if (set.has(k.toLowerCase())) graduated.push(k)
     }

@@ -113,6 +113,15 @@ export const resetLinkForSuperFn = createServerFn({ method: 'POST' })
     return resetLinkForSuper(data.email)
   })
 
+export const setProfileNameFn = createServerFn({ method: 'POST' })
+  .validator((data: unknown) =>
+    z.object({ name: z.string().min(1).max(40) }).parse(data),
+  )
+  .handler(async ({ data }) => {
+    const { setProfileName } = await import('#/server/auth.server')
+    return setProfileName(data.name)
+  })
+
 export const logoutAdminFn = createServerFn({ method: 'POST' }).handler(
   async () => {
     const { logoutAdmin } = await import('#/server/auth.server')

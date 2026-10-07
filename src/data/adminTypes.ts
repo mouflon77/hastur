@@ -54,6 +54,8 @@ export type AdminSession = {
   permissions: AdminPermissions
   /** False until they replace the shared password with their own. */
   has_password: boolean
+  /** Public profile name. Members set this once after signup. */
+  name: string | null
 }
 
 export function defaultPermissions(role: AdminRole): AdminPermissions {

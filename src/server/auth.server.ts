@@ -14,7 +14,13 @@ import {
   savePasswordHash,
   upsertAdmin,
 } from '#/data/queries/admins'
-import { findMemberByEmail } from '#/data/queries/members'
+import {
+  addMember,
+  findMemberByEmail,
+  findMemberByName,
+  updateMemberName,
+} from '#/data/queries/members'
+import { parseProfileName } from '#/lib/profileName'
 import {
   bumpLoginCodeAttempt,
   deleteLoginCodes,
@@ -94,7 +100,7 @@ export async function getAdminSession(): Promise<AdminSession | null> {
       clearAdminSession()
       return null
     }
-    return session
+    return { ...session, name: member.name }
   }
   const admin = await findAdminByEmail(session.email)
   if (!admin) {
@@ -106,6 +112,36 @@ export async function getAdminSession(): Promise<AdminSession | null> {
     ...admin,
     has_password: Boolean(hash?.startsWith('pbkdf2:')),
   })
+}
+
+function memberSession(email: string, name: string | null): AdminSession {
+  const permissions = Object.fromEntries(
+    ADMIN_PERMISSION_KEYS.map((key) => [key, false]),
+  ) as AdminPermissions
+  return {
+    email,
+    role: 'member',
+    permissions,
+    has_password: false,
+    name,
+  }
+}
+
+export async function setProfileName(raw: string): Promise<AdminSession> {
+  const session = await requireSignedInSession()
+  if (session.role !== 'member') {
+    throw new Error('Profile names are for signed-up accounts')
+  }
+  if (session.name) throw new Error('This account already has a name')
+  const name = parseProfileName(raw)
+  const taken = await findMemberByName(name)
+  if (taken && taken.email !== session.email) {
+    throw new Error('That name is already taken')
+  }
+  await updateMemberName(session.email, name)
+  const next = memberSession(session.email, name)
+  await issueAdminSession(next)
+  return next
 }
 
 async function accessRole(email: string): Promise<SessionRole | null> {
@@ -149,14 +185,12 @@ function hashesMatch(a: string, b: string): boolean {
   return out === 0
 }
 
-/** Same reply whether or not the email is allowlisted. */
+/** Anyone with an email can request a code. Admins and new profiles share this path. */
 export async function requestLoginCode(email: string): Promise<{ ok: true }> {
   const key = await getServerEnv('RESEND_API_KEY')
   const from = await getServerEnv('RESEND_FROM')
   if (!key || !from) throw new Error('Sign-in email is not set up yet')
   const normalized = normalizeEmail(email)
-  const role = await accessRole(normalized)
-  if (!role) return { ok: true }
   if (await loginCodeSendBlocked(normalized)) return { ok: true }
   const code = randomLoginCode()
   await insertLoginCode(normalized, await hashLoginCode(normalized, code))
@@ -176,12 +210,11 @@ export async function verifyLoginCode(input: {
 }): Promise<AdminSession> {
   const normalized = normalizeEmail(input.email)
   const code = input.code.replace(/\s/g, '')
-  const role = await accessRole(normalized)
   const row = await latestLoginCode(normalized)
   const fail = (): never => {
     throw new Error('That code is wrong or expired')
   }
-  if (!role || !row) fail()
+  if (!row) fail()
   if (Date.parse(row!.expires_at) < Date.now() || row!.attempts >= LOGIN_CODE_MAX_ATTEMPTS) {
     await deleteLoginCodes(normalized)
     fail()
@@ -194,20 +227,14 @@ export async function verifyLoginCode(input: {
     fail()
   }
   await deleteLoginCodes(normalized)
+  let role = await accessRole(normalized)
+  if (!role) {
+    await addMember(normalized, 'signup')
+    role = 'member'
+  }
   if (role === 'member') {
-    const session: AdminSession = {
-      email: normalized,
-      role: 'member',
-      permissions: {
-        settings: false,
-        match_lab: false,
-        lifecycle: false,
-        tiktok_status: false,
-        chain_pass: false,
-        manage_admins: false,
-      },
-      has_password: false,
-    }
+    const member = await findMemberByEmail(normalized)
+    const session = memberSession(normalized, member?.name ?? null)
     await issueAdminSession(session)
     return session
   }

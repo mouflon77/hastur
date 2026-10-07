@@ -1,8 +1,7 @@
-import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { createFileRoute, redirect, useNavigate } from '@tanstack/react-router'
 import { useServerFn } from '@tanstack/react-start'
 import { useState, useTransition } from 'react'
 import { z } from 'zod'
-import { AdminLoginPanel } from '#/components/settings/AdminLoginPanel'
 import { AdminUsersPanel } from '#/components/settings/AdminUsersPanel'
 import { MembersPanel } from '#/components/settings/MembersPanel'
 import {
@@ -49,14 +48,8 @@ export const Route = createFileRoute('/settings')({
   validateSearch: settingsSearchSchema,
   loader: async () => {
     const session = await getAdminSessionFn()
-    if (!session) return { session: null as AdminSession | null }
-    if (session.role === 'member') {
-      return {
-        session,
-        settings: null,
-        matchBrain: null,
-        agentRuns: [] as AgentRunRow[],
-      }
+    if (!session || session.role === 'member') {
+      throw redirect({ to: session ? '/pulse' : '/login' })
     }
     const [settings, matchBrain, agentRuns] = await Promise.all([
       getSettingsFn(),
@@ -82,42 +75,14 @@ function SettingsPage() {
   const { tab: tabRaw } = Route.useSearch()
   const tab = tabRaw === 'admins' ? 'members' : tabRaw
   const navigate = useNavigate({ from: '/settings' })
-  const { reset } = Route.useSearch()
-  const [session, setSession] = useState<AdminSession | null>(data.session)
-  const [settings, setSettings] = useState<LifecycleSettings | null>(
-    data.session && data.session.role !== 'member' ? data.settings! : null,
-  )
-  const [matchBrain, setMatchBrain] = useState<MatchBrain | null>(
-    data.session && data.session.role !== 'member' ? data.matchBrain! : null,
-  )
-  const [agentRuns, setAgentRuns] = useState<AgentRunRow[]>(
-    data.session ? (data.agentRuns ?? []) : [],
-  )
+  const [session] = useState<AdminSession>(data.session)
+  const [settings] = useState<LifecycleSettings>(data.settings)
+  const [matchBrain] = useState<MatchBrain>(data.matchBrain)
+  const [agentRuns] = useState<AgentRunRow[]>(data.agentRuns)
 
   const save = useServerFn(updateSettingsFn)
   const logout = useServerFn(logoutAdminFn)
-  const loadSettings = useServerFn(getSettingsFn)
-  const loadBrain = useServerFn(getMatchBrainFn)
-  const loadRuns = useServerFn(listAgentRunsFn)
   const [pending, start] = useTransition()
-
-  async function hydrateAfterLogin(next: AdminSession) {
-    setSession(next)
-    if (next.role === 'member') {
-      setSettings(null)
-      setMatchBrain(null)
-      setAgentRuns([])
-      return
-    }
-    const [s, b, runs] = await Promise.all([
-      loadSettings(),
-      loadBrain(),
-      loadRuns(),
-    ])
-    setSettings(s)
-    setMatchBrain(b)
-    setAgentRuns(runs)
-  }
 
   function setTab(next: SettingsTab) {
     navigate({ search: (prev) => ({ ...prev, tab: next }) })
@@ -135,49 +100,27 @@ function SettingsPage() {
               Admin-only. Agents, matching, lifecycle, admins, and API health.
             </p>
           </div>
-          {session ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <p className="text-xs text-muted-foreground">
-                {session.email} · {session.role}
-              </p>
-              <button
-                type="button"
-                className="btn-glass text-xs"
-                disabled={pending}
-                onClick={() =>
-                  start(async () => {
-                    await logout()
-                    setSession(null)
-                    setSettings(null)
-                    setMatchBrain(null)
-                    setAgentRuns([])
-                  })
-                }
-              >
-                Sign out
-              </button>
-            </div>
-          ) : null}
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="text-xs text-muted-foreground">
+              {session.email} · {session.role}
+            </p>
+            <button
+              type="button"
+              className="btn-glass text-xs"
+              disabled={pending}
+              onClick={() =>
+                start(async () => {
+                  await logout()
+                  void navigate({ to: '/pulse' })
+                })
+              }
+            >
+              Sign out
+            </button>
+          </div>
         </div>
 
-        {!session ? (
-          <AdminLoginPanel
-            resetToken={reset}
-            onLoggedIn={(s) => {
-              navigate({ search: (prev) => ({ ...prev, reset: undefined }) })
-              void hydrateAfterLogin(s)
-            }}
-          />
-        ) : session.role === 'member' ? (
-          <div className="panel mx-auto mt-10 max-w-lg space-y-3 p-6">
-            <h2 className="text-sm font-semibold">Member access</h2>
-            <p className="text-sm text-muted-foreground">
-              Signed in as {session.email}. Members can view coins and the
-              multi-column board on Pulse. Settings stay with admins.
-            </p>
-          </div>
-        ) : settings && matchBrain ? (
-          <div className="mt-8 space-y-6">
+        <div className="mt-8 space-y-6">
             <div className="flex flex-wrap gap-2 border-b border-white/8 pb-3">
               {TABS.map((t) => (
                 <button
@@ -247,8 +190,7 @@ function SettingsPage() {
             {tab === 'api' ? <TikTokApiStatusPanel /> : null}
 
             {tab === 'rss' ? <RssFeedsPanel /> : null}
-          </div>
-        ) : null}
+        </div>
       </main>
     </AppShell>
   )

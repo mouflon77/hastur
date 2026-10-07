@@ -4,6 +4,7 @@ import {
   memoryAddMember,
   memoryDeleteMember,
   memoryListMembers,
+  memorySetMemberName,
 } from '#/data/memory'
 
 export type MemberUser = {
@@ -11,14 +12,17 @@ export type MemberUser = {
   email: string
   created_at: string
   created_by: string | null
+  name: string | null
 }
 
 function mapMember(row: Record<string, unknown>): MemberUser {
+  const name = row.name == null ? '' : String(row.name).trim()
   return {
     id: String(row.id),
     email: normalizeEmail(String(row.email)),
     created_at: String(row.created_at),
     created_by: row.created_by ? String(row.created_by) : null,
+    name: name || null,
   }
 }
 
@@ -27,7 +31,7 @@ export async function listMembers(): Promise<MemberUser[]> {
   if (!db) return memoryListMembers()
   const rows = await dbAll<Record<string, unknown>>(
     db,
-    `SELECT id, email, created_at, created_by FROM members ORDER BY email`,
+    `SELECT id, email, created_at, created_by, name FROM members ORDER BY email`,
   )
   return rows.map(mapMember)
 }
@@ -57,13 +61,54 @@ export async function addMember(
     email: normalized,
     created_at: nowIso(),
     created_by: createdBy,
+    name: null,
   }
   await dbRun(
     db,
-    `INSERT INTO members (id, email, created_at, created_by) VALUES (?, ?, ?, ?)`,
-    [row.id, row.email, row.created_at, row.created_by],
+    `INSERT INTO members (id, email, created_at, created_by, name) VALUES (?, ?, ?, ?, ?)`,
+    [row.id, row.email, row.created_at, row.created_by, null],
   )
   return row
+}
+
+export async function findMemberByName(
+  name: string,
+): Promise<MemberUser | null> {
+  const db = await getDb()
+  if (!db) {
+    const members = await listMembers()
+    const key = name.toLowerCase()
+    return members.find((m) => m.name?.toLowerCase() === key) ?? null
+  }
+  const rows = await dbAll<Record<string, unknown>>(
+    db,
+    `SELECT id, email, created_at, created_by, name FROM members WHERE name = ? COLLATE NOCASE LIMIT 1`,
+    [name],
+  )
+  return rows[0] ? mapMember(rows[0]) : null
+}
+
+export async function updateMemberName(
+  email: string,
+  name: string,
+): Promise<void> {
+  const normalized = normalizeEmail(email)
+  const db = await getDb()
+  if (!db) {
+    memorySetMemberName(normalized, name)
+    return
+  }
+  try {
+    await dbRun(
+      db,
+      `UPDATE members SET name = ? WHERE email = ? COLLATE NOCASE`,
+      [name, normalized],
+    )
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    if (/unique/i.test(message)) throw new Error('That name is already taken')
+    throw err
+  }
 }
 
 export async function deleteMember(email: string): Promise<void> {

@@ -1,13 +1,20 @@
-import { Link } from '@tanstack/react-router'
+import { Link, useNavigate } from '@tanstack/react-router'
+import { useServerFn } from '@tanstack/react-start'
 import { Menu, RefreshCw, Search, X } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState, useTransition } from 'react'
 import { HasturLogo } from '#/components/brand/Hastur'
+import type { AdminSession } from '#/data/adminTypes'
 import { cn } from '#/lib/cn'
+import { getAdminSessionFn, logoutAdminFn } from '#/server/auth'
 
 const links = [
   { to: '/pulse', label: 'Pulse' },
   { to: '/settings', label: 'Settings' },
 ] as const
+
+function isAdmin(session: AdminSession | null | undefined) {
+  return session?.role === 'super' || session?.role === 'admin'
+}
 
 export function TopNav({
   onRefresh,
@@ -17,6 +24,32 @@ export function TopNav({
   refreshing?: boolean
 }) {
   const [open, setOpen] = useState(false)
+  const [session, setSession] = useState<AdminSession | null>(null)
+  const [ready, setReady] = useState(false)
+  const loadSession = useServerFn(getAdminSessionFn)
+  const logout = useServerFn(logoutAdminFn)
+  const navigate = useNavigate()
+  const [pending, start] = useTransition()
+
+  useEffect(() => {
+    let cancelled = false
+    loadSession()
+      .then((next) => {
+        if (!cancelled) setSession(next)
+      })
+      .catch(() => {
+        if (!cancelled) setSession(null)
+      })
+      .finally(() => {
+        if (!cancelled) setReady(true)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [loadSession])
+
+  const navLinks = links.filter((l) => l.to !== '/settings' || isAdmin(session))
+  const label = session?.name || (isAdmin(session) ? session?.email : null)
 
   return (
     <header className="sticky top-0 z-50 h-16 border-b border-white/10 bg-[#0d0e13]/80 shadow-[0_4px_30px_rgba(0,0,0,0.5)] backdrop-blur-xl">
@@ -31,7 +64,7 @@ export function TopNav({
           </Link>
 
           <nav className="hidden items-center gap-6 md:flex">
-            {links.map((l) => (
+            {navLinks.map((l) => (
               <Link
                 key={l.to}
                 to={l.to}
@@ -69,9 +102,37 @@ export function TopNav({
             </button>
           ) : null}
 
-          <Link to="/pulse" className="btn-amber hidden uppercase tracking-wider sm:inline-flex">
-            Open Pulse
-          </Link>
+          {!ready ? (
+            <span className="inline-block h-9 w-28" aria-hidden />
+          ) : label ? (
+            <div className="flex items-center gap-2">
+              <span className="max-w-[9rem] truncate text-xs font-semibold text-foreground">
+                {label}
+              </span>
+              <button
+                type="button"
+                className="btn-glass text-xs"
+                disabled={pending}
+                onClick={() =>
+                  start(async () => {
+                    await logout()
+                    setSession(null)
+                    setOpen(false)
+                    void navigate({ to: '/pulse' })
+                  })
+                }
+              >
+                Sign out
+              </button>
+            </div>
+          ) : (
+            <Link
+              to="/login"
+              className="btn-amber text-xs tracking-wide whitespace-nowrap uppercase"
+            >
+              Sign up / Log in
+            </Link>
+          )}
 
           <button
             type="button"
@@ -87,7 +148,7 @@ export function TopNav({
       {open ? (
         <div className="border-t border-white/10 bg-[#0d0e13]/95 px-4 py-3 backdrop-blur-xl md:hidden">
           <div className="flex flex-col gap-3">
-            {links.map((l) => (
+            {navLinks.map((l) => (
               <Link
                 key={l.to}
                 to={l.to}

@@ -1,4 +1,4 @@
-import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { createFileRoute, redirect, useNavigate } from '@tanstack/react-router'
 import { useServerFn } from '@tanstack/react-start'
 import { ChevronLeft, ChevronRight, Columns3 } from 'lucide-react'
 import { useEffect, useState, useTransition } from 'react'
@@ -70,16 +70,20 @@ export const Route = createFileRoute('/pulse')({
   // full refresh cannot trip Cloudflare Error 1102 while rendering HTML.
   ssr: false,
   loader: async () => {
+    let session: Awaited<ReturnType<typeof getAdminSessionFn>> = null
     try {
-      const session = await getAdminSessionFn()
-      const role = session?.role ?? null
-      return {
-        role,
-        isAdmin: role === 'super' || role === 'admin',
-        signedIn: role != null,
-      }
+      session = await getAdminSessionFn()
     } catch {
       return { role: null, isAdmin: false, signedIn: false }
+    }
+    if (session?.role === 'member' && !session.name) {
+      throw redirect({ to: '/login' })
+    }
+    const role = session?.role ?? null
+    return {
+      role,
+      isAdmin: role === 'super' || role === 'admin',
+      signedIn: role != null,
     }
   },
   head: () => ({

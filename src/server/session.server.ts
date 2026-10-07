@@ -65,6 +65,7 @@ type TokenBody = {
   email: string
   role: SessionRole
   permissions: AdminSession['permissions']
+  name?: string | null
   exp: number
 }
 
@@ -94,6 +95,7 @@ export async function issueAdminSession(session: AdminSession): Promise<void> {
     email: session.email,
     role: session.role,
     permissions: session.permissions,
+    name: session.name,
     exp: Math.floor(Date.now() / 1000) + TTL_SEC,
   }
   const payload = jsonToBase64Url(body)
@@ -132,11 +134,13 @@ export async function readAdminSession(): Promise<AdminSession | null> {
       permissions[key] = false
     }
   }
+  const name = typeof body.name === 'string' ? body.name.trim() : ''
   return {
     email: body.email.trim().toLowerCase(),
     role,
     permissions,
     has_password: false,
+    name: name || null,
   }
 }
 
@@ -154,5 +158,6 @@ export function sessionFromAdmin(admin: {
         ? defaultPermissions('super')
         : admin.permissions,
     has_password: Boolean(admin.has_password),
+    name: null,
   }
 }

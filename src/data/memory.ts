@@ -65,6 +65,7 @@ const store = {
     email: string
     created_at: string
     created_by: string | null
+    name: string | null
   }>,
   loginCodes: [] as Array<{
     id: string
@@ -967,9 +968,20 @@ export function memoryAddMember(email: string, createdBy: string) {
     email,
     created_at: new Date().toISOString(),
     created_by: createdBy,
+    name: null as string | null,
   }
   store.members.push(row)
   return { ...row }
+}
+
+export function memorySetMemberName(email: string, name: string) {
+  const row = store.members.find((m) => m.email === email)
+  if (!row) throw new Error('Account not found')
+  const taken = store.members.find(
+    (m) => m.email !== email && m.name?.toLowerCase() === name.toLowerCase(),
+  )
+  if (taken) throw new Error('That name is already taken')
+  row.name = name
 }
 
 export function memoryDeleteMember(email: string) {

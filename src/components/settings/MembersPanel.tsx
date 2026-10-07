@@ -33,9 +33,9 @@ export function MembersPanel() {
       <div>
         <h2 className="text-sm font-semibold tracking-tight">Members</h2>
         <p className="mt-1 max-w-xl text-xs text-muted-foreground">
-          Whitelisted emails. A member can see tokens, coins, and the
-          multi-column board. They cannot match a coin to a story or open
-          these settings.
+          People who signed up, plus anyone you add here. They can see tokens,
+          coins, and the multi-column board. They cannot match a coin to a
+          story or open these settings.
         </p>
       </div>
       {error ? <p className="text-xs text-red-400">{error}</p> : null}
@@ -45,7 +45,14 @@ export function MembersPanel() {
             key={member.id}
             className="flex items-center justify-between gap-2 rounded-xl border border-white/8 bg-black/25 px-3 py-2.5"
           >
-            <p className="truncate text-sm text-foreground">{member.email}</p>
+            <p className="truncate text-sm text-foreground">
+              {member.name ? (
+                <span className="font-semibold">{member.name}</span>
+              ) : (
+                <span className="text-muted-foreground">no name</span>
+              )}
+              <span className="text-muted-foreground"> · {member.email}</span>
+            </p>
             <button
               type="button"
               className="btn-glass text-xs"
