@@ -121,6 +121,9 @@ export async function deleteMember(email: string): Promise<void> {
   await dbRun(db, `DELETE FROM member_onboarding WHERE member_id IN (SELECT id FROM members WHERE email = ? COLLATE NOCASE)`, [
     normalized,
   ])
+  await dbRun(db, `DELETE FROM onboarding_answers WHERE email = ? COLLATE NOCASE`, [
+    normalized,
+  ])
   await dbRun(db, `DELETE FROM members WHERE email = ? COLLATE NOCASE`, [
     normalized,
   ])

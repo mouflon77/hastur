@@ -3,6 +3,8 @@ import { useServerFn } from '@tanstack/react-start'
 import { useState, useTransition } from 'react'
 import { z } from 'zod'
 import { AdminUsersPanel } from '#/components/settings/AdminUsersPanel'
+import { AccessRequestsPanel } from '#/components/settings/AccessRequestsPanel'
+import { InviteCodesPanel } from '#/components/settings/InviteCodesPanel'
 import { MembersPanel } from '#/components/settings/MembersPanel'
 import {
   ActivityLogPanel,
@@ -151,11 +153,12 @@ function SettingsPage() {
                 <aside className="panel h-fit space-y-3 p-5">
                   <h2 className="text-sm font-semibold">Cron map</h2>
                   <p className="text-xs text-muted-foreground">
-                    Three Worker crons. Each one is its own run, so coins,
-                    posts, and scores do not take turns inside a single job.
+                    Three Worker crons. Coins, posts, and scores each have
+                    their own run. News is on every posts run.
                   </p>
                   <ul className="space-y-2 text-xs text-muted-foreground">
-                    <li>Posts · every 5m, news and YouTube alternating</li>
+                    <li>News · every 5m, one RSS feed, then the next feed</li>
+                    <li>YouTube · every 10m, on the posts run</li>
                     <li>Coins · every 2m</li>
                     <li>Scores · every 10m, six stalest live stories</li>
                     <li>X · once an hour on the posts run. Grok is off.</li>
@@ -185,7 +188,9 @@ function SettingsPage() {
             {tab === 'members' ? (
               <div className="space-y-6">
                 <AdminUsersPanel session={session} />
+                <AccessRequestsPanel />
                 <MembersPanel />
+                <InviteCodesPanel />
               </div>
             ) : null}
 

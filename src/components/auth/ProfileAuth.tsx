@@ -20,6 +20,7 @@ export function ProfileAuth({
   const saveName = useServerFn(setProfileNameFn)
   const needsName = session?.role === 'member' && !session.name
   const [email, setEmail] = useState(session?.email ?? '')
+  const [inviteCode, setInviteCode] = useState('')
   const [code, setCode] = useState('')
   const [sent, setSent] = useState(false)
   const [naming, setNaming] = useState(needsName)
@@ -36,7 +37,7 @@ export function ProfileAuth({
         <p className="mt-1.5 text-sm text-muted-foreground">
           {naming
             ? 'This name is public on your profile. No spaces, under 20 characters, and it has to be unique. A few questions come next.'
-            : 'Enter your email and we will send a one-time code. New accounts pick a name, then answer a few questions.'}
+            : 'Enter your email and we will send a one-time code. New accounts need an invite code, then a name and a few questions.'}
         </p>
       </div>
 
@@ -84,11 +85,11 @@ export function ProfileAuth({
             start(async () => {
               try {
                 if (!sent) {
-                  await requestCode({ data: { email } })
+                  await requestCode({ data: { email, inviteCode } })
                   setSent(true)
                   return
                 }
-                const next = await verifyCode({ data: { email, code } })
+                const next = await verifyCode({ data: { email, code, inviteCode } })
                 if (next.role === 'member' && !next.name) {
                   setNaming(true)
                   return
@@ -100,6 +101,19 @@ export function ProfileAuth({
             })
           }}
         >
+          <label className="block space-y-1.5">
+            <span className="text-xs font-bold tracking-wide text-muted-foreground uppercase">
+              Invite code
+            </span>
+            <input
+              autoComplete="off"
+              value={inviteCode}
+              disabled={sent}
+              placeholder="Required for new accounts"
+              onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
+              className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2.5 font-mono text-sm tracking-wide text-foreground outline-none focus:border-brand/50 disabled:opacity-60"
+            />
+          </label>
           <label className="block space-y-1.5">
             <span className="text-xs font-bold tracking-wide text-muted-foreground uppercase">
               Email
@@ -150,7 +164,7 @@ export function ProfileAuth({
                 setError(null)
               }}
             >
-              Use a different email
+              Change email or invite code
             </button>
           ) : null}
         </form>

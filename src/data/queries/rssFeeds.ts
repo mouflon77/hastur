@@ -3,6 +3,7 @@ import {
   memoryAddRssFeed,
   memoryDeleteRssFeed,
   memoryListRssFeeds,
+  memoryNextRssFeed,
   memoryRecordRssProbe,
   memorySetRssFeedEnabled,
 } from '#/data/memory'
@@ -73,6 +74,25 @@ export async function listRssFeeds(): Promise<RssFeed[]> {
 export async function listEnabledRssUrls(): Promise<string[]> {
   const feeds = await listRssFeeds()
   return feeds.filter((f) => f.enabled).map((f) => f.url)
+}
+
+/**
+ * The enabled feed that has gone longest without a fetch.
+ * Never-checked rows come first, then the oldest last_checked_at.
+ * One call advances the cycle because a successful or failed read
+ * stamps last_checked_at.
+ */
+export async function nextRssFeed(): Promise<RssFeed | null> {
+  const db = await getDb()
+  if (!db) return memoryNextRssFeed()
+  const row = await dbFirst<Record<string, unknown>>(
+    db,
+    `SELECT * FROM rss_feeds
+     WHERE enabled != 0
+     ORDER BY (last_checked_at IS NULL) DESC, last_checked_at ASC, created_at ASC
+     LIMIT 1`,
+  )
+  return row ? mapFeed(row) : null
 }
 
 export async function addRssFeed(name: string, url: string): Promise<RssFeed> {

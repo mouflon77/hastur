@@ -13,12 +13,12 @@ const AGENTS: Array<{ id: AgentId; label: string; blurb: string }> = [
   {
     id: 'news',
     label: 'News',
-    blurb: 'Google News RSS → narratives',
+    blurb: 'One RSS feed each run, rotating the list. Cron: every 5m',
   },
   {
     id: 'youtube',
     label: 'YouTube',
-    blurb: 'mostPopular chart → narratives',
+    blurb: 'mostPopular chart → narratives. Cron: every 10m',
   },
   {
     id: 'x',

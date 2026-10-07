@@ -15,11 +15,16 @@ export const getAdminSessionFn = createServerFn({ method: 'GET' }).handler(
 
 export const requestLoginCodeFn = createServerFn({ method: 'POST' })
   .validator((data: unknown) =>
-    z.object({ email: z.string().email() }).parse(data),
+    z
+      .object({
+        email: z.string().email(),
+        inviteCode: z.string().max(40).optional(),
+      })
+      .parse(data),
   )
   .handler(async ({ data }) => {
     const { requestLoginCode } = await import('#/server/auth.server')
-    return requestLoginCode(data.email)
+    return requestLoginCode(data.email, data.inviteCode)
   })
 
 export const verifyLoginCodeFn = createServerFn({ method: 'POST' })
@@ -28,6 +33,7 @@ export const verifyLoginCodeFn = createServerFn({ method: 'POST' })
       .object({
         email: z.string().email(),
         code: z.string().trim().min(6).max(12),
+        inviteCode: z.string().max(40).optional(),
       })
       .parse(data),
   )
@@ -35,6 +41,50 @@ export const verifyLoginCodeFn = createServerFn({ method: 'POST' })
     const { verifyLoginCode } = await import('#/server/auth.server')
     return verifyLoginCode(data)
   })
+
+export const requestEarlyAccessFn = createServerFn({ method: 'POST' })
+  .validator((data: unknown) =>
+    z.object({ email: z.string().email() }).parse(data),
+  )
+  .handler(async ({ data }) => {
+    const { requestEarlyAccess } = await import('#/server/auth.server')
+    return requestEarlyAccess(data.email)
+  })
+
+export const listAccessRequestsFn = createServerFn({ method: 'GET' }).handler(
+  async () => {
+    const { listAccessRequestsForAdmin } = await import('#/server/auth.server')
+    return listAccessRequestsForAdmin()
+  },
+)
+
+export const decideEarlyAccessFn = createServerFn({ method: 'POST' })
+  .validator((data: unknown) =>
+    z
+      .object({
+        email: z.string().email(),
+        decision: z.enum(['approved', 'declined']),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }) => {
+    const { decideEarlyAccess } = await import('#/server/auth.server')
+    return decideEarlyAccess(data.email, data.decision)
+  })
+
+export const listInvitesFn = createServerFn({ method: 'GET' }).handler(
+  async () => {
+    const { listInvitesForAdmin } = await import('#/server/auth.server')
+    return listInvitesForAdmin()
+  },
+)
+
+export const generateInvitesFn = createServerFn({ method: 'POST' }).handler(
+  async () => {
+    const { generateInvitesForAdmin } = await import('#/server/auth.server')
+    return generateInvitesForAdmin()
+  },
+)
 
 export const listMembersFn = createServerFn({ method: 'GET' }).handler(
   async () => {

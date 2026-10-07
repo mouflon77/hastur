@@ -3,6 +3,7 @@ import { useServerFn } from '@tanstack/react-start'
 import { ChevronLeft, ChevronRight, Columns3 } from 'lucide-react'
 import { useEffect, useState, useTransition } from 'react'
 import { z } from 'zod'
+import { EarlyAccessForm } from '#/components/auth/EarlyAccessForm'
 import { FeedCard } from '#/components/feed/FeedCard'
 import { AdminCoinRail } from '#/components/pulse/AdminCoinRail'
 import { NarrativeBoard } from '#/components/pulse/NarrativeBoard'
@@ -79,7 +80,7 @@ export const Route = createFileRoute('/pulse')({
     if (session?.role === 'member' && !session.name) {
       throw redirect({ to: '/login' })
     }
-    if (session?.role === 'member' && !session.onboarded) {
+    if (session && !session.onboarded) {
       throw redirect({ to: '/onboarding' })
     }
     const role = session?.role ?? null
@@ -382,6 +383,7 @@ function PulsePageView() {
         <p className="mt-3 max-w-2xl text-base leading-relaxed text-muted-foreground md:text-lg">
           Early lore worth following — Signal, Fringe, Velocity, and R0.
         </p>
+        {signedIn ? null : <EarlyAccessForm />}
 
         <div className="mt-4 mb-3 flex flex-wrap items-center gap-2">
           {layout === 'feed' || !signedIn ? (

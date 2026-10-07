@@ -3,7 +3,7 @@
  *
  * Free tier allows 3 cron expressions. Each one is a separate invocation
  * with its own CPU budget:
- *   * /5  posts (news and youtube alternate; X once an hour; Grok off)
+ *   * /5  posts (news every time, one RSS feed; YouTube every other run; X once an hour; Grok off)
  *   * /2  coins
  *   3,13,… scores
  */
@@ -42,19 +42,25 @@ const POSTS_CRON = '*/5 * * * *'
 const COINS_CRON = '*/2 * * * *'
 const SCORES_CRON = '3,13,23,33,43,53 * * * *'
 
-/** Posts trigger: one source per fire. News and youtube still cannot share a run. */
-export function agentForPosts(nowMs = Date.now()): AgentId {
+/**
+ * Posts trigger, every 5 minutes.
+ * News always runs and reads one RSS feed, so the feed queue advances each time.
+ * YouTube joins every other run. X joins once an hour. Neither replaces news.
+ */
+export function agentsForPosts(nowMs = Date.now()): AgentId[] {
   const epoch5 = Math.floor(nowMs / (5 * 60_000))
-  if (GROK_ENABLED && epoch5 % 36 === 0) return 'grok'
-  if (epoch5 % 12 === 0) return 'x'
-  return epoch5 % 2 === 0 ? 'news' : 'youtube'
+  const agents: AgentId[] = ['news']
+  if (GROK_ENABLED && epoch5 % 36 === 0) agents.push('grok')
+  if (epoch5 % 12 === 0) agents.push('x')
+  else if (epoch5 % 2 === 1) agents.push('youtube')
+  return agents
 }
 
-export function agentForCron(cron: string, nowMs = Date.now()): AgentId {
-  if (cron === COINS_CRON) return 'chain'
-  if (cron === SCORES_CRON) return 'score'
-  if (cron === POSTS_CRON) return agentForPosts(nowMs)
-  return agentForPosts(nowMs)
+export function agentsForCron(cron: string, nowMs = Date.now()): AgentId[] {
+  if (cron === COINS_CRON) return ['chain']
+  if (cron === SCORES_CRON) return ['score']
+  if (cron === POSTS_CRON) return agentsForPosts(nowMs)
+  return agentsForPosts(nowMs)
 }
 
 function applyWorkerEnv(env: WorkerEnv) {
@@ -93,19 +99,21 @@ export default {
       typeof controller.scheduledTime === 'number'
         ? controller.scheduledTime
         : Date.now()
-    const agent = agentForCron(controller.cron, when)
+    const agents = agentsForCron(controller.cron, when)
 
     const job = (async () => {
-      try {
-        const r = await runAgent(agent, 'cron')
-        console.log(
-          `[cron:${agent}]`,
-          `ok=${r.ok} fetched=${r.fetched} saved=${r.saved} narratives=${r.narratives}`,
-          r.error ?? '',
-        )
-      } catch (e) {
-        console.error('[cron] failed', agent, e)
-        throw e
+      for (const agent of agents) {
+        try {
+          const r = await runAgent(agent, 'cron')
+          console.log(
+            `[cron:${agent}]`,
+            `ok=${r.ok} fetched=${r.fetched} saved=${r.saved} narratives=${r.narratives}`,
+            r.error ?? '',
+          )
+        } catch (e) {
+          console.error('[cron] failed', agent, e)
+          throw e
+        }
       }
     })()
 

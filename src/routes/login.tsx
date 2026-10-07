@@ -1,4 +1,5 @@
 import { createFileRoute, redirect, useNavigate } from '@tanstack/react-router'
+import { EarlyAccessForm } from '#/components/auth/EarlyAccessForm'
 import { ProfileAuth } from '#/components/auth/ProfileAuth'
 import { AppShell } from '#/components/shell/AppShell'
 import { getAdminSessionFn } from '#/server/auth'
@@ -6,10 +7,8 @@ import { getAdminSessionFn } from '#/server/auth'
 export const Route = createFileRoute('/login')({
   loader: async () => {
     const session = await getAdminSessionFn()
-    if (session?.role === 'member') {
-      if (!session.name) return { session }
-      throw redirect({ to: session.onboarded ? '/pulse' : '/onboarding' })
-    }
+    if (session?.role === 'member' && !session.name) return { session }
+    if (session && !session.onboarded) throw redirect({ to: '/onboarding' })
     if (session) throw redirect({ to: '/pulse' })
     return { session }
   },
@@ -35,13 +34,14 @@ function LoginPage() {
         <ProfileAuth
           session={session}
           onDone={(next) => {
-            if (next.role === 'member' && !next.onboarded) {
+            if (!next.onboarded) {
               void navigate({ to: '/onboarding' })
               return
             }
             void navigate({ to: '/pulse' })
           }}
         />
+        <EarlyAccessForm />
       </main>
     </AppShell>
   )

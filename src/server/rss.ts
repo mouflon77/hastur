@@ -63,14 +63,14 @@ export const deleteRssFeedFn = createServerFn({ method: 'POST' })
     return { ok: true }
   })
 
-/** Fetch each enabled feed and store whether it returned headlines. No ingest. */
+/** Read the feed that has waited longest. Does not ingest or rematch coins. */
 export const probeRssFeedsFn = createServerFn({ method: 'POST' }).handler(
   async () => {
     await requireAdmin()
     const { readNewsFeed } = await import('#/modules/ingest/news')
-    const feeds = await listRssFeeds()
-    const enabled = feeds.filter((f) => f.enabled).slice(0, 20)
-    await Promise.all(enabled.map((feed) => readNewsFeed(feed.url)))
+    const { nextRssFeed } = await import('#/data/queries/rssFeeds')
+    const next = await nextRssFeed()
+    if (next) await readNewsFeed(next.url)
     return listRssFeeds()
   },
 )

@@ -78,8 +78,8 @@ export function OnboardingCharts() {
       <div>
         <h2 className="text-sm font-semibold tracking-tight">Onboarding answers</h2>
         <p className="mt-1 max-w-2xl text-xs text-muted-foreground">
-          Each signed-up profile stores one answer per question. These charts
-          count how many profiles picked each option.
+          Each admin and signed-up profile stores one answer per question. These
+          charts count how many people picked each option.
         </p>
       </div>
       {error ? <p className="text-xs text-red-400">{error}</p> : null}

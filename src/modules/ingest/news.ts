@@ -5,15 +5,73 @@
  */
 import { extractEntities } from '#/modules/ingest/trends'
 import { sameNarrative } from '#/lib/storyLinks'
-import { listEnabledRssUrls, recordRssProbe } from '#/data/queries/rssFeeds'
+import { nextRssFeed, recordRssProbe } from '#/data/queries/rssFeeds'
 import type { RawSignal } from '#/data/types'
 
-/** Google's edge 503s a UA that says "bot". A normal reader is what their RSS expects. */
+/** A current browser string. Feeds that block the word "bot" still answer this. */
 const READER_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36'
 
 /** Reddit asks for an identifiable client and blocks a generic browser string. */
 const REDDIT_UA = 'hastur-pulse/1.0 (+https://hastur.mouflonover.workers.dev)'
+
+function headersFor(url: string): HeadersInit {
+  let host = ''
+  try {
+    host = new URL(url).hostname
+  } catch {
+    host = ''
+  }
+  const reddit = host.endsWith('reddit.com')
+  return {
+    'User-Agent': reddit ? REDDIT_UA : READER_UA,
+    Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*',
+    'Accept-Language': 'en-US,en;q=0.9',
+    'Cache-Control': 'no-cache',
+  }
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+/** Google News search from a datacenter often 503s. Bing serves the same query. */
+function bingNewsUrl(url: string): string | null {
+  try {
+    const parsed = new URL(url)
+    if (!parsed.hostname.endsWith('news.google.com')) return null
+    const q = parsed.searchParams.get('q')
+    if (q) return `https://www.bing.com/news/search?q=${encodeURIComponent(q)}&format=rss`
+    if (parsed.pathname.toUpperCase().includes('TECHNOLOGY')) {
+      return 'https://www.bing.com/news/search?q=technology&format=rss'
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+async function fetchXml(url: string): Promise<{ xml?: string; error?: string }> {
+  let last = 'fetch failed'
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) await delay(700)
+    try {
+      const res = await fetch(url, {
+        headers: headersFor(url),
+        signal: AbortSignal.timeout(12000),
+      })
+      if (res.status === 429 || res.status === 502 || res.status === 503) {
+        last = `RSS ${res.status} ${url.slice(0, 60)}`
+        continue
+      }
+      if (!res.ok) return { error: `RSS ${res.status} ${url.slice(0, 60)}` }
+      return { xml: await res.text() }
+    } catch (e) {
+      last = e instanceof Error ? e.message : String(e)
+    }
+  }
+  return { error: last }
+}
 
 function decodeXml(raw: string): string {
   return raw
@@ -23,6 +81,10 @@ function decodeXml(raw: string): string {
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
     .replace(/&#0?39;|&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, n) => {
+      const code = Number(n)
+      return code > 0 && code < 0x110000 ? String.fromCodePoint(code) : _
+    })
     .trim()
 }
 
@@ -32,21 +94,13 @@ async function parseRss(
   maxChars = 80_000,
 ): Promise<{ signals: RawSignal[]; error?: string }> {
   try {
-    const res = await fetch(url, {
-      headers: {
-        'User-Agent': READER_UA,
-        Accept: 'application/rss+xml, application/xml, text/xml, */*',
-        'Accept-Language': 'en-US,en;q=0.9',
-      },
-      signal: AbortSignal.timeout(12000),
-    })
-    if (!res.ok) {
-      return {
-        signals: [],
-        error: `RSS ${res.status} ${url.slice(0, 60)}`,
-      }
+    let fetched = await fetchXml(url)
+    if (!fetched.xml) {
+      const alt = bingNewsUrl(url)
+      if (alt) fetched = await fetchXml(alt)
     }
-    const xml = (await res.text()).slice(0, maxChars)
+    if (!fetched.xml) return { signals: [], error: fetched.error }
+    const xml = fetched.xml.slice(0, maxChars)
     // Google sometimes returns a consent / empty HTML shell to datacenter IPs.
     if (!/<item[\s>]/i.test(xml) && !/<entry[\s>]/i.test(xml)) {
       return {
@@ -116,106 +170,6 @@ export async function searchNewsForSubject(phrase: string): Promise<RawSignal[]>
     .slice(0, 8)
 }
 
-/** Reddit JSON — usually reachable from Cloudflare Workers when Google RSS is not. */
-async function fetchRedditNews(): Promise<RawSignal[]> {
-  try {
-    const res = await fetch(
-      'https://www.reddit.com/r/internetculture+memes+viral+technology/hot.json?limit=25',
-      {
-        headers: {
-          'User-Agent': REDDIT_UA,
-          Accept: 'application/json',
-        },
-        signal: AbortSignal.timeout(12000),
-      },
-    )
-    if (!res.ok) return []
-    const json = (await res.json()) as {
-      data?: {
-        children?: Array<{
-          data?: {
-            id?: string
-            title?: string
-            url?: string
-            permalink?: string
-            score?: number
-            created_utc?: number
-            subreddit?: string
-          }
-        }>
-      }
-    }
-    const out: RawSignal[] = []
-    for (const child of json.data?.children ?? []) {
-      const d = child.data
-      if (!d?.id || !d.title) continue
-      const body = d.subreddit ? `${d.title} — r/${d.subreddit}` : d.title
-      out.push({
-        source: 'news',
-        source_id: `reddit-${d.id}`,
-        body,
-        url: d.url?.startsWith('http')
-          ? d.url
-          : `https://www.reddit.com${d.permalink ?? ''}`,
-        entities: extractEntities(d.title),
-        engagement: Math.max(1, Math.min(99, Math.round((d.score ?? 0) / 50))),
-        occurred_at: d.created_utc
-          ? new Date(d.created_utc * 1000).toISOString()
-          : new Date().toISOString(),
-      })
-    }
-    return out
-  } catch {
-    return []
-  }
-}
-
-/** Hacker News top — Worker-friendly JSON. */
-async function fetchHnNews(): Promise<RawSignal[]> {
-  try {
-    const idsRes = await fetch(
-      'https://hacker-news.firebaseio.com/v0/topstories.json',
-      { signal: AbortSignal.timeout(8000) },
-    )
-    if (!idsRes.ok) return []
-    const ids = ((await idsRes.json()) as number[]).slice(0, 12)
-    const stories = await Promise.all(
-      ids.map(async (id) => {
-        const r = await fetch(
-          `https://hacker-news.firebaseio.com/v0/item/${id}.json`,
-          { signal: AbortSignal.timeout(8000) },
-        )
-        if (!r.ok) return null
-        return (await r.json()) as {
-          id?: number
-          title?: string
-          url?: string
-          score?: number
-          time?: number
-        }
-      }),
-    )
-    const out: RawSignal[] = []
-    for (const s of stories) {
-      if (!s?.id || !s.title) continue
-      out.push({
-        source: 'news',
-        source_id: `hn-${s.id}`,
-        body: s.title,
-        url: s.url ?? `https://news.ycombinator.com/item?id=${s.id}`,
-        entities: extractEntities(s.title),
-        engagement: Math.max(1, Math.min(99, Math.round((s.score ?? 0) / 20))),
-        occurred_at: s.time
-          ? new Date(s.time * 1000).toISOString()
-          : new Date().toISOString(),
-      })
-    }
-    return out
-  } catch {
-    return []
-  }
-}
-
 function monitorError(error: string | undefined): string {
   if (!error) return '0 items'
   const status = error.match(/^RSS (\d+)/)?.[1]
@@ -248,19 +202,27 @@ export async function readNewsFeed(url: string): Promise<{
   return { signals: r.signals, error: r.error, monitorError: note, sample }
 }
 
-async function newsFeedUrls(): Promise<string[]> {
+async function feedDueNext(): Promise<string | null> {
   try {
-    return await listEnabledRssUrls()
+    const feed = await nextRssFeed()
+    if (feed) return feed.url
   } catch {
-    return NEWS_FEEDS
+    /* table missing — use the static list below */
   }
+  return NEWS_FEEDS[0] ?? null
 }
 
 /** Google News RSS — fallback when the feed table is empty. */
 const NEWS_FEEDS = [
   'https://news.google.com/rss/search?q=viral+OR+meme+OR+internet+culture&hl=en-US&gl=US&ceid=US:en',
   'https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=en-US&gl=US&ceid=US:en',
+  'https://feeds.bbci.co.uk/news/rss.xml',
   'https://feeds.bbci.co.uk/news/technology/rss.xml',
+  'https://feeds.bbci.co.uk/news/entertainment_and_arts/rss.xml',
+  'https://www.theguardian.com/technology/rss',
+  'https://www.theverge.com/rss/index.xml',
+  'https://feeds.npr.org/1019/rss.xml',
+  'https://feeds.arstechnica.com/arstechnica/index',
   'https://www.reddit.com/r/internetculture/.rss',
 ]
 
@@ -275,30 +237,21 @@ const SPORTS_FEEDS = [
 export type NewsBatch = {
   signals: RawSignal[]
   error?: string
-  /** Set when the scheduled feed was blocked and another source filled the tick. */
-  skipped?: string
+  /** Feed URL read on this pass. The next pass takes a different feed. */
+  feed?: string
 }
 
-async function fetchLightSource(
-  slot: number,
-  feeds: string[],
-): Promise<NewsBatch> {
-  if (slot === 0) {
-    const reddit = (await fetchRedditNews()).slice(0, 12)
-    return {
-      signals: reddit,
-      error: reddit.length ? undefined : 'Reddit returned 0 items',
-    }
-  }
-  if (slot === 1) {
-    const hn = (await fetchHnNews()).slice(0, 12)
-    return { signals: hn, error: hn.length ? undefined : 'HN returned 0 items' }
-  }
-  const url = feeds[slot - 2]
-  if (!url) return { signals: [], error: 'News slot out of range' }
+/**
+ * One enabled feed per pass: the one checked least recently.
+ * Cron and a manual run share that queue, so a burst never hits every publisher.
+ */
+async function fetchNextRssFeed(): Promise<NewsBatch> {
+  const url = await feedDueNext()
+  if (!url) return { signals: [], error: 'No RSS feeds are turned on' }
   const r = await readNewsFeed(url)
   return {
-    signals: r.signals.slice(0, 12),
+    signals: r.signals.slice(0, 24),
+    feed: url,
     error: r.signals.length ? undefined : r.error,
   }
 }
@@ -308,63 +261,10 @@ export async function fetchNewsSignals(): Promise<RawSignal[]> {
   return batch.signals
 }
 
-export async function fetchNewsBatch(opts?: {
+export async function fetchNewsBatch(_opts?: {
   light?: boolean
 }): Promise<NewsBatch> {
-  // Cron gets one source. Parsing every feed in one invoke exceeds the
-  // free-plan 10ms CPU limit.
-  if (opts?.light) {
-    const feeds = await newsFeedUrls()
-    const sources = 2 + feeds.length
-    const slot = Math.floor(Date.now() / (5 * 60_000)) % sources
-    const primary = await fetchLightSource(slot, feeds)
-    if (primary.signals.length) return primary
-    // One other source. Google 503s the worker; failing the whole tick
-    // leaves the board with no new headlines.
-    const bbcSlot = 2 + feeds.findIndex((u) => u.includes('bbci.co.uk'))
-    const fallbackSlot =
-      bbcSlot >= 2 && slot !== bbcSlot ? bbcSlot : slot === 1 ? -1 : 1
-    if (fallbackSlot < 0) return primary
-    const fallback = await fetchLightSource(fallbackSlot, feeds)
-    if (fallback.signals.length) {
-      return {
-        signals: fallback.signals,
-        skipped: primary.error ?? 'primary feed returned 0 items',
-      }
-    }
-    return {
-      signals: [],
-      error: primary.error ?? fallback.error ?? 'News feeds returned 0 items',
-    }
-  }
-  // Prefer Worker-reachable JSON sources first — Google RSS often returns empty
-  // shells from Cloudflare IPs and burns the request budget.
-  const [reddit, hn, feeds] = await Promise.all([
-    fetchRedditNews(),
-    fetchHnNews(),
-    newsFeedUrls(),
-  ])
-  const errors: string[] = []
-  const rssBatches = await Promise.all(
-    feeds.map(async (u) => {
-      const r = await readNewsFeed(u)
-      if (r.error) errors.push(r.error)
-      return r.signals
-    }),
-  )
-
-  const byId = new Map<string, RawSignal>()
-  for (const s of [...reddit, ...hn, ...rssBatches.flat()]) {
-    if (!byId.has(s.source_id)) byId.set(s.source_id, s)
-  }
-  const out = [...byId.values()].slice(0, 60)
-
-  return {
-    signals: out,
-    error: out.length
-      ? undefined
-      : errors[0] ?? 'All news feeds returned 0 items (Worker may be blocked)',
-  }
+  return fetchNextRssFeed()
 }
 
 export async function fetchSportsSignals(): Promise<RawSignal[]> {

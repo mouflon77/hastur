@@ -82,9 +82,10 @@ export function RssFeedsPanel() {
         <div>
           <h2 className="text-sm font-semibold tracking-tight">News RSS</h2>
           <p className="mt-1 max-w-xl text-xs text-muted-foreground">
-            Each feed is checked on its own. Open the link to read it yourself.
-            A check stores how many headlines came back and the newest title.
-            It does not rematch coins.
+            Checks rotate. Each press reads the feed that has waited longest, then
+            that feed goes to the back of the queue. The news job uses the same
+            queue, one feed every 5 minutes. A check stores the item count and newest
+            title. It does not rematch coins.
           </p>
         </div>
         <div className="flex gap-2">
@@ -94,7 +95,7 @@ export function RssFeedsPanel() {
             </button>
           ) : (
             <button type="button" className="btn-glass" disabled={pending} onClick={check}>
-              {pending ? 'Checking…' : 'Check feeds'}
+              {pending ? 'Checking…' : 'Check next'}
             </button>
           )}
         </div>

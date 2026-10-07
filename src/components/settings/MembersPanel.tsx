@@ -33,9 +33,10 @@ export function MembersPanel() {
       <div>
         <h2 className="text-sm font-semibold tracking-tight">Members</h2>
         <p className="mt-1 max-w-xl text-xs text-muted-foreground">
-          People who signed up, plus anyone you add here. They can see tokens,
-          coins, and the multi-column board. They cannot match a coin to a
-          story or open these settings.
+          People who signed up, plus anyone you add here. Adding someone emails
+          them that they have early access. They can see tokens, coins, and the
+          multi-column board. They cannot match a coin to a story or open these
+          settings.
         </p>
       </div>
       {error ? <p className="text-xs text-red-400">{error}</p> : null}

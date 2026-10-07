@@ -58,9 +58,9 @@ export async function runNewsAgent(
               ? 'Fetched headlines but lore gate produced 0 narratives'
               : undefined),
         detail: {
-          source: 'news_rss_plus_fallbacks',
+          source: 'news_rss_cycle',
+          feed: batch.feed ?? null,
           narratives,
-          ...(batch.skipped ? { skipped: batch.skipped } : {}),
         },
       }
     },

@@ -68,10 +68,26 @@ const store = {
     name: string | null
   }>,
   onboarding: [] as Array<{
-    member_id: string
+    email: string
     question_id: string
     option_id: string
     updated_at: string
+  }>,
+  accessRequests: [] as Array<{
+    id: string
+    email: string
+    status: 'pending' | 'approved' | 'declined'
+    created_at: string
+    decided_at: string | null
+    decided_by: string | null
+  }>,
+  invites: [] as Array<{
+    id: string
+    code: string
+    created_at: string
+    created_by: string
+    activated_at: string | null
+    activated_by: string | null
   }>,
   loginCodes: [] as Array<{
     id: string
@@ -135,6 +151,84 @@ const store = {
       last_error: null as string | null,
       last_sample: null as string | null,
       created_at: '2026-01-01T00:00:03.000Z',
+    },
+    {
+      id: 'rss-bbc-front',
+      name: 'BBC News',
+      url: 'https://feeds.bbci.co.uk/news/rss.xml',
+      enabled: true,
+      builtin: true,
+      last_checked_at: null as string | null,
+      last_ok: null as boolean | null,
+      last_items: null as number | null,
+      last_error: null as string | null,
+      last_sample: null as string | null,
+      created_at: '2026-01-01T00:00:04.000Z',
+    },
+    {
+      id: 'rss-bbc-entertainment',
+      name: 'BBC Entertainment & Arts',
+      url: 'https://feeds.bbci.co.uk/news/entertainment_and_arts/rss.xml',
+      enabled: true,
+      builtin: true,
+      last_checked_at: null as string | null,
+      last_ok: null as boolean | null,
+      last_items: null as number | null,
+      last_error: null as string | null,
+      last_sample: null as string | null,
+      created_at: '2026-01-01T00:00:05.000Z',
+    },
+    {
+      id: 'rss-guardian-tech',
+      name: 'The Guardian · technology',
+      url: 'https://www.theguardian.com/technology/rss',
+      enabled: true,
+      builtin: true,
+      last_checked_at: null as string | null,
+      last_ok: null as boolean | null,
+      last_items: null as number | null,
+      last_error: null as string | null,
+      last_sample: null as string | null,
+      created_at: '2026-01-01T00:00:06.000Z',
+    },
+    {
+      id: 'rss-verge',
+      name: 'The Verge',
+      url: 'https://www.theverge.com/rss/index.xml',
+      enabled: true,
+      builtin: true,
+      last_checked_at: null as string | null,
+      last_ok: null as boolean | null,
+      last_items: null as number | null,
+      last_error: null as string | null,
+      last_sample: null as string | null,
+      created_at: '2026-01-01T00:00:07.000Z',
+    },
+    {
+      id: 'rss-npr-tech',
+      name: 'NPR · technology',
+      url: 'https://feeds.npr.org/1019/rss.xml',
+      enabled: true,
+      builtin: true,
+      last_checked_at: null as string | null,
+      last_ok: null as boolean | null,
+      last_items: null as number | null,
+      last_error: null as string | null,
+      last_sample: null as string | null,
+      created_at: '2026-01-01T00:00:08.000Z',
+    },
+    {
+      id: 'rss-ars',
+      name: 'Ars Technica',
+      url: 'https://feeds.arstechnica.com/arstechnica/index',
+      enabled: true,
+      builtin: true,
+      last_checked_at: null as string | null,
+      last_ok: null as boolean | null,
+      last_items: null as number | null,
+      last_error: null as string | null,
+      last_sample: null as string | null,
+      created_at: '2026-01-01T00:00:09.000Z',
     },
   ],
   embeddings: [] as { signal_id: string; model: string; vector: number[] }[],
@@ -927,6 +1021,22 @@ export function memoryListRssFeeds(): MemoryRssFeed[] {
   return store.rssFeeds.map((f) => ({ ...f }))
 }
 
+export function memoryNextRssFeed(): MemoryRssFeed | null {
+  const enabled = store.rssFeeds.filter((f) => f.enabled)
+  if (!enabled.length) return null
+  const ranked = [...enabled].sort((a, b) => {
+    if (a.last_checked_at == null && b.last_checked_at != null) return -1
+    if (a.last_checked_at != null && b.last_checked_at == null) return 1
+    if (a.last_checked_at != null && b.last_checked_at != null) {
+      const byCheck = a.last_checked_at.localeCompare(b.last_checked_at)
+      if (byCheck !== 0) return byCheck
+    }
+    return a.created_at.localeCompare(b.created_at)
+  })
+  const feed = ranked[0]
+  return feed ? { ...feed } : null
+}
+
 export function memoryAddRssFeed(name: string, url: string): MemoryRssFeed {
   if (store.rssFeeds.some((f) => f.url === url)) {
     throw new Error('That feed is already listed')
@@ -991,27 +1101,24 @@ export function memorySetMemberName(email: string, name: string) {
 }
 
 export function memoryDeleteMember(email: string) {
-  const member = store.members.find((m) => m.email === email)
   store.members = store.members.filter((m) => m.email !== email)
-  if (member) {
-    store.onboarding = store.onboarding.filter((row) => row.member_id !== member.id)
-  }
+  store.onboarding = store.onboarding.filter((row) => row.email !== email)
 }
 
-export function memoryListOnboarding(memberId: string) {
+export function memoryListOnboarding(email: string) {
   return store.onboarding
-    .filter((row) => row.member_id === memberId)
+    .filter((row) => row.email === email)
     .map((row) => ({ ...row }))
 }
 
 export function memoryUpsertOnboarding(
-  memberId: string,
+  email: string,
   questionId: string,
   optionId: string,
 ) {
   const updated_at = new Date().toISOString()
   const existing = store.onboarding.find(
-    (row) => row.member_id === memberId && row.question_id === questionId,
+    (row) => row.email === email && row.question_id === questionId,
   )
   if (existing) {
     existing.option_id = optionId
@@ -1019,11 +1126,80 @@ export function memoryUpsertOnboarding(
     return
   }
   store.onboarding.push({
-    member_id: memberId,
+    email,
     question_id: questionId,
     option_id: optionId,
     updated_at,
   })
+}
+
+export function memoryListInvites() {
+  return [...store.invites].sort((a, b) => b.created_at.localeCompare(a.created_at))
+}
+
+export function memoryPeekInvite(code: string) {
+  const row = store.invites.find((item) => item.code === code)
+  return row ? { ...row } : null
+}
+
+export function memoryClaimInvite(code: string, email: string) {
+  const row = store.invites.find((item) => item.code === code)
+  if (!row || row.activated_at) {
+    throw new Error('That invite code is invalid or already used')
+  }
+  row.activated_at = new Date().toISOString()
+  row.activated_by = email
+}
+
+export function memoryListAccessRequests() {
+  return store.accessRequests.map((row) => ({ ...row }))
+}
+
+export function memorySubmitAccessRequest(email: string) {
+  const existing = store.accessRequests.find((row) => row.email === email)
+  if (existing?.status === 'pending') return { ...existing }
+  const created_at = new Date().toISOString()
+  if (!existing) {
+    const row = {
+      id: id(),
+      email,
+      status: 'pending' as const,
+      created_at,
+      decided_at: null,
+      decided_by: null,
+    }
+    store.accessRequests.unshift(row)
+    return { ...row }
+  }
+  existing.status = 'pending'
+  existing.created_at = created_at
+  existing.decided_at = null
+  existing.decided_by = null
+  return { ...existing }
+}
+
+export function memoryDecideAccessRequest(
+  email: string,
+  status: 'approved' | 'declined',
+  decidedBy: string,
+) {
+  const row = store.accessRequests.find((item) => item.email === email)
+  if (!row) throw new Error('That request was not found')
+  row.status = status
+  row.decided_at = new Date().toISOString()
+  row.decided_by = decidedBy
+}
+
+export function memoryInsertInvites(
+  batch: Array<(typeof store.invites)[number]>,
+) {
+  for (const row of batch) {
+    if (store.invites.some((item) => item.code === row.code)) {
+      throw new Error('Could not generate a unique invite code')
+    }
+  }
+  store.invites.unshift(...batch.map((row) => ({ ...row })))
+  return batch.map((row) => ({ ...row }))
 }
 
 export function memoryOnboardingCounts() {

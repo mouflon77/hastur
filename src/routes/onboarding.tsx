@@ -7,8 +7,7 @@ export const Route = createFileRoute('/onboarding')({
   loader: async () => {
     const session = await getAdminSessionFn()
     if (!session) throw redirect({ to: '/login' })
-    if (session.role !== 'member') throw redirect({ to: '/pulse' })
-    if (!session.name) throw redirect({ to: '/login' })
+    if (session.role === 'member' && !session.name) throw redirect({ to: '/login' })
     if (session.onboarded) throw redirect({ to: '/pulse' })
     const answers = await getMyOnboardingFn()
     return { answers }

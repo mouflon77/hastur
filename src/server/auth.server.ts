@@ -29,10 +29,17 @@ import {
   type OnboardingQuestionStats,
 } from '#/lib/onboarding'
 import {
-  answersForMember,
+  answersForEmail,
   onboardingCounts,
   upsertOnboardingAnswer,
 } from '#/data/queries/onboarding'
+import { assertInviteAvailable, claimInviteCode, createInviteBatch, listInviteCodes } from '#/data/queries/invites'
+import {
+  decideAccessRequest,
+  findAccessRequest,
+  listAccessRequests,
+  submitAccessRequest,
+} from '#/data/queries/accessRequests'
 import {
   bumpLoginCodeAttempt,
   deleteLoginCodes,
@@ -112,12 +119,7 @@ export async function getAdminSession(): Promise<AdminSession | null> {
       clearAdminSession()
       return null
     }
-    const answers = await answersForMember(member.id)
-    return {
-      ...session,
-      name: member.name,
-      onboarded: isOnboardingComplete(answers),
-    }
+    return applyOnboarding({ ...session, name: member.name })
   }
   const admin = await findAdminByEmail(session.email)
   if (!admin) {
@@ -125,10 +127,17 @@ export async function getAdminSession(): Promise<AdminSession | null> {
     return null
   }
   const hash = await passwordHashForEmail(admin.email)
-  return sessionFromAdmin({
-    ...admin,
-    has_password: Boolean(hash?.startsWith('pbkdf2:')),
-  })
+  return applyOnboarding(
+    sessionFromAdmin({
+      ...admin,
+      has_password: Boolean(hash?.startsWith('pbkdf2:')),
+    }),
+  )
+}
+
+async function applyOnboarding(session: AdminSession): Promise<AdminSession> {
+  const answers = await answersForEmail(session.email)
+  return { ...session, onboarded: isOnboardingComplete(answers) }
 }
 
 function memberSession(
@@ -168,10 +177,7 @@ export async function setProfileName(raw: string): Promise<AdminSession> {
 
 export async function getMyOnboarding(): Promise<OnboardingAnswers> {
   const session = await requireSignedInSession()
-  if (session.role !== 'member') return {}
-  const member = await findMemberByEmail(session.email)
-  if (!member) return {}
-  return answersForMember(member.id)
+  return answersForEmail(session.email)
 }
 
 export async function saveOnboardingAnswer(input: {
@@ -179,21 +185,22 @@ export async function saveOnboardingAnswer(input: {
   optionId: string
 }): Promise<AdminSession> {
   const session = await requireSignedInSession()
-  if (session.role !== 'member') {
-    throw new Error('Onboarding is for signed-up profiles')
-  }
   const choice = onboardingOption(input.questionId, input.optionId)
-  const member = await findMemberByEmail(session.email)
-  if (!member) throw new Error('Account not found')
-  await upsertOnboardingAnswer(member.id, choice.questionId, choice.optionId)
-  const answers = await answersForMember(member.id)
-  const next = memberSession(
-    session.email,
-    member.name,
-    isOnboardingComplete(answers),
-  )
+  await upsertOnboardingAnswer(session.email, choice.questionId, choice.optionId)
+  const next = await applyOnboarding(session)
   await issueAdminSession(next)
   return next
+}
+
+export async function listInvitesForAdmin() {
+  await requireAdminSession()
+  return listInviteCodes()
+}
+
+export async function generateInvitesForAdmin() {
+  const session = await requireAdminSession()
+  await createInviteBatch(session.email)
+  return listInviteCodes()
 }
 
 export async function onboardingStatsForAdmin(): Promise<OnboardingQuestionStats[]> {
@@ -249,12 +256,18 @@ function hashesMatch(a: string, b: string): boolean {
   return out === 0
 }
 
-/** Anyone with an email can request a code. Admins and new profiles share this path. */
-export async function requestLoginCode(email: string): Promise<{ ok: true }> {
+/** Existing accounts sign in with email. New accounts also need an unused invite code. */
+export async function requestLoginCode(
+  email: string,
+  inviteCode?: string,
+): Promise<{ ok: true }> {
   const key = await getServerEnv('RESEND_API_KEY')
   const from = await getServerEnv('RESEND_FROM')
   if (!key || !from) throw new Error('Sign-in email is not set up yet')
   const normalized = normalizeEmail(email)
+  if (!(await accessRole(normalized))) {
+    await assertInviteAvailable(inviteCode ?? '')
+  }
   if (await loginCodeSendBlocked(normalized)) return { ok: true }
   const code = randomLoginCode()
   await insertLoginCode(normalized, await hashLoginCode(normalized, code))
@@ -271,6 +284,7 @@ export async function requestLoginCode(email: string): Promise<{ ok: true }> {
 export async function verifyLoginCode(input: {
   email: string
   code: string
+  inviteCode?: string
 }): Promise<AdminSession> {
   const normalized = normalizeEmail(input.email)
   const code = input.code.replace(/\s/g, '')
@@ -290,26 +304,24 @@ export async function verifyLoginCode(input: {
     if (attempts >= LOGIN_CODE_MAX_ATTEMPTS) await deleteLoginCodes(normalized)
     fail()
   }
-  await deleteLoginCodes(normalized)
   let role = await accessRole(normalized)
   if (!role) {
+    await claimInviteCode(input.inviteCode ?? '', normalized)
     await addMember(normalized, 'signup')
     role = 'member'
   }
+  await deleteLoginCodes(normalized)
   if (role === 'member') {
     const member = await findMemberByEmail(normalized)
-    const answers = member ? await answersForMember(member.id) : {}
-    const session = memberSession(
-      normalized,
-      member?.name ?? null,
-      isOnboardingComplete(answers),
+    const session = await applyOnboarding(
+      memberSession(normalized, member?.name ?? null, false),
     )
     await issueAdminSession(session)
     return session
   }
   const admin = await findAdminByEmail(normalized)
   if (!admin) fail()
-  const session = sessionFromAdmin(admin!)
+  const session = await applyOnboarding(sessionFromAdmin(admin!))
   await issueAdminSession(session)
   return session
 }
@@ -414,6 +426,51 @@ export async function upsertAdminForSuper(input: {
   })
 }
 
+export async function requestEarlyAccess(email: string): Promise<{ ok: true }> {
+  const normalized = normalizeEmail(email)
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
+    throw new Error('Enter a valid email')
+  }
+  if (
+    (await findAdminByEmail(normalized)) ||
+    (await findMemberByEmail(normalized))
+  ) {
+    throw new Error('You already have access. Sign in with this email.')
+  }
+  const existing = await findAccessRequest(normalized)
+  if (existing?.status === 'approved') {
+    throw new Error('You already have access. Sign in with this email.')
+  }
+  await submitAccessRequest(normalized)
+  return { ok: true }
+}
+
+export async function listAccessRequestsForAdmin() {
+  await requireSuperSession()
+  return listAccessRequests()
+}
+
+export async function decideEarlyAccess(
+  email: string,
+  decision: 'approved' | 'declined',
+) {
+  const actor = await requireSuperSession()
+  const request = await findAccessRequest(email)
+  if (!request) throw new Error('That request was not found')
+  if (decision === 'declined') {
+    if (request.status === 'approved') {
+      throw new Error('Remove them from Members to take access away')
+    }
+    await decideAccessRequest(email, 'declined', actor.email)
+    return listAccessRequests()
+  }
+  if (!(await findMemberByEmail(email))) {
+    await addMemberForSuper(email)
+  }
+  await decideAccessRequest(email, 'approved', actor.email)
+  return listAccessRequests()
+}
+
 export async function listMembersForSuper() {
   await requireSuperSession()
   const { listMembers } = await import('#/data/queries/members')
@@ -422,11 +479,22 @@ export async function listMembersForSuper() {
 
 export async function addMemberForSuper(email: string) {
   const actor = await requireSuperSession()
-  const { addMember } = await import('#/data/queries/members')
+  const { addMember, deleteMember } = await import('#/data/queries/members')
   if (await findAdminByEmail(email)) {
     throw new Error('That email is already an admin')
   }
-  return addMember(email, actor.email)
+  if (await findMemberByEmail(email)) {
+    throw new Error('That person is already a member')
+  }
+  const member = await addMember(email, actor.email)
+  try {
+    const { sendEarlyAccessEmail } = await import('#/server/resend.server')
+    await sendEarlyAccessEmail(member.email)
+  } catch (err) {
+    await deleteMember(member.email)
+    throw err
+  }
+  return member
 }
 
 export async function deleteMemberForSuper(email: string) {
