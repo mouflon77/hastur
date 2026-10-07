@@ -1,37 +1,41 @@
-/**
- * Default working brief for lore ↔ coin matching.
- * Editable in Settings. Lines starting with ALIAS / BOOST / BLOCK are machine-read.
- */
-export const DEFAULT_MATCH_PROMPT = `# Hastur match brief
-Goal: link X / news lore to real pump.fun or Pons coins — only when a trencher
-would agree the coin is *that* story.
+import type { MatchRule } from '#/data/types'
 
-## Core rules
+/**
+ * Core Learning — permanent shield.
+ * Injected as Gemini systemInstruction. Not editable from Match Lab.
+ */
+export const CORE_MATCH_SYSTEM_INSTRUCTION = `You are Hastur's lore↔coin matcher for X/news narratives and pump.fun/Pons mints.
+
+Core rules (unalterable):
 1. Exact $TICKER or full coin name in the lore beats everything.
 2. Coin hook equality (hook text === name or symbol) is a strong yes.
-3. Multi-token overlap between hook and coin name is OK when tokens are specific
-   (length ≥ 4), not generic words like viral / meme / coin.
-4. Never attach a mint because both sides say "viral", "culture", "news", or "phrase".
-5. One coin must not glue onto every narrative — prefer no match over a weak one.
+3. Multi-token overlap between hook and coin name is OK only when tokens are specific (length ≥ 4), not generic words like viral / meme / coin / culture / token / news / phrase.
+4. Never attach a mint because both sides share only universal words.
+5. Prefer a null result over a high-uncertainty affinity. One coin must not absorb multiple disconnected narratives.
+6. Additional Learning rules and examples in the user message are human-curated. Follow them. Do not invent new coins outside the candidate list.
+7. Do not modify any cosine or score numbers already calculated in the user message.`
 
-## How social lore feeds into this
-- X posts and news hooks become the narrative coin_hook and title.
-- We match that text against indexed launch name + symbol from DexScreener / chain.
-- Rematch runs on every 15-minute chain pass and on Refresh.
+/**
+ * Operator notes stored in match_brain.prompt.
+ * Machine training lives in match_rules rows, not ALIAS lines.
+ */
+export const DEFAULT_MATCH_PROMPT = `# Hastur match notes
+Operator context for Gemini (Additional Learning still comes from Match Lab rules).
 
-## Learnable directives (one per line — the matcher parses these)
-# ALIAS <lore phrase> => <SYMBOL>
-# BOOST <word or phrase>
-# BLOCK <SYMBOL>          — require exact ticker in lore before linking this mint
-ALIAS gonta => GONTA
-ALIAS capybara => GONTA
-BOOST hashtag
+- Rematch runs on chain pass and Refresh.
+- Exact ticker / name / hook still wins before soft affinity.
 `
 
+/** @deprecated kept for one-time migration of old ALIAS / BOOST / BLOCK lines */
 export type MatchDirective =
-  | { kind: 'alias'; from: string; toSymbol: string }
+  | {
+      kind: 'alias'
+      from: string
+      toSymbol: string
+      address?: string | null
+    }
   | { kind: 'boost'; phrase: string }
-  | { kind: 'block'; symbol: string }
+  | { kind: 'block'; symbol: string; address?: string | null }
 
 export function parseMatchDirectives(prompt: string): MatchDirective[] {
   const out: MatchDirective[] = []
@@ -61,4 +65,46 @@ export function parseMatchDirectives(prompt: string): MatchDirective[] {
     }
   }
   return out
+}
+
+/** Flatten active DB rules into the same directive shape the scorer already understands. */
+export function directivesFromRules(rules: MatchRule[]): MatchDirective[] {
+  const out: MatchDirective[] = []
+  for (const rule of rules) {
+    if (!rule.active) continue
+    const phrase = rule.phrase.trim()
+    const symbol = rule.coin_symbol.trim().replace(/^\$/, '').toUpperCase()
+    const address = rule.coin_address?.trim() || null
+    if (rule.kind === 'positive' && phrase && (symbol || address)) {
+      out.push({
+        kind: 'alias',
+        from: phrase,
+        toSymbol: symbol,
+        address,
+      })
+    } else if (rule.kind === 'boost' && phrase) {
+      out.push({ kind: 'boost', phrase })
+    } else if (rule.kind === 'negative' && (symbol || address)) {
+      out.push({
+        kind: 'block',
+        symbol,
+        address,
+      })
+    }
+  }
+  return out
+}
+
+export function formatRulesForPrompt(rules: MatchRule[]): string {
+  const active = rules.filter((r) => r.active)
+  if (!active.length) return '(none yet)'
+  return active
+    .map((r) => {
+      const coin = r.coin_symbol
+        ? `$${r.coin_symbol}${r.coin_address ? ` ${r.coin_address}` : ''}`
+        : '(no coin)'
+      const why = r.rationale ? ` · why=${JSON.stringify(r.rationale.slice(0, 160))}` : ''
+      return `- ${r.kind.toUpperCase()}: phrase=${JSON.stringify(r.phrase)} → ${coin}${why}`
+    })
+    .join('\n')
 }

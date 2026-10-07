@@ -53,6 +53,7 @@ const store = {
   matchUseGemini: true,
   matchUpdatedAt: new Date().toISOString(),
   matchExamples: [] as MatchExample[],
+  matchRules: [] as import('#/data/types').MatchRule[],
   admins: [] as import('#/data/adminTypes').AdminUser[],
   adminPasswords: {} as Record<string, string>,
   passwordResets: [] as Array<{
@@ -77,6 +78,9 @@ const store = {
     id: string
     email: string
     status: 'pending' | 'approved' | 'declined'
+    pumpfun_url: string | null
+    fomo_url: string | null
+    pons_url: string | null
     created_at: string
     decided_at: string | null
     decided_by: string | null
@@ -86,8 +90,10 @@ const store = {
     code: string
     created_at: string
     created_by: string
+    copied_at: string | null
     activated_at: string | null
     activated_by: string | null
+    activated_member_name: string | null
   }>,
   loginCodes: [] as Array<{
     id: string
@@ -801,6 +807,77 @@ export function memoryPatchNarrativeScores(
   Object.assign(row, patch, { updated_at: new Date().toISOString() })
 }
 
+export function memoryListMatchRules(): import('#/data/types').MatchRule[] {
+  return [...store.matchRules]
+    .sort(
+      (a, b) =>
+        Number(b.active) - Number(a.active) ||
+        new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime(),
+    )
+    .map((r) => ({ ...r }))
+}
+
+export function memoryUpsertMatchRule(input: {
+  id?: string
+  kind?: import('#/data/types').MatchRuleKind
+  phrase?: string
+  coin_symbol?: string
+  coin_name?: string
+  coin_address?: string | null
+  rationale?: string
+  active?: boolean
+  created_by?: string | null
+}): import('#/data/types').MatchRule {
+  const now = new Date().toISOString()
+  const existing = input.id
+    ? store.matchRules.find((r) => r.id === input.id)
+    : null
+  const row: import('#/data/types').MatchRule = {
+    id: existing?.id ?? input.id ?? id(),
+    kind: input.kind ?? existing?.kind ?? 'positive',
+    phrase: (input.phrase ?? existing?.phrase ?? '').trim(),
+    coin_symbol: (input.coin_symbol ?? existing?.coin_symbol ?? '')
+      .trim()
+      .replace(/^\$/, '')
+      .toUpperCase(),
+    coin_name: (input.coin_name ?? existing?.coin_name ?? '').trim(),
+    coin_address:
+      input.coin_address !== undefined
+        ? input.coin_address?.trim() || null
+        : (existing?.coin_address ?? null),
+    rationale: (input.rationale ?? existing?.rationale ?? '').trim(),
+    active: input.active ?? existing?.active ?? true,
+    phrase_hash: existing?.phrase_hash ?? null,
+    created_at: existing?.created_at ?? now,
+    updated_at: now,
+    created_by: input.created_by ?? existing?.created_by ?? null,
+  }
+  store.matchRules = [row, ...store.matchRules.filter((r) => r.id !== row.id)].slice(
+    0,
+    300,
+  )
+  store.matchUpdatedAt = now
+  return { ...row }
+}
+
+export function memorySetMatchRuleActive(id: string, active: boolean): void {
+  const row = store.matchRules.find((r) => r.id === id)
+  if (!row) return
+  row.active = active
+  row.updated_at = new Date().toISOString()
+  store.matchUpdatedAt = row.updated_at
+}
+
+export function memoryDeleteMatchRule(id: string): boolean {
+  const before = store.matchRules.length
+  store.matchRules = store.matchRules.filter((r) => r.id !== id)
+  if (store.matchRules.length !== before) {
+    store.matchUpdatedAt = new Date().toISOString()
+    return true
+  }
+  return false
+}
+
 export function memoryGetMatchBrain(): MatchBrain {
   return {
     prompt: store.matchPrompt,
@@ -810,6 +887,7 @@ export function memoryGetMatchBrain(): MatchBrain {
       (a, b) =>
         new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
     ),
+    rules: memoryListMatchRules(),
     updated_at: store.matchUpdatedAt,
   }
 }
@@ -1134,12 +1212,28 @@ export function memoryUpsertOnboarding(
 }
 
 export function memoryListInvites() {
-  return [...store.invites].sort((a, b) => b.created_at.localeCompare(a.created_at))
+  return [...store.invites]
+    .sort((a, b) => b.created_at.localeCompare(a.created_at))
+    .map((row) => {
+      const member = row.activated_by
+        ? store.members.find((m) => m.email === row.activated_by)
+        : null
+      return {
+        ...row,
+        activated_member_name: member?.name ?? row.activated_member_name ?? null,
+      }
+    })
 }
 
 export function memoryPeekInvite(code: string) {
   const row = store.invites.find((item) => item.code === code)
   return row ? { ...row } : null
+}
+
+export function memoryMarkInviteCopied(id: string) {
+  const row = store.invites.find((item) => item.id === id)
+  if (!row || row.activated_at) return
+  if (!row.copied_at) row.copied_at = new Date().toISOString()
 }
 
 export function memoryClaimInvite(code: string, email: string) {
@@ -1149,21 +1243,38 @@ export function memoryClaimInvite(code: string, email: string) {
   }
   row.activated_at = new Date().toISOString()
   row.activated_by = email
+  const member = store.members.find((m) => m.email === email)
+  row.activated_member_name = member?.name ?? null
 }
 
 export function memoryListAccessRequests() {
   return store.accessRequests.map((row) => ({ ...row }))
 }
 
-export function memorySubmitAccessRequest(email: string) {
+export function memorySubmitAccessRequest(
+  email: string,
+  profiles: {
+    pumpfun_url: string | null
+    fomo_url: string | null
+    pons_url: string | null
+  },
+) {
   const existing = store.accessRequests.find((row) => row.email === email)
-  if (existing?.status === 'pending') return { ...existing }
+  if (existing?.status === 'pending') {
+    existing.pumpfun_url = profiles.pumpfun_url
+    existing.fomo_url = profiles.fomo_url
+    existing.pons_url = profiles.pons_url
+    return { ...existing }
+  }
   const created_at = new Date().toISOString()
   if (!existing) {
     const row = {
       id: id(),
       email,
       status: 'pending' as const,
+      pumpfun_url: profiles.pumpfun_url,
+      fomo_url: profiles.fomo_url,
+      pons_url: profiles.pons_url,
       created_at,
       decided_at: null,
       decided_by: null,
@@ -1172,6 +1283,9 @@ export function memorySubmitAccessRequest(email: string) {
     return { ...row }
   }
   existing.status = 'pending'
+  existing.pumpfun_url = profiles.pumpfun_url
+  existing.fomo_url = profiles.fomo_url
+  existing.pons_url = profiles.pons_url
   existing.created_at = created_at
   existing.decided_at = null
   existing.decided_by = null
@@ -1198,7 +1312,13 @@ export function memoryInsertInvites(
       throw new Error('Could not generate a unique invite code')
     }
   }
-  store.invites.unshift(...batch.map((row) => ({ ...row })))
+  store.invites.unshift(
+    ...batch.map((row) => ({
+      ...row,
+      copied_at: row.copied_at ?? null,
+      activated_member_name: row.activated_member_name ?? null,
+    })),
+  )
   return batch.map((row) => ({ ...row }))
 }
 

@@ -44,11 +44,18 @@ export const verifyLoginCodeFn = createServerFn({ method: 'POST' })
 
 export const requestEarlyAccessFn = createServerFn({ method: 'POST' })
   .validator((data: unknown) =>
-    z.object({ email: z.string().email() }).parse(data),
+    z
+      .object({
+        email: z.string().email(),
+        pumpfun_url: z.string().max(300).optional().nullable(),
+        fomo_url: z.string().max(300).optional().nullable(),
+        pons_url: z.string().max(300).optional().nullable(),
+      })
+      .parse(data),
   )
   .handler(async ({ data }) => {
     const { requestEarlyAccess } = await import('#/server/auth.server')
-    return requestEarlyAccess(data.email)
+    return requestEarlyAccess(data)
   })
 
 export const listAccessRequestsFn = createServerFn({ method: 'GET' }).handler(
@@ -85,6 +92,15 @@ export const generateInvitesFn = createServerFn({ method: 'POST' }).handler(
     return generateInvitesForAdmin()
   },
 )
+
+export const markInviteCopiedFn = createServerFn({ method: 'POST' })
+  .validator((data: unknown) =>
+    z.object({ id: z.string().min(1).max(80) }).parse(data),
+  )
+  .handler(async ({ data }) => {
+    const { markInviteCopiedForAdmin } = await import('#/server/auth.server')
+    return markInviteCopiedForAdmin(data.id)
+  })
 
 export const listMembersFn = createServerFn({ method: 'GET' }).handler(
   async () => {

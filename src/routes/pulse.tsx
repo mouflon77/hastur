@@ -3,7 +3,6 @@ import { useServerFn } from '@tanstack/react-start'
 import { ChevronLeft, ChevronRight, Columns3 } from 'lucide-react'
 import { useEffect, useState, useTransition } from 'react'
 import { z } from 'zod'
-import { EarlyAccessForm } from '#/components/auth/EarlyAccessForm'
 import { FeedCard } from '#/components/feed/FeedCard'
 import { AdminCoinRail } from '#/components/pulse/AdminCoinRail'
 import { NarrativeBoard } from '#/components/pulse/NarrativeBoard'
@@ -75,19 +74,20 @@ export const Route = createFileRoute('/pulse')({
     try {
       session = await getAdminSessionFn()
     } catch {
-      return { role: null, isAdmin: false, signedIn: false }
+      throw redirect({ to: '/' })
     }
-    if (session?.role === 'member' && !session.name) {
+    if (!session) throw redirect({ to: '/' })
+    if (session.role === 'member' && !session.name) {
       throw redirect({ to: '/login' })
     }
-    if (session && !session.onboarded) {
+    if (!session.onboarded) {
       throw redirect({ to: '/onboarding' })
     }
-    const role = session?.role ?? null
+    const role = session.role
     return {
       role,
       isAdmin: role === 'super' || role === 'admin',
-      signedIn: role != null,
+      signedIn: true as const,
     }
   },
   head: () => ({
@@ -365,25 +365,21 @@ function PulsePageView() {
     >
       <main
         className={cn(
-          'mx-auto px-4 pb-10 md:px-6 md:pb-14',
-          signedIn ? 'pt-0' : 'pt-10 md:pt-14',
-          layout === 'board' && signedIn ? 'max-w-[1440px]' : 'max-w-3xl',
+          'mx-auto px-4 pb-10 pt-0 md:px-6 md:pb-14',
+          layout === 'board' ? 'max-w-[1440px]' : 'max-w-3xl',
         )}
       >
-        {signedIn ? (
-          <AdminCoinRail
-            coins={coins}
-            onCoinsChange={setCoins}
-            readOnly={!isAdmin}
-          />
-        ) : null}
+        <AdminCoinRail
+          coins={coins}
+          onCoinsChange={setCoins}
+          readOnly={!isAdmin}
+        />
         <h1 className="max-w-4xl text-4xl leading-[1.08] font-bold tracking-tight text-foreground md:text-6xl">
           Pulse
         </h1>
-        {signedIn ? null : <EarlyAccessForm />}
 
         <div className="mt-4 mb-3 flex flex-wrap items-center gap-2">
-          {layout === 'feed' || !signedIn ? (
+          {layout === 'feed' ? (
             (
             [
               {

@@ -2,9 +2,11 @@ import type { Launch, MatchBrain, MatchExample } from '#/data/types'
 import { rankCoinStories, STORY_MATCH_THRESHOLD } from '#/modules/index/narrativeRank'
 import { isDemoLaunch } from '#/modules/index/demoLaunch'
 import {
+  directivesFromRules,
   parseMatchDirectives,
   type MatchDirective,
 } from '#/modules/index/matchBrief'
+import type { MatchRule } from '#/data/types'
 
 /**
  * Tickers that are ordinary words. "see", "cat", "home", and "king"
@@ -209,6 +211,7 @@ export type LaunchMatch = {
 export type MatchContext = {
   prompt?: string
   examples?: MatchExample[]
+  rules?: MatchRule[]
   minScore?: number
   useGemini?: boolean
   directives?: MatchDirective[]
@@ -226,12 +229,15 @@ export function getMatchContext(): MatchContext {
 }
 
 export function contextFromBrain(brain: MatchBrain): MatchContext {
+  const fromRules = directivesFromRules(brain.rules ?? [])
+  const fromPrompt = parseMatchDirectives(brain.prompt)
   return {
     prompt: brain.prompt,
     examples: brain.examples,
+    rules: brain.rules ?? [],
     minScore: brain.min_score,
     useGemini: brain.use_gemini,
-    directives: parseMatchDirectives(brain.prompt),
+    directives: [...fromRules, ...fromPrompt],
   }
 }
 
@@ -280,16 +286,20 @@ export function scoreLaunchAgainstNarrative(
   for (const d of directives) {
     if (d.kind === 'alias') {
       const fromNorm = normalize(d.from)
+      const addrHit =
+        !!d.address &&
+        d.address.toLowerCase() === launch.address.toLowerCase()
       if (
         fromNorm.length >= 3 &&
-        (normalize(launch.symbol) === normalize(d.toSymbol) ||
+        (addrHit ||
+          normalize(launch.symbol) === normalize(d.toSymbol) ||
           normalize(launch.name) === normalize(d.toSymbol)) &&
         (corpus.includes(d.from.toLowerCase()) ||
           hookNorm.includes(fromNorm) ||
           hasWholeWord(corpus, d.from))
       ) {
         score += 28
-        reasons.push(`ALIAS ${d.from} => $${d.toSymbol}`)
+        reasons.push(`ALIAS ${d.from} => $${launch.symbol}`)
       }
     }
     if (d.kind === 'boost' && hasWholeWord(corpus, d.phrase)) {
@@ -297,13 +307,22 @@ export function scoreLaunchAgainstNarrative(
       score += 4
       reasons.push(`BOOST ${d.phrase}`)
     }
-    if (d.kind === 'block' && normalize(d.symbol) === sym) {
-      const tickerInLore = hasWholeWord(corpus, launch.symbol)
-      if (!tickerInLore) {
-        return {
-          launch,
-          score: 0,
-          reasons: [`BLOCK $${d.symbol} — ticker not in lore`],
+    if (d.kind === 'block') {
+      const addr = d.address?.toLowerCase() ?? ''
+      const hit =
+        (!!d.symbol && normalize(d.symbol) === sym) ||
+        (!!addr && addr === launch.address.toLowerCase())
+      if (hit) {
+        const tickerInLore = hasWholeWord(corpus, launch.symbol)
+        const caInLore = !!addr && corpus.includes(addr)
+        if (!tickerInLore && !caInLore) {
+          return {
+            launch,
+            score: 0,
+            reasons: [
+              `BLOCK ${addr ? `${addr.slice(0, 8)}…` : `$${d.symbol}`} — mint/ticker not in lore`,
+            ],
+          }
         }
       }
     }
@@ -478,6 +497,124 @@ export function matchLaunchesToNarrative(
 }
 
 /**
+ * Human-verified positive rules can lock a match without Gemini.
+ * Phrase appears in the post, or post↔phrase cosine clears the floor.
+ */
+async function adminRuleForceMatches(
+  launches: Launch[],
+  postText: string,
+  rules: MatchRule[],
+): Promise<LaunchMatch[]> {
+  const positives = rules.filter(
+    (rule) => rule.active && rule.kind === 'positive' && rule.phrase.trim(),
+  )
+  if (!positives.length) return []
+
+  let postVec: number[] | null = null
+  try {
+    const { textHash, cosineSimilarity } = await import(
+      '#/modules/index/narrativeRank'
+    )
+    const { getGeminiKey, geminiEmbedBatch, EMBED_MODEL } = await import(
+      '#/modules/index/gemini'
+    )
+    const { dbAllInChunks, getDb } = await import('#/data/db')
+    const db = await getDb()
+    if (db && getGeminiKey()) {
+      const postHash = await textHash(postText)
+      const hashes = [
+        postHash,
+        ...positives.map((r) => r.phrase_hash).filter((h): h is string => !!h),
+      ]
+      const cached = await dbAllInChunks<{
+        text_hash: string
+        vector_json: string
+      }>(
+        db,
+        (inSql) =>
+          `SELECT text_hash, vector_json FROM text_embeddings
+           WHERE text_hash IN ${inSql} AND model = ?`,
+        [...new Set(hashes)],
+        [EMBED_MODEL],
+      )
+      const vectors = new Map<string, number[]>()
+      for (const row of cached) {
+        try {
+          const parsed = JSON.parse(String(row.vector_json)) as number[]
+          if (Array.isArray(parsed) && parsed.length > 8) {
+            vectors.set(String(row.text_hash), parsed)
+          }
+        } catch {
+          /* ignore bad vector */
+        }
+      }
+      postVec = vectors.get(postHash) ?? null
+      if (!postVec) {
+        const [vector] = await geminiEmbedBatch([postText])
+        if (vector?.length) postVec = vector
+      }
+      const out: LaunchMatch[] = []
+      for (const rule of positives) {
+        const phraseHit =
+          hasWholeWord(postText, rule.phrase) ||
+          postText.toLowerCase().includes(rule.phrase.toLowerCase())
+        let vectorHit = false
+        if (postVec && rule.phrase_hash) {
+          const phraseVec = vectors.get(rule.phrase_hash)
+          if (phraseVec) {
+            vectorHit =
+              cosineSimilarity(postVec, phraseVec) >= STORY_MATCH_THRESHOLD
+          }
+        }
+        if (!phraseHit && !vectorHit) continue
+        const sym = normalize(rule.coin_symbol)
+        const addr = rule.coin_address?.toLowerCase() ?? ''
+        const launch = launches.find(
+          (l) =>
+            (sym && normalize(l.symbol) === sym) ||
+            (addr && l.address.toLowerCase() === addr),
+        )
+        if (!launch) continue
+        out.push({
+          launch,
+          score: 92,
+          reasons: [
+            vectorHit
+              ? `admin positive lock (${rule.phrase})`
+              : `admin positive phrase (${rule.phrase})`,
+          ],
+        })
+      }
+      return out
+    }
+  } catch {
+    /* fall through to phrase-only */
+  }
+
+  const out: LaunchMatch[] = []
+  for (const rule of positives) {
+    const phraseHit =
+      hasWholeWord(postText, rule.phrase) ||
+      postText.toLowerCase().includes(rule.phrase.toLowerCase())
+    if (!phraseHit) continue
+    const sym = normalize(rule.coin_symbol)
+    const addr = rule.coin_address?.toLowerCase() ?? ''
+    const launch = launches.find(
+      (l) =>
+        (sym && normalize(l.symbol) === sym) ||
+        (addr && l.address.toLowerCase() === addr),
+    )
+    if (!launch) continue
+    out.push({
+      launch,
+      score: 92,
+      reasons: [`admin positive phrase (${rule.phrase})`],
+    })
+  }
+  return out
+}
+
+/**
  * Two steps. Cosine (or an exact name/ticker in the post) decides who may match.
  * Gemini only confirms that short list. It cannot add a coin the first step dropped.
  */
@@ -532,9 +669,20 @@ export async function matchLaunchesToNarrativeSmart(
   )
   if (!wantGemini) return rulesOnVerified
 
+  const { formatRulesForPrompt } = await import('#/modules/index/matchBrief')
+  const locked = await adminRuleForceMatches(
+    verified,
+    postText,
+    ctx.rules ?? [],
+  )
+  if (locked.length) {
+    return locked.slice(0, limit)
+  }
+
   try {
     const picks = await geminiPickMatches({
       brief: ctx.prompt ?? '',
+      rulesBlock: formatRulesForPrompt(ctx.rules ?? []),
       loreTitle: input.title,
       loreThesis: input.thesis ?? '',
       coinHook: input.coinHook ?? null,

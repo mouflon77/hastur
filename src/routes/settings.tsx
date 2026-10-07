@@ -40,7 +40,7 @@ type SettingsTab = z.infer<typeof settingsSearchSchema>['tab']
 
 const TABS: Array<{ id: SettingsTab; label: string; hint: string }> = [
   { id: 'agents', label: 'Agents', hint: 'Run ingest · activity log' },
-  { id: 'matching', label: 'Matching', hint: 'Match lab · teach AI' },
+  { id: 'matching', label: 'Matching', hint: 'Match Lab · training rules' },
   { id: 'lifecycle', label: 'Lifecycle', hint: 'ATH / dust thresholds' },
   { id: 'members', label: 'Members', hint: 'Admins · members' },
   { id: 'onboarding', label: 'Onboarding', hint: 'Answer charts' },

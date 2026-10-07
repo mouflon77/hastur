@@ -34,6 +34,8 @@ export const getPulseFn = createServerFn({ method: 'GET' })
       .parse(data)
   })
   .handler(async ({ data }) => {
+    const { requireSignedInSession } = await import('#/server/auth.server')
+    await requireSignedInSession()
     return getPulsePage({
       page: data.page ?? 1,
       pageSize: data.pageSize ?? 50,

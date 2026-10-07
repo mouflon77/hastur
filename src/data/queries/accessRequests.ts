@@ -5,6 +5,7 @@ import {
   memoryListAccessRequests,
   memorySubmitAccessRequest,
 } from '#/data/memory'
+import type { ProfileLinks } from '#/lib/profileLinks'
 
 export type AccessRequestStatus = 'pending' | 'approved' | 'declined'
 
@@ -12,6 +13,9 @@ export type AccessRequest = {
   id: string
   email: string
   status: AccessRequestStatus
+  pumpfun_url: string | null
+  fomo_url: string | null
+  pons_url: string | null
   created_at: string
   decided_at: string | null
   decided_by: string | null
@@ -23,6 +27,9 @@ function mapRequest(row: Record<string, unknown>): AccessRequest {
     id: String(row.id),
     email: normalizeEmail(String(row.email)),
     status: status === 'approved' || status === 'declined' ? status : 'pending',
+    pumpfun_url: row.pumpfun_url ? String(row.pumpfun_url) : null,
+    fomo_url: row.fomo_url ? String(row.fomo_url) : null,
+    pons_url: row.pons_url ? String(row.pons_url) : null,
     created_at: String(row.created_at),
     decided_at: row.decided_at ? String(row.decided_at) : null,
     decided_by: row.decided_by ? String(row.decided_by) : null,
@@ -43,14 +50,24 @@ function sortRequests(rows: AccessRequest[]): AccessRequest[] {
   })
 }
 
+const SELECT_COLS = `id, email, status, pumpfun_url, fomo_url, pons_url, created_at, decided_at, decided_by`
+
 export async function listAccessRequests(): Promise<AccessRequest[]> {
   const db = await getDb()
   if (!db) return sortRequests(memoryListAccessRequests())
-  const rows = await dbAll<Record<string, unknown>>(
-    db,
-    `SELECT id, email, status, created_at, decided_at, decided_by FROM access_requests`,
-  )
-  return sortRequests(rows.map(mapRequest))
+  try {
+    const rows = await dbAll<Record<string, unknown>>(
+      db,
+      `SELECT ${SELECT_COLS} FROM access_requests`,
+    )
+    return sortRequests(rows.map(mapRequest))
+  } catch {
+    const rows = await dbAll<Record<string, unknown>>(
+      db,
+      `SELECT id, email, status, created_at, decided_at, decided_by FROM access_requests`,
+    )
+    return sortRequests(rows.map(mapRequest))
+  }
 }
 
 export async function findAccessRequest(email: string): Promise<AccessRequest | null> {
@@ -59,50 +76,108 @@ export async function findAccessRequest(email: string): Promise<AccessRequest | 
   if (!db) {
     return memoryListAccessRequests().find((row) => row.email === normalized) ?? null
   }
-  const row = await dbFirst<Record<string, unknown>>(
-    db,
-    `SELECT id, email, status, created_at, decided_at, decided_by
-     FROM access_requests WHERE email = ? COLLATE NOCASE`,
-    [normalized],
-  )
-  return row ? mapRequest(row) : null
+  try {
+    const row = await dbFirst<Record<string, unknown>>(
+      db,
+      `SELECT ${SELECT_COLS}
+       FROM access_requests WHERE email = ? COLLATE NOCASE`,
+      [normalized],
+    )
+    return row ? mapRequest(row) : null
+  } catch {
+    const row = await dbFirst<Record<string, unknown>>(
+      db,
+      `SELECT id, email, status, created_at, decided_at, decided_by
+       FROM access_requests WHERE email = ? COLLATE NOCASE`,
+      [normalized],
+    )
+    return row ? mapRequest(row) : null
+  }
 }
 
-/** New requests and declined ones go back to pending. Already-pending is a no-op. */
-export async function submitAccessRequest(email: string): Promise<AccessRequest> {
+/** New requests and declined ones go back to pending. Already-pending updates links. */
+export async function submitAccessRequest(
+  email: string,
+  profiles: ProfileLinks,
+): Promise<AccessRequest> {
   const normalized = normalizeEmail(email)
   const db = await getDb()
-  if (!db) return memorySubmitAccessRequest(normalized)
+  if (!db) return memorySubmitAccessRequest(normalized, profiles)
   const existing = await findAccessRequest(normalized)
-  if (existing?.status === 'pending') return existing
   const created_at = nowIso()
   if (!existing) {
     const row: AccessRequest = {
       id: newId(),
       email: normalized,
       status: 'pending',
+      pumpfun_url: profiles.pumpfun_url,
+      fomo_url: profiles.fomo_url,
+      pons_url: profiles.pons_url,
       created_at,
       decided_at: null,
       decided_by: null,
     }
     await dbRun(
       db,
-      `INSERT INTO access_requests (id, email, status, created_at, decided_at, decided_by)
-       VALUES (?, ?, 'pending', ?, NULL, NULL)`,
-      [row.id, row.email, row.created_at],
+      `INSERT INTO access_requests
+        (id, email, status, pumpfun_url, fomo_url, pons_url, created_at, decided_at, decided_by)
+       VALUES (?, ?, 'pending', ?, ?, ?, ?, NULL, NULL)`,
+      [
+        row.id,
+        row.email,
+        row.pumpfun_url,
+        row.fomo_url,
+        row.pons_url,
+        row.created_at,
+      ],
     )
     return row
+  }
+  if (existing.status === 'pending') {
+    await dbRun(
+      db,
+      `UPDATE access_requests
+       SET pumpfun_url = ?, fomo_url = ?, pons_url = ?
+       WHERE email = ? COLLATE NOCASE`,
+      [
+        profiles.pumpfun_url,
+        profiles.fomo_url,
+        profiles.pons_url,
+        normalized,
+      ],
+    )
+    return {
+      ...existing,
+      pumpfun_url: profiles.pumpfun_url,
+      fomo_url: profiles.fomo_url,
+      pons_url: profiles.pons_url,
+    }
   }
   await dbRun(
     db,
     `UPDATE access_requests
-     SET status = 'pending', created_at = ?, decided_at = NULL, decided_by = NULL
+     SET status = 'pending',
+         pumpfun_url = ?,
+         fomo_url = ?,
+         pons_url = ?,
+         created_at = ?,
+         decided_at = NULL,
+         decided_by = NULL
      WHERE email = ? COLLATE NOCASE`,
-    [created_at, normalized],
+    [
+      profiles.pumpfun_url,
+      profiles.fomo_url,
+      profiles.pons_url,
+      created_at,
+      normalized,
+    ],
   )
   return {
     ...existing,
     status: 'pending',
+    pumpfun_url: profiles.pumpfun_url,
+    fomo_url: profiles.fomo_url,
+    pons_url: profiles.pons_url,
     created_at,
     decided_at: null,
     decided_by: null,

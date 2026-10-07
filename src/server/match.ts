@@ -11,10 +11,16 @@ import {
   saveTeachBatch,
   updateMatchBrain,
 } from '#/data/queries/match'
+import {
+  deleteMatchRule,
+  listMatchRules,
+  setMatchRuleActive,
+  upsertMatchRule,
+} from '#/data/queries/matchRules'
 
 async function requireAdmin() {
   const { requireAdminSession } = await import('#/server/auth.server')
-  await requireAdminSession()
+  return requireAdminSession()
 }
 
 export const getMatchBrainFn = createServerFn({ method: 'GET' }).handler(
@@ -31,8 +37,15 @@ export const getMatchLabOptionsFn = createServerFn({ method: 'GET' }).handler(
   },
 )
 
+export const listMatchRulesFn = createServerFn({ method: 'GET' }).handler(
+  async () => {
+    await requireAdmin()
+    return listMatchRules()
+  },
+)
+
 const brainSchema = z.object({
-  prompt: z.string().min(20).max(20_000).optional(),
+  prompt: z.string().min(8).max(20_000).optional(),
   min_score: z.number().int().min(1).max(100).optional(),
   use_gemini: z.boolean().optional(),
 })
@@ -51,6 +64,46 @@ export const pingGeminiFn = createServerFn({ method: 'POST' }).handler(
     return pingGemini()
   },
 )
+
+const ruleSchema = z.object({
+  id: z.string().min(1).max(80).optional(),
+  kind: z.enum(['positive', 'negative', 'boost']),
+  phrase: z.string().trim().min(1).max(400),
+  coin_symbol: z.string().max(24).optional(),
+  coin_name: z.string().max(64).optional(),
+  coin_address: z.string().max(88).optional().nullable(),
+  rationale: z.string().trim().min(3).max(800),
+  active: z.boolean().optional(),
+})
+
+export const upsertMatchRuleFn = createServerFn({ method: 'POST' })
+  .validator((data: unknown) => ruleSchema.parse(data))
+  .handler(async ({ data }) => {
+    const session = await requireAdmin()
+    await upsertMatchRule({
+      ...data,
+      created_by: session.email,
+    })
+    return getMatchBrain()
+  })
+
+export const setMatchRuleActiveFn = createServerFn({ method: 'POST' })
+  .validator((data: unknown) =>
+    z.object({ id: z.string().min(1), active: z.boolean() }).parse(data),
+  )
+  .handler(async ({ data }) => {
+    await requireAdmin()
+    await setMatchRuleActive(data.id, data.active)
+    return getMatchBrain()
+  })
+
+export const deleteMatchRuleFn = createServerFn({ method: 'POST' })
+  .validator((data: unknown) => z.object({ id: z.string().min(1) }).parse(data))
+  .handler(async ({ data }) => {
+    await requireAdmin()
+    await deleteMatchRule(data.id)
+    return getMatchBrain()
+  })
 
 const teachCoinSchema = z.object({
   symbol: z.string().min(1).max(24),

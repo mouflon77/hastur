@@ -203,6 +203,12 @@ export async function generateInvitesForAdmin() {
   return listInviteCodes()
 }
 
+export async function markInviteCopiedForAdmin(id: string) {
+  await requireAdminSession()
+  const { markInviteCopied } = await import('#/data/queries/invites')
+  return markInviteCopied(id)
+}
+
 export async function onboardingStatsForAdmin(): Promise<OnboardingQuestionStats[]> {
   await requireAdminSession()
   const rows = await onboardingCounts()
@@ -426,11 +432,18 @@ export async function upsertAdminForSuper(input: {
   })
 }
 
-export async function requestEarlyAccess(email: string): Promise<{ ok: true }> {
-  const normalized = normalizeEmail(email)
+export async function requestEarlyAccess(input: {
+  email: string
+  pumpfun_url?: string | null
+  fomo_url?: string | null
+  pons_url?: string | null
+}): Promise<{ ok: true }> {
+  const { parseProfileLinksInput } = await import('#/lib/profileLinks')
+  const normalized = normalizeEmail(input.email)
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
     throw new Error('Enter a valid email')
   }
+  const profiles = parseProfileLinksInput(input)
   if (
     (await findAdminByEmail(normalized)) ||
     (await findMemberByEmail(normalized))
@@ -441,7 +454,7 @@ export async function requestEarlyAccess(email: string): Promise<{ ok: true }> {
   if (existing?.status === 'approved') {
     throw new Error('You already have access. Sign in with this email.')
   }
-  await submitAccessRequest(normalized)
+  await submitAccessRequest(normalized, profiles)
   return { ok: true }
 }
 

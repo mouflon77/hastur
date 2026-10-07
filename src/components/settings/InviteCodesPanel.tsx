@@ -2,7 +2,12 @@ import { useServerFn } from '@tanstack/react-start'
 import { useEffect, useState, useTransition } from 'react'
 import type { InviteCode } from '#/data/queries/invites'
 import { formatInviteCode } from '#/lib/inviteCode'
-import { generateInvitesFn, listInvitesFn } from '#/server/auth'
+import { cn } from '#/lib/cn'
+import {
+  generateInvitesFn,
+  listInvitesFn,
+  markInviteCopiedFn,
+} from '#/server/auth'
 
 function when(value: string | null): string {
   if (!value) return 'Not used'
@@ -11,12 +16,17 @@ function when(value: string | null): string {
   return date.toLocaleString()
 }
 
+function memberLabel(invite: InviteCode): string {
+  if (invite.activated_member_name) return invite.activated_member_name
+  return invite.activated_by ?? 'member'
+}
+
 export function InviteCodesPanel() {
   const list = useServerFn(listInvitesFn)
   const generate = useServerFn(generateInvitesFn)
+  const markCopied = useServerFn(markInviteCopiedFn)
   const [codes, setCodes] = useState<InviteCode[] | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [copied, setCopied] = useState<string | null>(null)
   const [pending, start] = useTransition()
 
   useEffect(() => {
@@ -42,7 +52,8 @@ export function InviteCodesPanel() {
           <h2 className="text-sm font-semibold tracking-tight">Invite codes</h2>
           <p className="mt-1 max-w-xl text-xs text-muted-foreground">
             New accounts need one of these to sign up. Each code works once.
-            Generating adds 10 more and keeps the ones already issued.
+            Copied codes grey out until someone claims them — then the member
+            shows here.
           </p>
         </div>
         <button
@@ -68,30 +79,67 @@ export function InviteCodesPanel() {
         {(codes ?? []).map((invite) => {
           const label = formatInviteCode(invite.code)
           const used = Boolean(invite.activated_at)
+          const copied = Boolean(invite.copied_at)
+          const dimmed = used || copied
           return (
             <li
               key={invite.id}
-              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/8 bg-black/25 px-3 py-2.5"
+              className={cn(
+                'flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3 py-2.5',
+                dimmed
+                  ? 'border-white/5 bg-black/10 opacity-55'
+                  : 'border-white/8 bg-black/25',
+              )}
             >
               <div className="min-w-0">
-                <p className="font-mono text-sm tracking-wide text-foreground">{label}</p>
+                <p
+                  className={cn(
+                    'font-mono text-sm tracking-wide',
+                    dimmed ? 'text-muted-foreground' : 'text-foreground',
+                  )}
+                >
+                  {label}
+                </p>
                 <p className="mt-0.5 text-[11px] text-muted-foreground">
                   {used
-                    ? `Used ${when(invite.activated_at)} by ${invite.activated_by}`
-                    : `Ready · issued ${when(invite.created_at)}`}
+                    ? `Used ${when(invite.activated_at)} · ${memberLabel(invite)}`
+                    : copied
+                      ? `Copied · waiting for signup · issued ${when(invite.created_at)}`
+                      : `Ready · issued ${when(invite.created_at)}`}
                 </p>
               </div>
-              <button
-                type="button"
-                className="btn-glass text-xs"
-                onClick={() => {
-                  void navigator.clipboard.writeText(label).then(() => {
-                    setCopied(invite.id)
-                  })
-                }}
-              >
-                {copied === invite.id ? 'Copied' : 'Copy'}
-              </button>
+              {used ? (
+                <span className="text-[11px] font-semibold text-muted-foreground">
+                  {memberLabel(invite)}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className="btn-glass text-xs"
+                  disabled={pending || copied}
+                  onClick={() =>
+                    start(async () => {
+                      setError(null)
+                      try {
+                        setCodes(await markCopied({ data: { id: invite.id } }))
+                        try {
+                          await navigator.clipboard.writeText(label)
+                        } catch {
+                          /* still grey the code even if clipboard is blocked */
+                        }
+                      } catch (err) {
+                        setError(
+                          err instanceof Error
+                            ? err.message
+                            : 'Could not mark that code',
+                        )
+                      }
+                    })
+                  }
+                >
+                  {copied ? 'Copied' : 'Copy'}
+                </button>
+              )}
             </li>
           )
         })}

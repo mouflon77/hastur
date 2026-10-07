@@ -11,7 +11,7 @@ export function getGeminiKey(): string | null {
 }
 
 export function getGeminiModel(): string {
-  return process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash'
+  return process.env.GEMINI_MODEL?.trim() || 'gemini-3.8-flash'
 }
 
 export type GeminiStatus = {
@@ -35,7 +35,7 @@ export async function pingGemini(): Promise<GeminiStatus> {
   try {
     const text = await geminiGenerate(
       'Reply with exactly the JSON object {"ok":true} and nothing else.',
-      { temperature: 0, maxOutputTokens: 32 },
+      { temperature: 0, maxOutputTokens: 128 },
     )
     const ok = /"ok"\s*:\s*true/.test(text)
     return {
@@ -56,7 +56,12 @@ export async function pingGemini(): Promise<GeminiStatus> {
 
 export async function geminiGenerate(
   prompt: string,
-  opts?: { temperature?: number; maxOutputTokens?: number; json?: boolean },
+  opts?: {
+    temperature?: number
+    maxOutputTokens?: number
+    json?: boolean
+    systemInstruction?: string
+  },
 ): Promise<string> {
   const key = getGeminiKey()
   if (!key) throw new Error('GEMINI_API_KEY is not set')
@@ -71,6 +76,13 @@ export async function geminiGenerate(
       'x-goog-api-key': key,
     },
     body: JSON.stringify({
+      ...(opts?.systemInstruction
+        ? {
+            systemInstruction: {
+              parts: [{ text: opts.systemInstruction }],
+            },
+          }
+        : {}),
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       generationConfig: {
         temperature: opts?.temperature ?? 0.2,
@@ -129,6 +141,7 @@ export type GeminiMatchPick = {
  */
 export async function geminiPickMatches(input: {
   brief: string
+  rulesBlock: string
   loreTitle: string
   loreThesis: string
   coinHook: string | null
@@ -143,6 +156,10 @@ export async function geminiPickMatches(input: {
   candidates: GeminiCoinCandidate[]
 }): Promise<GeminiMatchPick[]> {
   if (!input.candidates.length) return []
+
+  const { CORE_MATCH_SYSTEM_INSTRUCTION } = await import(
+    '#/modules/index/matchBrief'
+  )
 
   const exampleBlock = input.examples
     .slice(0, 12)
@@ -168,10 +185,11 @@ export async function geminiPickMatches(input: {
     )
     .join('\n')
 
-  const prompt = `You are Hastur's lore↔coin matcher for X/news narratives and pump.fun/Pons mints.
+  const prompt = `## Operator notes
+${input.brief || '(none)'}
 
-## Match brief (operator-edited — follow it)
-${input.brief}
+## Additional Learning rules (human-curated)
+${input.rulesBlock || '(none yet)'}
 
 ## Learned examples
 ${exampleBlock || '(none yet)'}
@@ -192,7 +210,6 @@ Return JSON only:
   ]
 }
 
-Rules:
 - These candidates already passed a cosine floor of 0.62, or the post names the coin. Do not add anyone else. Do not change cosine.
 - Return 0–3 matches. Empty matches[] when the coin is a different situation from the lore.
 - story= is the token's own description. A shared word like viral, news, or coin is not a match.
@@ -203,6 +220,7 @@ Rules:
     temperature: 0.1,
     maxOutputTokens: 800,
     json: true,
+    systemInstruction: CORE_MATCH_SYSTEM_INSTRUCTION,
   })
 
   let parsed: { matches?: unknown }

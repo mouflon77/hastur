@@ -11,6 +11,36 @@ function when(value: string | null): string {
   return date.toLocaleString()
 }
 
+function ProfileLinks({ row }: { row: AccessRequest }) {
+  const links = [
+    row.pumpfun_url ? { label: 'Pump.fun', href: row.pumpfun_url } : null,
+    row.fomo_url ? { label: 'FOMO', href: row.fomo_url } : null,
+    row.pons_url ? { label: 'Pons', href: row.pons_url } : null,
+  ].filter(Boolean) as Array<{ label: string; href: string }>
+
+  if (!links.length) {
+    return (
+      <p className="mt-1 text-[11px] text-muted-foreground">No profiles linked</p>
+    )
+  }
+
+  return (
+    <p className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[11px]">
+      {links.map((link) => (
+        <a
+          key={link.href}
+          href={link.href}
+          target="_blank"
+          rel="noreferrer"
+          className="text-brand underline-offset-2 hover:underline"
+        >
+          {link.label}
+        </a>
+      ))}
+    </p>
+  )
+}
+
 export function AccessRequestsPanel() {
   const list = useServerFn(listAccessRequestsFn)
   const decide = useServerFn(decideEarlyAccessFn)
@@ -50,8 +80,9 @@ export function AccessRequestsPanel() {
       <div>
         <h2 className="text-sm font-semibold tracking-tight">Early access requests</h2>
         <p className="mt-1 max-w-xl text-xs text-muted-foreground">
-          People who submitted an email. Approve adds them as a member and
-          emails them that they have early access. Decline keeps them out.
+          People who submitted an email and trading profiles. Approve adds them
+          as a member and emails them that they have early access. Decline keeps
+          them out.
         </p>
       </div>
       {error ? <p className="text-xs text-red-400">{error}</p> : null}
@@ -66,6 +97,7 @@ export function AccessRequestsPanel() {
                 <span className="truncate">{row.email}</span>
                 {row.status === 'approved' ? <BetaTesterBadge /> : null}
               </p>
+              <ProfileLinks row={row} />
               <p className="mt-0.5 text-[11px] text-muted-foreground">
                 {row.status === 'pending'
                   ? `Waiting · ${when(row.created_at)}`

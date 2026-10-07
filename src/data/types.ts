@@ -125,11 +125,30 @@ export type MatchExample = {
   created_at: string
 }
 
+/** Additional Learning row. Core rules stay in code / Gemini systemInstruction. */
+export type MatchRuleKind = 'positive' | 'negative' | 'boost'
+
+export type MatchRule = {
+  id: string
+  kind: MatchRuleKind
+  phrase: string
+  coin_symbol: string
+  coin_name: string
+  coin_address: string | null
+  rationale: string
+  active: boolean
+  phrase_hash: string | null
+  created_at: string
+  updated_at: string
+  created_by: string | null
+}
+
 export type MatchBrain = {
   prompt: string
   min_score: number
   use_gemini: boolean
   examples: MatchExample[]
+  rules: MatchRule[]
   updated_at: string
 }
 

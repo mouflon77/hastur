@@ -14,6 +14,7 @@ import {
   memoryListLaunches,
   memoryUpdateMatchBrain,
 } from '#/data/memory'
+import { listMatchRules } from '#/data/queries/matchRules'
 import { mapLaunch, mapMatchExample } from '#/data/rows'
 import type { MatchBrain, MatchExample, MatchExampleLabel } from '#/data/types'
 import { DEFAULT_MATCH_PROMPT } from '#/modules/index/matchBrief'
@@ -36,6 +37,7 @@ export async function getMatchBrain(): Promise<MatchBrain> {
       `SELECT * FROM match_examples ORDER BY created_at DESC LIMIT 100`,
     )
   ).map(mapMatchExample)
+  const rules = await listMatchRules()
 
   if (!brain) {
     const updated_at = nowIso()
@@ -50,6 +52,7 @@ export async function getMatchBrain(): Promise<MatchBrain> {
       min_score: 18,
       use_gemini: true,
       examples,
+      rules,
       updated_at,
     }
   }
@@ -59,6 +62,7 @@ export async function getMatchBrain(): Promise<MatchBrain> {
     min_score: Number(brain.min_score) || 18,
     use_gemini: asBool(brain.use_gemini) || brain.use_gemini == null,
     examples,
+    rules,
     updated_at: String(brain.updated_at ?? nowIso()),
   }
 }
@@ -376,24 +380,17 @@ export async function saveTeachBatch(input: {
     })
   }
 
-  if (input.appendDirectives !== false && input.directives?.length) {
-    const brain = await getMatchBrain()
-    const existing = new Set(
-      brain.prompt
-        .split(/\r?\n/)
-        .map((l) => l.trim().toLowerCase())
-        .filter(Boolean),
-    )
-    const toAdd = input.directives
-      .map((d) => d.trim())
-      .filter((d) => d && !existing.has(d.toLowerCase()))
-    if (toAdd.length) {
-      const section =
-        input.label === 'good'
-          ? `\n# Learned aliases (${new Date().toISOString().slice(0, 10)})\n${toAdd.join('\n')}\n`
-          : `\n# Learned blocks (${new Date().toISOString().slice(0, 10)})\n${toAdd.join('\n')}\n`
-      await updateMatchBrain({ prompt: `${brain.prompt.trimEnd()}\n${section}` })
-    }
+  const { upsertMatchRule } = await import('#/data/queries/matchRules')
+  for (const c of input.coins) {
+    await upsertMatchRule({
+      kind: input.label === 'good' ? 'positive' : 'negative',
+      phrase: lore.slice(0, 280),
+      coin_symbol: c.symbol,
+      coin_name: c.name,
+      coin_address: c.address,
+      rationale: understanding,
+      created_by: 'teach',
+    })
   }
 
   return getMatchBrain()

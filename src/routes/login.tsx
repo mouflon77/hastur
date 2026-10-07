@@ -1,5 +1,4 @@
-import { createFileRoute, redirect, useNavigate } from '@tanstack/react-router'
-import { EarlyAccessForm } from '#/components/auth/EarlyAccessForm'
+import { createFileRoute, Link, redirect, useNavigate } from '@tanstack/react-router'
 import { ProfileAuth } from '#/components/auth/ProfileAuth'
 import { AppShell } from '#/components/shell/AppShell'
 import { getAdminSessionFn } from '#/server/auth'
@@ -41,7 +40,12 @@ function LoginPage() {
             void navigate({ to: '/pulse' })
           }}
         />
-        <EarlyAccessForm />
+        <p className="mx-auto mt-8 max-w-md text-center text-xs text-muted-foreground">
+          Need an invite?{' '}
+          <Link to="/" className="text-brand underline-offset-2 hover:underline">
+            Request early access
+          </Link>
+        </p>
       </main>
     </AppShell>
   )

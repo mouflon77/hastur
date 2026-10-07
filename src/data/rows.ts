@@ -5,6 +5,7 @@ import type {
   LifecycleSettings,
   MatchExample,
   MatchExampleLabel,
+  MatchRule,
   Narrative,
   Signal,
   SignalSource,
@@ -129,5 +130,25 @@ export function mapMatchExample(row: Record<string, unknown>): MatchExample {
       row.understanding == null ? null : String(row.understanding),
     note: row.note == null ? null : String(row.note),
     created_at: String(row.created_at ?? new Date().toISOString()),
+  }
+}
+
+export function mapMatchRule(row: Record<string, unknown>): MatchRule {
+  const kindRaw = String(row.kind ?? '')
+  const kind =
+    kindRaw === 'negative' || kindRaw === 'boost' ? kindRaw : 'positive'
+  return {
+    id: String(row.id),
+    kind,
+    phrase: String(row.phrase ?? ''),
+    coin_symbol: String(row.coin_symbol ?? ''),
+    coin_name: String(row.coin_name ?? ''),
+    coin_address: row.coin_address == null ? null : String(row.coin_address),
+    rationale: String(row.rationale ?? ''),
+    active: Number(row.active) !== 0,
+    phrase_hash: row.phrase_hash == null ? null : String(row.phrase_hash),
+    created_at: String(row.created_at ?? new Date().toISOString()),
+    updated_at: String(row.updated_at ?? row.created_at ?? new Date().toISOString()),
+    created_by: row.created_by == null ? null : String(row.created_by),
   }
 }
