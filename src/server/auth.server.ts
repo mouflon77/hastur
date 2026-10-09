@@ -9,9 +9,11 @@ import {
   createPasswordReset,
   deleteAdmin,
   findAdminByEmail,
+  findAdminByName,
   listAdmins,
   passwordHashForEmail,
   savePasswordHash,
+  updateAdminName,
   upsertAdmin,
 } from '#/data/queries/admins'
 import {
@@ -20,7 +22,7 @@ import {
   findMemberByName,
   updateMemberName,
 } from '#/data/queries/members'
-import { parseProfileName } from '#/lib/profileName'
+import { isAcceptableHandle, parseProfileName } from '#/lib/profileName'
 import {
   isOnboardingComplete,
   onboardingOption,
@@ -128,7 +130,8 @@ export async function getAdminSession(): Promise<AdminSession | null> {
       clearAdminSession()
       return null
     }
-    return applyOnboarding({ ...session, name: member.name })
+    const name = isAcceptableHandle(member.name, member.email) ? member.name : null
+    return applyOnboarding({ ...session, name })
   }
   const admin = await findAdminByEmail(session.email)
   if (!admin) {
@@ -169,19 +172,32 @@ function memberSession(
 
 export async function setProfileName(raw: string): Promise<AdminSession> {
   const session = await requireSignedInSession()
-  if (session.role !== 'member') {
-    throw new Error('Profile names are for signed-up accounts')
-  }
   const name = parseProfileName(raw)
   if (name.toLowerCase() === session.name?.toLowerCase()) return session
-  const taken = await findMemberByName(name)
-  if (taken && taken.email !== session.email) {
-    throw new Error('That name is already taken')
+  const memberTaken = await findMemberByName(name)
+  if (memberTaken && memberTaken.email !== session.email) {
+    throw new Error('That handle is already taken')
   }
-  await updateMemberName(session.email, name)
-  const next = memberSession(session.email, name, session.onboarded)
+  const adminTaken = await findAdminByName(name)
+  if (adminTaken && adminTaken.email !== session.email) {
+    throw new Error('That handle is already taken')
+  }
+  if (session.role === 'member') {
+    await updateMemberName(session.email, name)
+    const next = memberSession(session.email, name, session.onboarded)
+    await issueAdminSession(next)
+    return next
+  }
+  await updateAdminName(session.email, name)
+  const admin = await findAdminByEmail(session.email)
+  if (!admin) throw new Error('Account not found')
+  const next = sessionFromAdmin({
+    ...admin,
+    has_password: session.has_password,
+    name,
+  })
   await issueAdminSession(next)
-  return next
+  return applyOnboarding(next)
 }
 
 export async function getMyOnboarding(): Promise<OnboardingAnswers> {
@@ -301,7 +317,7 @@ export async function requestLoginCode(
   await insertLoginCode(normalized, await hashLoginCode(normalized, code))
   try {
     const { sendLoginCodeEmail } = await import('#/server/resend.server')
-    await sendLoginCodeEmail(normalized, code)
+    await sendLoginCodeEmail(normalized, code, inviteCode)
   } catch (err) {
     await deleteLoginCodes(normalized)
     throw err

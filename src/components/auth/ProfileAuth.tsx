@@ -1,32 +1,66 @@
 import { useServerFn } from '@tanstack/react-start'
-import { useState, useTransition } from 'react'
+import { useEffect, useState, useTransition } from 'react'
 import type { AdminSession } from '#/data/adminTypes'
-import { parseProfileName } from '#/lib/profileName'
+import { needsProfileHandle, parseProfileName } from '#/lib/profileName'
 import {
   requestLoginCodeFn,
   setProfileNameFn,
   verifyLoginCodeFn,
 } from '#/server/auth'
 
+/** Survives a strict-mode remount so the emailed link is used once. */
+const magicLinksStarted = new Set<string>()
+
 export function ProfileAuth({
   session,
   onDone,
+  linkEmail,
+  linkCode,
+  linkInvite,
 }: {
   session: AdminSession | null
   onDone: (session: AdminSession) => void
+  linkEmail?: string
+  linkCode?: string
+  linkInvite?: string
 }) {
   const requestCode = useServerFn(requestLoginCodeFn)
   const verifyCode = useServerFn(verifyLoginCodeFn)
   const saveName = useServerFn(setProfileNameFn)
-  const needsName = session?.role === 'member' && !session.name
-  const [email, setEmail] = useState(session?.email ?? '')
-  const [inviteCode, setInviteCode] = useState('')
-  const [code, setCode] = useState('')
-  const [sent, setSent] = useState(false)
+  const needsName = needsProfileHandle(session)
+  const [email, setEmail] = useState(session?.email ?? linkEmail ?? '')
+  const [inviteCode, setInviteCode] = useState(linkInvite ?? '')
+  const [code, setCode] = useState(linkCode ?? '')
+  const [sent, setSent] = useState(Boolean(linkCode))
   const [naming, setNaming] = useState(needsName)
   const [name, setName] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [pending, start] = useTransition()
+
+  useEffect(() => {
+    if (!linkEmail || !linkCode || needsName) return
+    const key = `${linkEmail}:${linkCode}`
+    if (magicLinksStarted.has(key)) return
+    magicLinksStarted.add(key)
+    start(async () => {
+      try {
+        const next = await verifyCode({
+          data: {
+            email: linkEmail,
+            code: linkCode,
+            inviteCode: linkInvite || undefined,
+          },
+        })
+        if (next.role === 'member' && !next.name) {
+          setNaming(true)
+          return
+        }
+        onDone(next)
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Sign-in failed')
+      }
+    })
+  }, [linkCode, linkEmail, linkInvite, needsName, onDone, start, verifyCode])
 
   return (
     <div className="panel mx-auto mt-10 max-w-md space-y-5 p-6 md:p-8">
@@ -36,8 +70,8 @@ export function ProfileAuth({
         </h1>
         <p className="mt-1.5 text-sm text-muted-foreground">
           {naming
-            ? 'This name is public on your profile. No spaces, under 20 characters, and it has to be unique. A few questions come next.'
-            : 'Enter your email and we will send a one-time code. New accounts need an invite code, then a name and a few questions.'}
+            ? 'Choose a handle. It is public, has no spaces, is not an email address, stays under 20 characters, and has to be unique.'
+            : 'Enter your email and we will send a one-time code. New accounts need an invite code, then a handle and a few questions.'}
         </p>
       </div>
 
@@ -60,7 +94,7 @@ export function ProfileAuth({
         >
           <label className="block space-y-1.5">
             <span className="text-xs font-bold tracking-wide text-muted-foreground uppercase">
-              Name
+              Handle
             </span>
             <input
               required
@@ -73,7 +107,7 @@ export function ProfileAuth({
           </label>
           {error ? <p className="text-xs text-red-400">{error}</p> : null}
           <button type="submit" disabled={pending} className="btn-amber w-full">
-            {pending ? 'Saving…' : 'Save name'}
+            {pending ? 'Saving…' : 'Save handle'}
           </button>
         </form>
       ) : (
@@ -90,7 +124,7 @@ export function ProfileAuth({
                   return
                 }
                 const next = await verifyCode({ data: { email, code, inviteCode } })
-                if (next.role === 'member' && !next.name) {
+                if (needsProfileHandle(next)) {
                   setNaming(true)
                   return
                 }

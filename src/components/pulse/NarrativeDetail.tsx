@@ -8,6 +8,7 @@ import { SourceBadge } from '#/components/feed/SourceBadge'
 import { PriceMentionsChart } from '#/components/pulse/PriceMentionsChart'
 import { BridgeGraph } from '#/components/pulse/BridgeGraph'
 import { StoryLinkList } from '#/components/pulse/StoryLinkList'
+import { ShareStory } from '#/components/pulse/ShareStory'
 import { WatchHeart } from '#/components/pulse/WatchHeart'
 import {
   FRINGE_TIP,
@@ -294,6 +295,7 @@ export function NarrativeDetail({
             {onToggleWatch ? (
               <WatchHeart on={watched} onToggle={onToggleWatch} />
             ) : null}
+            <ShareStory code={card.share_code} />
           <button
             type="button"
             onClick={onClose}

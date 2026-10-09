@@ -2,12 +2,13 @@ import { createFileRoute, redirect } from '@tanstack/react-router'
 import { EarlyAccessForm } from '#/components/auth/EarlyAccessForm'
 import { HasturLogo } from '#/components/brand/Hastur'
 import { AppShell } from '#/components/shell/AppShell'
+import { needsProfileHandle } from '#/lib/profileName'
 import { getAdminSessionFn } from '#/server/auth'
 
 export const Route = createFileRoute('/')({
   loader: async () => {
     const session = await getAdminSessionFn()
-    if (session?.role === 'member' && !session.name) {
+    if (needsProfileHandle(session)) {
       throw redirect({ to: '/login' })
     }
     if (session && !session.onboarded) {

@@ -10,6 +10,7 @@ import {
 } from '@tanstack/react-start/server'
 import type { AdminRole, AdminSession, SessionRole } from '#/data/adminTypes'
 import { defaultPermissions, parsePermissions } from '#/data/adminTypes'
+import { isAcceptableHandle } from '#/lib/profileName'
 import { getServerEnv } from '#/server/env.server'
 
 const COOKIE = 'hastur_admin'
@@ -152,14 +153,17 @@ export function sessionFromAdmin(admin: {
   role: AdminRole
   permissions: AdminSession['permissions']
   has_password?: boolean
+  name?: string | null
 }): AdminSession {
+  const handle =
+    admin.name && isAcceptableHandle(admin.name, admin.email) ? admin.name : null
   return {
     email: admin.email,
     role: admin.role,
     permissions:
       admin.role === 'admin' ? admin.permissions : defaultPermissions(admin.role),
     has_password: Boolean(admin.has_password),
-    name: null,
+    name: handle,
     onboarded: true,
   }
 }

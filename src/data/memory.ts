@@ -11,7 +11,9 @@ import type {
   RawSignal,
   Signal,
 } from '#/data/types'
+import { defaultPermissions } from '#/data/adminTypes'
 import { coverFromSignals } from '#/lib/postCover'
+import { newShareCode } from '#/lib/shareCode'
 import { displayBadges } from '#/lib/reddit'
 import { laneFromBands } from '#/lib/tokenAnalytics'
 import { preferLaunchMeta } from '#/modules/chain/enrich'
@@ -438,6 +440,7 @@ export function memoryUpsertNarratives(
     Omit<
       Narrative,
       | 'id'
+      | 'share_code'
       | 'updated_at'
       | 'created_at'
       | 's_conv'
@@ -462,6 +465,7 @@ export function memoryUpsertNarratives(
       row = {
         id: id(),
         slug: r.slug,
+        share_code: newShareCode(),
         title: r.title,
         thesis: r.thesis,
         category: r.category,
@@ -1044,10 +1048,43 @@ export function memoryUpsertAdmin(input: {
     created_at: now,
     updated_at: now,
     created_by: input.createdBy,
+    name: null,
     has_password: false,
   }
   store.admins.push(row)
   return { ...row, permissions: { ...row.permissions } }
+}
+
+export function memorySetAdminName(email: string, name: string) {
+  const normalized = email.trim().toLowerCase()
+  const takenMember = store.members.find(
+    (m) => m.name?.toLowerCase() === name.toLowerCase(),
+  )
+  if (takenMember) throw new Error('That handle is already taken')
+  const takenAdmin = store.admins.find(
+    (a) =>
+      a.email !== normalized && a.name?.toLowerCase() === name.toLowerCase(),
+  )
+  if (takenAdmin) throw new Error('That handle is already taken')
+  let row = store.admins.find((a) => a.email === normalized)
+  if (!row) {
+    const now = new Date().toISOString()
+    row = {
+      id: id(),
+      email: normalized,
+      role: 'super',
+      permissions: defaultPermissions('super'),
+      created_at: now,
+      updated_at: now,
+      created_by: null,
+      name,
+      has_password: false,
+    }
+    store.admins.push(row)
+    return
+  }
+  row.name = name
+  row.updated_at = new Date().toISOString()
 }
 
 export function memoryDeleteAdmin(email: string): void {
@@ -1059,7 +1096,7 @@ export function memoryInsertAgentRun(
   row: import('#/modules/agents/types').AgentRunRow,
 ): void {
   store.agentRuns.unshift(row)
-  if (store.agentRuns.length > 500) store.agentRuns.length = 500
+  if (store.agentRuns.length > 20_000) store.agentRuns.length = 15_000
 }
 
 export function memoryListAgentRuns(
@@ -1246,7 +1283,11 @@ export function memorySetMemberName(email: string, name: string) {
   const taken = store.members.find(
     (m) => m.email !== email && m.name?.toLowerCase() === name.toLowerCase(),
   )
-  if (taken) throw new Error('That name is already taken')
+  if (taken) throw new Error('That handle is already taken')
+  const takenAdmin = store.admins.find(
+    (a) => a.name?.toLowerCase() === name.toLowerCase(),
+  )
+  if (takenAdmin) throw new Error('That handle is already taken')
   row.name = name
 }
 

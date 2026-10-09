@@ -2,13 +2,13 @@ import { createFileRoute, redirect, useNavigate } from '@tanstack/react-router'
 import { OnboardingForm } from '#/components/auth/OnboardingForm'
 import { FaqList } from '#/components/shell/FaqList'
 import { AppShell } from '#/components/shell/AppShell'
+import { needsProfileHandle } from '#/lib/profileName'
 import { getAdminSessionFn, getMyOnboardingFn } from '#/server/auth'
 
 export const Route = createFileRoute('/onboarding')({
   loader: async () => {
     const session = await getAdminSessionFn()
-    if (!session) throw redirect({ to: '/login' })
-    if (session.role === 'member' && !session.name) throw redirect({ to: '/login' })
+    if (!session || needsProfileHandle(session)) throw redirect({ to: '/login' })
     if (session.onboarded) throw redirect({ to: '/pulse' })
     const answers = await getMyOnboardingFn()
     return { answers }

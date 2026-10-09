@@ -7,7 +7,7 @@ const DEFAULT_SRC: Record<PostKind, string> = {
   youtube: '/brand/defaults/youtube.svg',
   x: '/brand/defaults/x.svg',
   news: '/brand/defaults/news.svg',
-  reddit: '/brand/defaults/reddit.svg',
+  reddit: '/brand/defaults/reddit.png',
 }
 
 /** Replace these files to change the fallback art. */

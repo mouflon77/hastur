@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { ReactNode } from 'react'
 import { RNought } from '#/components/brand/RNought'
 import { LifecycleChip } from '#/components/pulse/LifecycleChip'
+import { ShareStory } from '#/components/pulse/ShareStory'
 import { WatchHeart } from '#/components/pulse/WatchHeart'
 import { SourceBadge } from '#/components/feed/SourceBadge'
 import { HASTUR_LAUNCH_DND } from '#/components/pulse/AdminCoinRail'
@@ -123,6 +124,7 @@ export function FeedCard({
         {onToggleWatch ? (
           <WatchHeart on={watched} onToggle={onToggleWatch} />
         ) : null}
+        <ShareStory code={narrative.share_code} />
         <span
           className={cn(
             'rounded-full px-2.5 py-0.5 text-[11px] font-bold tracking-wide',

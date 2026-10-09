@@ -36,18 +36,20 @@ export function SourceBadge({
         !isCool && !isReddit && 'bg-white/8 text-muted-foreground',
       )}
     >
-      <span
-        className={cn(
-          'h-1.5 w-1.5 rounded-full',
-          live && isReddit
-            ? 'bg-[#ff7a59]'
-            : live && isCool
-              ? 'bg-cool'
-              : live
-                ? 'bg-brand'
-                : 'bg-muted-foreground',
-        )}
-      />
+      {source === 'reddit' ? (
+        <img
+          src="/brand/defaults/reddit.png"
+          alt=""
+          className="h-3.5 w-3.5 rounded-full"
+        />
+      ) : (
+        <span
+          className={cn(
+            'h-1.5 w-1.5 rounded-full',
+            live && isCool ? 'bg-cool' : live ? 'bg-brand' : 'bg-muted-foreground',
+          )}
+        />
+      )}
       {source === 'x' ? (
         <>
           <XLogo className="h-2.5 w-2.5" />

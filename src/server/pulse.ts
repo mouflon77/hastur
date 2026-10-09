@@ -2,6 +2,7 @@ import { createServerFn } from '@tanstack/react-start'
 import { z } from 'zod'
 import {
   getCoinsBoard,
+  getNarrativeByShareCode,
   getNarrativesByIds,
   getPulsePage,
 } from '#/data/queries/pulse'
@@ -149,6 +150,16 @@ export const attachNarrativeLaunchByQueryFn = createServerFn({ method: 'POST' })
       }
     }
     return result
+  })
+
+export const getSharedNarrativeFn = createServerFn({ method: 'GET' })
+  .validator((data: unknown) =>
+    z.object({ code: z.string().trim().min(8).max(8) }).parse(data),
+  )
+  .handler(async ({ data }) => {
+    const { requireSignedInSession } = await import('#/server/auth.server')
+    await requireSignedInSession()
+    return getNarrativeByShareCode(data.code)
   })
 
 export const deleteLaunchFn = createServerFn({ method: 'POST' })

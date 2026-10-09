@@ -19,6 +19,7 @@ import { SettingsSection } from '#/components/settings/SettingsSection'
 import { TikTokApiStatusPanel } from '#/components/settings/TikTokApiStatusPanel'
 import { AppShell } from '#/components/shell/AppShell'
 import { isAdvisorRole, type AdminSession } from '#/data/adminTypes'
+import { needsProfileHandle } from '#/lib/profileName'
 import type { MatchBrain, LifecycleSettings } from '#/data/types'
 import type { AgentRunRow } from '#/modules/agents/types'
 import {
@@ -68,6 +69,7 @@ export const Route = createFileRoute('/settings')({
     if (!session || session.role === 'member') {
       throw redirect({ to: session ? '/pulse' : '/login' })
     }
+    if (needsProfileHandle(session)) throw redirect({ to: '/login' })
     if (isAdvisorRole(session.role)) {
       return {
         session,

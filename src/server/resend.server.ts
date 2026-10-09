@@ -1,24 +1,41 @@
 import { getRequest } from '@tanstack/react-start/server'
+import {
+  loginCodeLink,
+  renderLoginCodeEmail,
+} from '#/server/email/login-code/template'
 import { getServerEnv } from '#/server/env.server'
 
-function signInUrl(): string {
+function appOrigin(): string {
   try {
-    return new URL('/login', getRequest().url).href
+    return new URL(getRequest().url).origin
   } catch {
-    return 'https://hastur.io/login'
+    return 'https://hastur.io'
   }
+}
+
+function signInUrl(): string {
+  return new URL('/login', appOrigin()).href
 }
 
 /** Send one sign-in code. The code is not logged. */
 export async function sendLoginCodeEmail(
   email: string,
   code: string,
+  inviteCode?: string,
 ): Promise<void> {
   const key = await getServerEnv('RESEND_API_KEY')
   const from = await getServerEnv('RESEND_FROM')
   if (!key || !from) {
     throw new Error('Sign-in email is not set up yet')
   }
+  const origin = appOrigin()
+  const message = renderLoginCodeEmail({
+    email,
+    code,
+    inviteCode,
+    origin,
+    signInUrl: loginCodeLink(origin, email, code, inviteCode),
+  })
   const res = await fetch('https://api.resend.com/emails', {
     method: 'POST',
     headers: {
@@ -28,13 +45,9 @@ export async function sendLoginCodeEmail(
     body: JSON.stringify({
       from,
       to: [email],
-      subject: 'Your Hastur sign-in code',
-      text: [
-        `Your Hastur sign-in code is ${code}.`,
-        '',
-        'It expires in 10 minutes and works once.',
-        'If you did not ask for this, you can ignore the email.',
-      ].join('\n'),
+      subject: 'Your hastur sign-in code',
+      text: message.text,
+      html: message.html,
     }),
     signal: AbortSignal.timeout(12000),
   })

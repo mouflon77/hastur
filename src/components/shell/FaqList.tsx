@@ -254,6 +254,32 @@ const ITEMS: Array<{ id: string; title: ReactNode; body: ReactNode }> = [
     ),
   },
   {
+    id: 'dust',
+    title: 'What does dust mean?',
+    body: (
+      <>
+        <p>
+          Dust is the end of a token&apos;s run. On a story, a token that has
+          turned to dust wears the{' '}
+          <span className="rounded-full bg-red-500/20 px-2 py-0.5 text-[11px] font-bold text-red-400">
+            dust
+          </span>{' '}
+          capsule, and its ticker is red. A token that is still going wears the{' '}
+          <span className="rounded-full border border-white/30 bg-white/15 px-2 py-0.5 text-[11px] font-bold text-white">
+            live
+          </span>{' '}
+          capsule, and its ticker stays white.
+        </p>
+        <p>
+          A token turns to dust when it has no real price after the idle
+          window, when the price has fallen far enough from its high, or when
+          it is older than a week. After that it stays in the red capsule. It
+          is finished, and it no longer counts as a live match on the story.
+        </p>
+      </>
+    ),
+  },
+  {
     id: 'access',
     title: 'Is everything here on my account yet?',
     body: (

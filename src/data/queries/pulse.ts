@@ -18,6 +18,7 @@ import type {
   SignalSource,
 } from '#/data/types'
 import { coverFromSignals } from '#/lib/postCover'
+import { newShareCode } from '#/lib/shareCode'
 import { displayBadges } from '#/lib/reddit'
 import { fillMissingSentiment } from '#/modules/index/sentimentPass'
 import {
@@ -366,6 +367,53 @@ function memoryShelf(all: NarrativeCard[], view: PulseView): NarrativeCard[] {
   return all.filter((n) => isNarrativeActive(n.updated_at))
 }
 
+/** First visit stamps a public code. Later reads keep the code already stored. */
+async function stampShareCodes(narratives: Narrative[]): Promise<void> {
+  const missing = narratives.filter((n) => !n.share_code)
+  if (!missing.length) return
+  const db = await getDb()
+  if (!db) {
+    const used = new Set(
+      memoryListPulse()
+        .map((n) => n.share_code)
+        .filter((code) => code.length > 0),
+    )
+    for (const narrative of missing) {
+      let code = newShareCode()
+      while (used.has(code)) code = newShareCode()
+      narrative.share_code = code
+      used.add(code)
+    }
+    return
+  }
+  for (const narrative of missing) {
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const code = newShareCode()
+      try {
+        await dbRun(
+          db,
+          `UPDATE narratives
+           SET share_code = ?
+           WHERE id = ? AND (share_code IS NULL OR share_code = '')`,
+          [code, narrative.id],
+        )
+        const row = await dbFirst<{ share_code: string | null }>(
+          db,
+          `SELECT share_code FROM narratives WHERE id = ?`,
+          [narrative.id],
+        )
+        if (row?.share_code) {
+          narrative.share_code = String(row.share_code)
+          break
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (!/unique/i.test(message)) throw error
+      }
+    }
+  }
+}
+
 async function hydrateNarrativeCards(
   narratives: Narrative[],
 ): Promise<NarrativeCard[]> {
@@ -551,8 +599,10 @@ export async function getPulsePage(opts?: {
           archived: archived.length,
         }
       : emptyViews
+    const pageRows = sorted.slice(offset, offset + pageSize)
+    await stampShareCodes(pageRows)
     return {
-      narratives: sorted.slice(offset, offset + pageSize),
+      narratives: pageRows,
       total: sorted.length,
       page,
       pageSize,
@@ -598,6 +648,7 @@ export async function getPulsePage(opts?: {
     )
   ).map(mapNarrative)
 
+  await stampShareCodes(rows)
   await scoreUnscored(rows)
   const narratives = await hydrateNarrativeCards(rows)
   return {
@@ -640,12 +691,34 @@ export async function getNarrativesByIds(ids: string[]): Promise<NarrativeCard[]
     unique,
   )
   const mapped = rows.map(mapNarrative)
+  await stampShareCodes(mapped)
   await scoreUnscored(mapped)
   const cards = await hydrateNarrativeCards(mapped)
   const byId = new Map(cards.map((n) => [n.id, n]))
   return unique
     .map((id) => byId.get(id))
     .filter((n): n is NarrativeCard => n != null)
+}
+
+export async function getNarrativeByShareCode(
+  code: string,
+): Promise<NarrativeCard | null> {
+  const shareCode = code.trim().toLowerCase()
+  if (!/^[a-z0-9]{8}$/.test(shareCode)) return null
+  const db = await getDb()
+  if (!db) {
+    return memoryListPulse().find((n) => n.share_code === shareCode) ?? null
+  }
+  const row = await dbFirst(
+    db,
+    `SELECT * FROM narratives WHERE share_code = ?`,
+    [shareCode],
+  )
+  if (!row) return null
+  const mapped = [mapNarrative(row)]
+  await scoreUnscored(mapped)
+  const cards = await hydrateNarrativeCards(mapped)
+  return cards[0] ?? null
 }
 
 export async function getNarrativeCard(
@@ -660,6 +733,7 @@ export async function getNarrativeCard(
   ])
   if (!row) return null
   const mapped = [mapNarrative(row)]
+  await stampShareCodes(mapped)
   await scoreUnscored(mapped)
   const cards = await hydrateNarrativeCards(mapped)
   return cards[0] ?? null

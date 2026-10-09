@@ -152,9 +152,6 @@ export function OnboardingCharts() {
             <div>
               <h3 className="text-sm font-semibold">{question.title}</h3>
               <p className="mt-1 text-xs text-muted-foreground">{question.prompt}</p>
-              <p className="mt-2 text-[11px] font-bold tracking-wide text-muted-foreground uppercase">
-                {question.total} {question.total === 1 ? 'response' : 'responses'}
-              </p>
             </div>
             <div className="flex flex-wrap items-center gap-5">
               <Pie slices={question.slices} />
@@ -172,9 +169,7 @@ export function OnboardingCharts() {
                       />
                       <span className="text-foreground">
                         {slice.label}
-                        <span className="ml-1.5 text-muted-foreground">
-                          {slice.count} · {pct}%
-                        </span>
+                        <span className="ml-1.5 text-muted-foreground">{pct}%</span>
                       </span>
                     </li>
                   )

@@ -8,6 +8,7 @@ import { AdminCoinRail } from '#/components/pulse/AdminCoinRail'
 import { NarrativeBoard } from '#/components/pulse/NarrativeBoard'
 import { NarrativeDetail } from '#/components/pulse/NarrativeDetail'
 import { AppShell } from '#/components/shell/AppShell'
+import { needsProfileHandle } from '#/lib/profileName'
 import { getAdminSessionFn } from '#/server/auth'
 import {
   attachNarrativeLaunchFn,
@@ -87,7 +88,7 @@ export const Route = createFileRoute('/pulse')({
       throw redirect({ to: '/' })
     }
     if (!session) throw redirect({ to: '/' })
-    if (session.role === 'member' && !session.name) {
+    if (needsProfileHandle(session)) {
       throw redirect({ to: '/login' })
     }
     if (!session.onboarded) {
@@ -497,6 +498,13 @@ function PulsePageView() {
                   : 'border-white/10 bg-black/25 text-muted-foreground hover:border-white/20 hover:text-foreground',
               )}
             >
+              {t.id === 'reddit' ? (
+                <img
+                  src="/brand/defaults/reddit.png"
+                  alt=""
+                  className="mr-1 inline h-3.5 w-3.5 rounded-full align-[-2px]"
+                />
+              ) : null}
               {t.label}
               <span className="ml-1.5 opacity-70">{t.count}</span>
             </button>

@@ -40,6 +40,7 @@ function mapAdmin(row: Record<string, unknown>): AdminUser {
     created_at: String(row.created_at),
     updated_at: String(row.updated_at),
     created_by: row.created_by == null ? null : String(row.created_by),
+    name: row.name == null || String(row.name).trim() === '' ? null : String(row.name),
     has_password:
       typeof row.password_hash === 'string' &&
       row.password_hash.startsWith('pbkdf2:'),
@@ -98,6 +99,7 @@ export async function findAdminByEmail(
       created_at: now,
       updated_at: now,
       created_by: null,
+      name: null,
       has_password: false,
       from_env: true,
     }
@@ -126,6 +128,7 @@ export async function listAdmins(): Promise<AdminUser[]> {
       created_at: now,
       updated_at: now,
       created_by: null,
+      name: null,
       has_password: false,
       from_env: true,
     })
@@ -219,6 +222,7 @@ export async function upsertAdmin(input: {
     created_at: now,
     updated_at: now,
     created_by: input.createdBy,
+    name: null,
     has_password: false,
   }
 }
@@ -420,6 +424,60 @@ export async function consumePasswordReset(token: string): Promise<string | null
   }
   await dbRun(db, `DELETE FROM password_resets WHERE token_hash = ?`, [tokenHash])
   return email
+}
+
+export async function findAdminByName(name: string): Promise<AdminUser | null> {
+  const db = await getDb()
+  if (!db) {
+    const key = name.toLowerCase()
+    return memoryListAdmins().find((a) => a.name?.toLowerCase() === key) ?? null
+  }
+  const row = await dbFirst(
+    db,
+    `SELECT * FROM admins WHERE name = ? COLLATE NOCASE LIMIT 1`,
+    [name],
+  )
+  return row ? mapAdmin(row) : null
+}
+
+/** Store a handle on an admin row. Env super is inserted the first time they choose one. */
+export async function updateAdminName(email: string, name: string): Promise<void> {
+  const normalized = normalizeEmail(email)
+  const db = await getDb()
+  if (!db) {
+    const { memorySetAdminName } = await import('#/data/memory')
+    memorySetAdminName(normalized, name)
+    return
+  }
+  const now = nowIso()
+  try {
+    const existing = await dbFirst<{ id: string }>(
+      db,
+      `SELECT id FROM admins WHERE email = ? COLLATE NOCASE`,
+      [normalized],
+    )
+    if (existing) {
+      await dbRun(
+        db,
+        `UPDATE admins SET name = ?, updated_at = ? WHERE id = ?`,
+        [name, now, existing.id],
+      )
+      return
+    }
+    const envSuper = await envSuperEmailAsync()
+    if (!envSuper || normalized !== envSuper) throw new Error('Account not found')
+    await dbRun(
+      db,
+      `INSERT INTO admins
+         (id, email, role, permissions, created_at, updated_at, created_by, name)
+       VALUES (?, ?, 'super', '{}', ?, ?, NULL, ?)`,
+      [newId(), normalized, now, now, name],
+    )
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    if (/unique/i.test(message)) throw new Error('That handle is already taken')
+    throw err
+  }
 }
 
 export function canManageAdmins(user: {

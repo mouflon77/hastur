@@ -44,6 +44,8 @@ export type AdminUser = {
   created_by: string | null
   /** True once this person has chosen their own password. */
   has_password: boolean
+  /** Public handle. Null until they choose one that is not an email. */
+  name: string | null
   /** True when this row is the env SUPER_ADMIN_EMAIL bootstrap (may not be in DB). */
   from_env?: boolean
 }
@@ -54,7 +56,7 @@ export type AdminSession = {
   permissions: AdminPermissions
   /** False until they replace the shared password with their own. */
   has_password: boolean
-  /** Public profile name. Members choose one after signup and can change it. */
+  /** Public handle. Missing or email-shaped names must be replaced on the next sign-in. */
   name: string | null
   /** True once a member has answered every onboarding question. Admins skip this. */
   onboarded: boolean

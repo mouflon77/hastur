@@ -4,7 +4,7 @@ import { User } from 'lucide-react'
 import { useEffect, useRef, useState, useTransition } from 'react'
 import { BetaTesterBadge } from '#/components/brand/Hastur'
 import type { AdminSession } from '#/data/adminTypes'
-import { parseProfileName } from '#/lib/profileName'
+import { isAcceptableHandle, parseProfileName } from '#/lib/profileName'
 import { logoutAdminFn, setProfileNameFn } from '#/server/auth'
 
 export function ProfileMenu({
@@ -58,13 +58,14 @@ export function ProfileMenu({
         <div className="absolute right-0 z-50 mt-2 w-72 rounded-2xl border border-white/10 bg-[#12131a] p-4 shadow-[0_16px_40px_rgba(0,0,0,0.45)]">
           <p className="flex flex-wrap items-center gap-2">
             <span className="truncate text-sm font-semibold">
-              {session.name || session.email}
+              {isAcceptableHandle(session.name, session.email)
+                ? session.name
+                : 'Choose a handle'}
             </span>
             {session.role === 'member' ? <BetaTesterBadge /> : null}
           </p>
           <p className="mt-0.5 truncate text-xs text-muted-foreground">{session.email}</p>
-          {session.role === 'member' ? (
-            <form
+          <form
               className="mt-4 space-y-2"
               onSubmit={(event) => {
                 event.preventDefault()
@@ -83,7 +84,7 @@ export function ProfileMenu({
             >
               <label className="block space-y-1.5">
                 <span className="text-[11px] font-bold tracking-wide text-muted-foreground uppercase">
-                  Username
+                  Handle
                 </span>
                 <input
                   required
@@ -94,14 +95,13 @@ export function ProfileMenu({
                 />
               </label>
               <p className="text-[11px] text-muted-foreground">
-                No spaces, under 20 characters, and it has to stay unique.
+                No spaces, not an email address, under 20 characters, and it has to stay unique.
               </p>
               {error ? <p className="text-xs text-red-400">{error}</p> : null}
               <button type="submit" className="btn-amber w-full text-xs" disabled={pending}>
-                {pending ? 'Saving…' : 'Save username'}
+                {pending ? 'Saving…' : 'Save handle'}
               </button>
             </form>
-          ) : null}
           <button
             type="button"
             className="btn-glass mt-3 w-full text-xs"

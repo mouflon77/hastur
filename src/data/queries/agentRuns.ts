@@ -68,6 +68,31 @@ export async function recordAgentRun(input: {
       row.triggered_by,
     ],
   )
+  await pruneAgentRuns(db)
+}
+
+/** Keep the newest rows. One batch delete when the table crosses the ceiling. */
+const AGENT_RUN_CEILING = 20_000
+const AGENT_RUN_KEEP = 15_000
+
+async function pruneAgentRuns(db: NonNullable<Awaited<ReturnType<typeof getDb>>>) {
+  const counted = await dbFirst<{ c: number }>(
+    db,
+    `SELECT COUNT(*) as c FROM agent_runs`,
+  )
+  const total = Number(counted?.c ?? 0)
+  if (total <= AGENT_RUN_CEILING) return
+  const drop = total - AGENT_RUN_KEEP
+  await dbRun(
+    db,
+    `DELETE FROM agent_runs
+     WHERE id IN (
+       SELECT id FROM (
+         SELECT id FROM agent_runs ORDER BY started_at ASC LIMIT ?
+       )
+     )`,
+    [drop],
+  )
 }
 
 export async function listAgentRuns(limit = 50): Promise<AgentRunRow[]> {

@@ -75,6 +75,8 @@ export function mapNarrative(row: Record<string, unknown>): Narrative {
   return {
     id: String(row.id),
     slug: String(row.slug),
+    share_code:
+      typeof row.share_code === 'string' ? row.share_code.trim().toLowerCase() : '',
     title: String(row.title),
     thesis: String(row.thesis)
       .replace(

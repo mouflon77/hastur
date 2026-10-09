@@ -58,6 +58,8 @@ export type Signal = {
 export type Narrative = {
   id: string
   slug: string
+  /** Public address, letters and digits only. Empty until the row is stamped. */
+  share_code: string
   title: string
   thesis: string
   category: Category
