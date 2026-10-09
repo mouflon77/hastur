@@ -18,7 +18,7 @@ export const Route = createFileRoute('/cookies')({
 function CookiesRoute() {
   return (
     <LegalPage title="Cookies">
-      <p>Last updated: 7 October 2026.</p>
+      <p>Last updated: 9 October 2026.</p>
       <p>
         This explains the cookies hastur uses and how to change your choice.
         More on personal data is in our <Link to="/privacy">Privacy</Link>{' '}
@@ -27,10 +27,18 @@ function CookiesRoute() {
 
       <h2>Cookies we use</h2>
       <p>
-        <strong>Watch list (optional).</strong> If you Accept, we set a
-        first-party cookie that remembers stories you heart on this browser. If
-        you choose No thanks, that cookie is not set and any existing watch list
-        cookie is cleared.
+        <strong>Hearted stories (optional).</strong> If you leave this on, we
+        set a first-party cookie that remembers stories you heart on this
+        browser. Turning it off clears that cookie.
+      </p>
+      <p>
+        <strong>Return visits (optional).</strong> If you leave this on, a
+        first-party cookie stores the days you open hastur on this browser.
+        When you are signed in as a member, those days are saved with your
+        account so we can see whether people come back. Turning it off clears
+        the cookie on this browser and stops new days from being saved. Days
+        already stored with your account stay, so early-access stats remain
+        accurate.
       </p>
       <p>
         <strong>Sign-in session.</strong> When you log in, a separate session
@@ -46,9 +54,9 @@ function CookiesRoute() {
 
       <h2>Your preferences</h2>
       <p>
-        You can accept or decline the optional watch list cookie any time. Your
-        current choice can be changed with the button below or from Cookie
-        preferences in the footer.
+        You can turn hearted stories and return visits on or off any time. Use
+        the button below or Cookie preferences in the footer. No thanks turns
+        both off.
       </p>
       <p>
         <button

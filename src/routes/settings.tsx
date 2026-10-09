@@ -14,9 +14,10 @@ import { MatchLabPanel } from '#/components/settings/MatchLabPanel'
 import { SettingsForm } from '#/components/settings/SettingsForm'
 import { RssFeedsPanel } from '#/components/settings/RssFeedsPanel'
 import { OnboardingCharts } from '#/components/settings/OnboardingCharts'
+import { SettingsSection } from '#/components/settings/SettingsSection'
 import { TikTokApiStatusPanel } from '#/components/settings/TikTokApiStatusPanel'
 import { AppShell } from '#/components/shell/AppShell'
-import type { AdminSession } from '#/data/adminTypes'
+import { isAdvisorRole, type AdminSession } from '#/data/adminTypes'
 import type { MatchBrain, LifecycleSettings } from '#/data/types'
 import type { AgentRunRow } from '#/modules/agents/types'
 import {
@@ -55,6 +56,14 @@ export const Route = createFileRoute('/settings')({
     if (!session || session.role === 'member') {
       throw redirect({ to: session ? '/pulse' : '/login' })
     }
+    if (isAdvisorRole(session.role)) {
+      return {
+        session,
+        settings: null,
+        matchBrain: null,
+        agentRuns: [] as AgentRunRow[],
+      }
+    }
     const [settings, matchBrain, agentRuns] = await Promise.all([
       getSettingsFn(),
       getMatchBrainFn(),
@@ -77,12 +86,21 @@ export const Route = createFileRoute('/settings')({
 function SettingsPage() {
   const data = Route.useLoaderData()
   const { tab: tabRaw } = Route.useSearch()
-  const tab = tabRaw === 'admins' ? 'members' : tabRaw
   const navigate = useNavigate({ from: '/settings' })
   const [session] = useState<AdminSession>(data.session)
-  const [settings] = useState<LifecycleSettings>(data.settings)
-  const [matchBrain] = useState<MatchBrain>(data.matchBrain)
+  const advisor = isAdvisorRole(session.role)
+  const [settings] = useState<LifecycleSettings | null>(data.settings)
+  const [matchBrain] = useState<MatchBrain | null>(data.matchBrain)
   const [agentRuns] = useState<AgentRunRow[]>(data.agentRuns)
+  const visibleTabs = advisor
+    ? TABS.filter((item) => item.id === 'onboarding' || item.id === 'members')
+    : TABS
+  const tab =
+    advisor && tabRaw !== 'onboarding' && tabRaw !== 'members'
+      ? 'onboarding'
+      : tabRaw === 'admins'
+        ? 'members'
+        : tabRaw
 
   const save = useServerFn(updateSettingsFn)
   const logout = useServerFn(logoutAdminFn)
@@ -101,7 +119,9 @@ function SettingsPage() {
               Settings
             </h1>
             <p className="mt-3 max-w-2xl text-base text-muted-foreground">
-              Admin-only. Agents, matching, lifecycle, admins, and API health.
+              {advisor
+                ? 'Onboarding answers, and invite codes you can generate or copy.'
+                : 'Admin-only. Agents, matching, lifecycle, admins, and API health.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -126,7 +146,7 @@ function SettingsPage() {
 
         <div className="mt-8 space-y-6">
             <div className="flex flex-wrap gap-2 border-b border-white/8 pb-3">
-              {TABS.map((t) => (
+              {visibleTabs.map((t) => (
                 <button
                   key={t.id}
                   type="button"
@@ -144,7 +164,7 @@ function SettingsPage() {
               ))}
             </div>
 
-            {tab === 'agents' ? (
+            {tab === 'agents' && !advisor ? (
               <div className="grid gap-6 lg:grid-cols-[1fr_280px]">
                 <div className="space-y-6">
                   <AgentsPanel initialRuns={agentRuns} />
@@ -172,11 +192,11 @@ function SettingsPage() {
               </div>
             ) : null}
 
-            {tab === 'matching' ? (
+            {tab === 'matching' && matchBrain ? (
               <MatchLabPanel initial={matchBrain} />
             ) : null}
 
-            {tab === 'lifecycle' ? (
+            {tab === 'lifecycle' && settings ? (
               <SettingsForm
                 initial={settings}
                 onSave={async (patch) => {
@@ -186,11 +206,39 @@ function SettingsPage() {
             ) : null}
 
             {tab === 'members' ? (
-              <div className="space-y-6">
-                <AdminUsersPanel session={session} />
-                <AccessRequestsPanel />
-                <MembersPanel />
-                <InviteCodesPanel />
+              <div className="space-y-3">
+                {advisor ? null : (
+                  <>
+                    <SettingsSection
+                      title="Admin users"
+                      hint="Allowlisted admins. Only a super admin can change this list."
+                    >
+                      <AdminUsersPanel session={session} />
+                    </SettingsSection>
+                    <SettingsSection
+                      title="Early access requests"
+                      hint="Any admin can approve or decline. Approve adds them as a member and emails them."
+                    >
+                      <AccessRequestsPanel />
+                    </SettingsSection>
+                    <SettingsSection
+                      title="Members"
+                      hint="Anyone you add here gets early access by email. They can see tokens, coins, and the board."
+                    >
+                      <MembersPanel />
+                    </SettingsSection>
+                  </>
+                )}
+                <SettingsSection
+                  title="Invite codes"
+                  hint={
+                    advisor
+                      ? 'Generate codes and copy them. New, copied, and used stay on their own tabs.'
+                      : 'Any admin can generate codes. New, copied, and used sit on their own tabs.'
+                  }
+                >
+                  <InviteCodesPanel />
+                </SettingsSection>
               </div>
             ) : null}
 

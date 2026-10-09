@@ -84,7 +84,8 @@ async function passwordMatches(input: string): Promise<boolean> {
   return out === 0
 }
 
-export async function requireAdminSession(): Promise<AdminSession> {
+/** Super, admin, or advisor. Advisors stay out of requireAdminSession. */
+export async function requireStaffSession(): Promise<AdminSession> {
   const session = await readAdminSession()
   if (!session || session.role === 'member') throw new Error('Unauthorized')
   const admin = await findAdminByEmail(session.email)
@@ -93,6 +94,14 @@ export async function requireAdminSession(): Promise<AdminSession> {
     throw new Error('Unauthorized')
   }
   return sessionFromAdmin(admin)
+}
+
+export async function requireAdminSession(): Promise<AdminSession> {
+  const session = await requireStaffSession()
+  if (session.role !== 'super' && session.role !== 'admin') {
+    throw new Error('Unauthorized')
+  }
+  return session
 }
 
 /** Admin or whitelisted member. */
@@ -193,24 +202,24 @@ export async function saveOnboardingAnswer(input: {
 }
 
 export async function listInvitesForAdmin() {
-  await requireAdminSession()
+  await requireStaffSession()
   return listInviteCodes()
 }
 
 export async function generateInvitesForAdmin() {
-  const session = await requireAdminSession()
+  const session = await requireStaffSession()
   await createInviteBatch(session.email)
   return listInviteCodes()
 }
 
 export async function markInviteCopiedForAdmin(id: string) {
-  await requireAdminSession()
+  await requireStaffSession()
   const { markInviteCopied } = await import('#/data/queries/invites')
   return markInviteCopied(id)
 }
 
 export async function onboardingStatsForAdmin(): Promise<OnboardingQuestionStats[]> {
-  await requireAdminSession()
+  await requireStaffSession()
   const rows = await onboardingCounts()
   return onboardingStats(
     rows.map((row) => ({
@@ -219,6 +228,20 @@ export async function onboardingStatsForAdmin(): Promise<OnboardingQuestionStats
       count: Number(row.count) || 0,
     })),
   )
+}
+
+export async function audienceStatsForAdmin() {
+  await requireStaffSession()
+  const { audienceSnapshot } = await import('#/data/queries/visits')
+  return audienceSnapshot()
+}
+
+export async function recordReturnVisits(days: string[]) {
+  const session = await requireSignedInSession()
+  if (session.role !== 'member') return { ok: true as const }
+  const { recordMemberVisits } = await import('#/data/queries/visits')
+  await recordMemberVisits(session.email, days)
+  return { ok: true as const }
 }
 
 async function accessRole(email: string): Promise<SessionRole | null> {
@@ -459,7 +482,7 @@ export async function requestEarlyAccess(input: {
 }
 
 export async function listAccessRequestsForAdmin() {
-  await requireSuperSession()
+  await requireAdminSession()
   return listAccessRequests()
 }
 
@@ -467,7 +490,7 @@ export async function decideEarlyAccess(
   email: string,
   decision: 'approved' | 'declined',
 ) {
-  const actor = await requireSuperSession()
+  const actor = await requireAdminSession()
   const request = await findAccessRequest(email)
   if (!request) throw new Error('That request was not found')
   if (decision === 'declined') {
@@ -485,13 +508,13 @@ export async function decideEarlyAccess(
 }
 
 export async function listMembersForSuper() {
-  await requireSuperSession()
+  await requireAdminSession()
   const { listMembers } = await import('#/data/queries/members')
   return listMembers()
 }
 
 export async function addMemberForSuper(email: string) {
-  const actor = await requireSuperSession()
+  const actor = await requireAdminSession()
   const { addMember, deleteMember } = await import('#/data/queries/members')
   if (await findAdminByEmail(email)) {
     throw new Error('That email is already an admin')
@@ -511,7 +534,7 @@ export async function addMemberForSuper(email: string) {
 }
 
 export async function deleteMemberForSuper(email: string) {
-  await requireSuperSession()
+  await requireAdminSession()
   const { deleteMember } = await import('#/data/queries/members')
   await deleteMember(email)
 }
@@ -534,5 +557,6 @@ function sanitizePermissions(
     if (typeof patch[key] === 'boolean') out[key] = patch[key]
   }
   if (role === 'super') out.manage_admins = true
+  if (role === 'advisor') return {}
   return out
 }

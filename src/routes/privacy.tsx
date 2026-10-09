@@ -17,7 +17,7 @@ export const Route = createFileRoute('/privacy')({
 function PrivacyRoute() {
   return (
     <LegalPage title="Privacy">
-      <p>Last updated: 7 October 2026.</p>
+      <p>Last updated: 9 October 2026.</p>
       <p>
         hastur is operated with Frontier Tech Hub. This page explains what we
         collect when you use the product and request early access.
@@ -39,9 +39,14 @@ function PrivacyRoute() {
         Email login codes are short-lived and only used to verify it is you.
       </p>
       <p>
-        <strong>Watch list.</strong> If you accept cookies, we store hearted
-        stories in a first-party cookie on your browser. See the{' '}
+        <strong>Watch list.</strong> If you allow hearted stories, we store them
+        in a first-party cookie on your browser. See the{' '}
         <Link to="/cookies">Cookie policy</Link>.
+      </p>
+      <p>
+        <strong>Return visits.</strong> If you allow return visits, we store the
+        days you open hastur while signed in, so we can see who comes back.
+        That is covered in the <Link to="/cookies">Cookie policy</Link>.
       </p>
 
       <h2>What we do not do</h2>

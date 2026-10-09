@@ -58,6 +58,11 @@ export const listAgentRunsPageFn = createServerFn({ method: 'GET' })
       .object({
         page: z.number().int().min(1).optional(),
         pageSize: z.number().int().min(1).max(50).optional(),
+        agent: z
+          .enum(['', 'news', 'youtube', 'x', 'grok', 'chain', 'score', 'match'])
+          .optional(),
+        when: z.string().max(80).optional(),
+        tzOffsetMinutes: z.number().int().min(-840).max(840).optional(),
       })
       .parse(data)
   })
@@ -67,6 +72,9 @@ export const listAgentRunsPageFn = createServerFn({ method: 'GET' })
     return listAgentRunsPage({
       page: data.page ?? 1,
       pageSize: data.pageSize ?? 20,
+      agent: data.agent,
+      when: data.when,
+      tzOffsetMinutes: data.tzOffsetMinutes,
     })
   })
 

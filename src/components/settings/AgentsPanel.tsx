@@ -140,9 +140,18 @@ export function AgentsPanel({
   )
 }
 
+const LOG_AGENTS: Array<{ id: AgentId | ''; label: string }> = [
+  { id: '', label: 'All agents' },
+  ...AGENTS.map((a) => ({ id: a.id, label: a.label })),
+  { id: 'match', label: 'Match' },
+]
+
 export function ActivityLogPanel() {
   const listPage = useServerFn(listAgentRunsPageFn)
   const [page, setPage] = useState(1)
+  const [agent, setAgent] = useState<AgentId | ''>('')
+  const [whenInput, setWhenInput] = useState('')
+  const [whenQuery, setWhenQuery] = useState('')
   const [board, setBoard] = useState<{
     runs: AgentRunRow[]
     total: number
@@ -151,18 +160,34 @@ export function ActivityLogPanel() {
   } | null>(null)
   const [pending, start] = useTransition()
 
-  function load(p = page) {
+  useEffect(() => {
+    const timer = setTimeout(() => setWhenQuery(whenInput.trim()), 300)
+    return () => clearTimeout(timer)
+  }, [whenInput])
+
+  function load(
+    p: number,
+    filters: { agent: AgentId | ''; when: string } = { agent, when: whenQuery },
+  ) {
     start(async () => {
-      const next = await listPage({ data: { page: p, pageSize: 20 } })
+      const next = await listPage({
+        data: {
+          page: p,
+          pageSize: 20,
+          agent: filters.agent,
+          when: filters.when,
+          tzOffsetMinutes: new Date().getTimezoneOffset(),
+        },
+      })
       setBoard(next)
       setPage(next.page)
     })
   }
 
   useEffect(() => {
-    load(1)
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- mount only
-  }, [])
+    load(1, { agent, when: whenQuery })
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reload when filters change
+  }, [agent, whenQuery])
 
   const runs = board?.runs ?? []
   const total = board?.total ?? 0
@@ -170,16 +195,43 @@ export function ActivityLogPanel() {
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
   const from = total === 0 ? 0 : (page - 1) * pageSize + 1
   const to = Math.min(page * pageSize, total)
+  const filtered = Boolean(agent || whenQuery)
+
+  const pager = (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <p className="text-[11px] text-muted-foreground">
+        Page {page} of {totalPages}
+        {total > 0 ? ` · ${from}–${to} of ${total}` : ''}
+      </p>
+      <div className="flex gap-2">
+        <button
+          type="button"
+          className="btn-glass text-xs"
+          disabled={pending || page <= 1}
+          onClick={() => load(page - 1)}
+        >
+          Prev
+        </button>
+        <button
+          type="button"
+          className="btn-glass text-xs"
+          disabled={pending || page >= totalPages}
+          onClick={() => load(page + 1)}
+        >
+          Next
+        </button>
+      </div>
+    </div>
+  )
 
   return (
     <section className="panel space-y-3 p-5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="text-sm font-semibold">Activity log</h2>
           <p className="mt-1 text-xs text-muted-foreground">
             Cron, manual runs, Pulse refresh, and manual coin matches · 20 per
             page
-            {total > 0 ? ` · ${from}–${to} of ${total}` : ''}
           </p>
         </div>
         <button
@@ -191,9 +243,44 @@ export function ActivityLogPanel() {
           {pending ? 'Loading…' : 'Reload'}
         </button>
       </div>
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="min-w-[12rem] flex-1 space-y-1">
+          <span className="text-[10px] font-bold tracking-wide text-muted-foreground uppercase">
+            When
+          </span>
+          <input
+            type="search"
+            value={whenInput}
+            onChange={(event) => setWhenInput(event.target.value)}
+            placeholder="Oct 9 or 10:44"
+            className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm outline-none focus:border-brand/50"
+          />
+        </label>
+        <label className="min-w-[10rem] space-y-1">
+          <span className="text-[10px] font-bold tracking-wide text-muted-foreground uppercase">
+            Agent
+          </span>
+          <select
+            value={agent}
+            onChange={(event) => setAgent(event.target.value as AgentId | '')}
+            className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm outline-none focus:border-brand/50"
+          >
+            {LOG_AGENTS.map((option) => (
+              <option key={option.id || 'all'} value={option.id}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      {pager}
       {runs.length === 0 ? (
         <p className="text-xs text-muted-foreground">
-          {pending ? 'Loading…' : 'No activity recorded yet.'}
+          {pending
+            ? 'Loading…'
+            : filtered
+              ? 'No activity matches that filter.'
+              : 'No activity recorded yet.'}
         </p>
       ) : (
         <div className="overflow-x-auto">
@@ -236,31 +323,7 @@ export function ActivityLogPanel() {
           </table>
         </div>
       )}
-      {total > pageSize ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          <p className="text-[11px] text-muted-foreground">
-            Page {page} of {totalPages}
-          </p>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              className="btn-glass text-xs"
-              disabled={pending || page <= 1}
-              onClick={() => load(page - 1)}
-            >
-              Prev
-            </button>
-            <button
-              type="button"
-              className="btn-glass text-xs"
-              disabled={pending || page >= totalPages}
-              onClick={() => load(page + 1)}
-            >
-              Next
-            </button>
-          </div>
-        </div>
-      ) : null}
+      {pager}
     </section>
   )
 }

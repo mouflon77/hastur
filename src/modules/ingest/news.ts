@@ -35,19 +35,32 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-/** Google News search from a datacenter often 503s. Bing serves the same query. */
-function bingNewsUrl(url: string): string | null {
+function feedHasItems(xml: string): boolean {
+  return /<item[\s>]/i.test(xml) || /<entry[\s>]/i.test(xml)
+}
+
+/**
+ * Google News RSS returns HTTP 503 and a "Sorry" page to the Worker.
+ * Bing's news RSS is the stand-in, with two limits seen from that network:
+ * an OR query comes back as an empty channel, and the word "technology"
+ * comes back as a JavaScript wall. Split OR clauses, and ask Bing for "tech".
+ */
+function bingFallbacks(url: string): string[] {
   try {
     const parsed = new URL(url)
-    if (!parsed.hostname.endsWith('news.google.com')) return null
+    if (!parsed.hostname.endsWith('news.google.com')) return []
     const q = parsed.searchParams.get('q')
-    if (q) return `https://www.bing.com/news/search?q=${encodeURIComponent(q)}&format=rss`
-    if (parsed.pathname.toUpperCase().includes('TECHNOLOGY')) {
-      return 'https://www.bing.com/news/search?q=technology&format=rss'
-    }
-    return null
+    const queries = q
+      ? q.split(/\s+OR\s+/i).map((part) => part.trim()).filter(Boolean)
+      : parsed.pathname.toUpperCase().includes('TECHNOLOGY')
+        ? ['tech']
+        : []
+    return queries.map(
+      (part) =>
+        `https://www.bing.com/news/search?q=${encodeURIComponent(part)}&format=rss`,
+    )
   } catch {
-    return null
+    return []
   }
 }
 
@@ -95,9 +108,14 @@ async function parseRss(
 ): Promise<{ signals: RawSignal[]; error?: string }> {
   try {
     let fetched = await fetchXml(url)
-    if (!fetched.xml) {
-      const alt = bingNewsUrl(url)
-      if (alt) fetched = await fetchXml(alt)
+    if (!fetched.xml || !feedHasItems(fetched.xml)) {
+      const parts: string[] = []
+      for (const alt of bingFallbacks(url)) {
+        const next = await fetchXml(alt)
+        if (next.xml && feedHasItems(next.xml)) parts.push(next.xml)
+      }
+      if (parts.length) fetched = { xml: parts.join('\n') }
+      else if (!fetched.xml) return { signals: [], error: fetched.error }
     }
     if (!fetched.xml) return { signals: [], error: fetched.error }
     const xml = fetched.xml.slice(0, maxChars)
@@ -159,8 +177,6 @@ export async function searchNewsForSubject(phrase: string): Promise<RawSignal[]>
   const q = encodeURIComponent(phrase)
   const google = `https://news.google.com/rss/search?q=${q}&hl=en-US&gl=US&ceid=US:en`
   let { signals } = await parseRss(google, 'news')
-  // Cloudflare's address is a datacenter IP. Google often 503s it even with a
-  // browser UA. Bing's public news RSS is the same search, and it answers.
   if (!signals.length) {
     const bing = `https://www.bing.com/news/search?q=${q}&format=rss`
     signals = (await parseRss(bing, 'news')).signals

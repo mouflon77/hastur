@@ -68,6 +68,7 @@ const store = {
     created_by: string | null
     name: string | null
   }>,
+  memberVisits: [] as Array<{ email: string; day: string }>,
   onboarding: [] as Array<{
     email: string
     question_id: string
@@ -1154,6 +1155,47 @@ export function memoryListMembers() {
   return store.members.map((m) => ({ ...m }))
 }
 
+export function memoryRecordMemberVisits(email: string, days: string[]) {
+  for (const day of days) {
+    if (store.memberVisits.some((row) => row.email === email && row.day === day)) {
+      continue
+    }
+    store.memberVisits.push({ email, day })
+  }
+}
+
+export function memoryMemberVisitStats() {
+  const byEmail = new Map<string, number>()
+  for (const row of store.memberVisits) {
+    byEmail.set(row.email, (byEmail.get(row.email) ?? 0) + 1)
+  }
+  let seen = 0
+  let returned = 0
+  for (const days of byEmail.values()) {
+    if (days >= 1) seen += 1
+    if (days >= 2) returned += 1
+  }
+  return { seen, returned }
+}
+
+export function memoryDeleteMemberVisits(email: string) {
+  store.memberVisits = store.memberVisits.filter((row) => row.email !== email)
+}
+
+export function memoryOnboardedMemberCount(questionCount: number) {
+  const byEmail = new Map<string, Set<string>>()
+  for (const row of store.onboarding) {
+    const set = byEmail.get(row.email) ?? new Set<string>()
+    set.add(row.question_id)
+    byEmail.set(row.email, set)
+  }
+  let count = 0
+  for (const set of byEmail.values()) {
+    if (set.size >= questionCount) count += 1
+  }
+  return count
+}
+
 export function memoryAddMember(email: string, createdBy: string) {
   const existing = store.members.find((m) => m.email === email)
   if (existing) return { ...existing }
@@ -1181,6 +1223,7 @@ export function memorySetMemberName(email: string, name: string) {
 export function memoryDeleteMember(email: string) {
   store.members = store.members.filter((m) => m.email !== email)
   store.onboarding = store.onboarding.filter((row) => row.email !== email)
+  store.memberVisits = store.memberVisits.filter((row) => row.email !== email)
 }
 
 export function memoryListOnboarding(email: string) {

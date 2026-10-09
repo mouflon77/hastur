@@ -11,6 +11,7 @@ import {
   type AdminPermissions,
   type AdminRole,
   type AdminUser,
+  asAdminRole,
   defaultPermissions,
   normalizeEmail,
   parsePermissions,
@@ -22,7 +23,7 @@ import {
 } from '#/data/memory'
 
 function mapAdmin(row: Record<string, unknown>): AdminUser {
-  const role = (row.role === 'super' ? 'super' : 'admin') as AdminRole
+  const role = asAdminRole(String(row.role))
   let permsRaw: unknown = row.permissions
   if (typeof permsRaw === 'string') {
     try {
@@ -159,12 +160,17 @@ export async function upsertAdmin(input: {
     throw new Error('Env super admin is managed via SUPER_ADMIN_EMAIL')
   }
 
-  const role = input.role === 'super' ? 'super' : 'admin'
+  const role = asAdminRole(input.role)
   const permissions = {
     ...defaultPermissions(role),
-    ...input.permissions,
+    ...(role === 'advisor' ? {} : input.permissions),
   }
   if (role === 'super') permissions.manage_admins = true
+  if (role === 'advisor') {
+    for (const key of Object.keys(permissions) as Array<keyof AdminPermissions>) {
+      permissions[key] = false
+    }
+  }
 
   const db = await getDb()
   const now = nowIso()

@@ -21,11 +21,26 @@ function memberLabel(invite: InviteCode): string {
   return invite.activated_by ?? 'member'
 }
 
+type InviteBucket = 'new' | 'copied' | 'used'
+
+const BUCKETS: Array<{ id: InviteBucket; label: string }> = [
+  { id: 'new', label: 'New' },
+  { id: 'copied', label: 'Copied' },
+  { id: 'used', label: 'Used' },
+]
+
+function bucketOf(invite: InviteCode): InviteBucket {
+  if (invite.activated_at) return 'used'
+  if (invite.copied_at) return 'copied'
+  return 'new'
+}
+
 export function InviteCodesPanel() {
   const list = useServerFn(listInvitesFn)
   const generate = useServerFn(generateInvitesFn)
   const markCopied = useServerFn(markInviteCopiedFn)
   const [codes, setCodes] = useState<InviteCode[] | null>(null)
+  const [bucket, setBucket] = useState<InviteBucket>('new')
   const [error, setError] = useState<string | null>(null)
   const [pending, start] = useTransition()
 
@@ -45,16 +60,33 @@ export function InviteCodesPanel() {
     }
   }, [list])
 
+  const visible = (codes ?? []).filter((invite) => bucketOf(invite) === bucket)
+  const counts = {
+    new: (codes ?? []).filter((invite) => bucketOf(invite) === 'new').length,
+    copied: (codes ?? []).filter((invite) => bucketOf(invite) === 'copied').length,
+    used: (codes ?? []).filter((invite) => bucketOf(invite) === 'used').length,
+  }
+
   return (
-    <section className="panel space-y-4 p-5 md:p-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h2 className="text-sm font-semibold tracking-tight">Invite codes</h2>
-          <p className="mt-1 max-w-xl text-xs text-muted-foreground">
-            New accounts need one of these to sign up. Each code works once.
-            Copied codes grey out until someone claims them — then the member
-            shows here.
-          </p>
+    <section className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-2">
+          {BUCKETS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setBucket(item.id)}
+              className={cn(
+                'rounded-full border px-3 py-1 text-xs font-bold tracking-wide',
+                bucket === item.id
+                  ? 'border-brand/40 bg-brand/15 text-brand'
+                  : 'border-white/10 bg-black/25 text-muted-foreground hover:border-white/20 hover:text-foreground',
+              )}
+            >
+              {item.label}
+              {codes ? ` ${counts[item.id]}` : ''}
+            </button>
+          ))}
         </div>
         <button
           type="button"
@@ -65,6 +97,7 @@ export function InviteCodesPanel() {
               setError(null)
               try {
                 setCodes(await generate())
+                setBucket('new')
               } catch (err) {
                 setError(err instanceof Error ? err.message : 'Could not generate codes')
               }
@@ -76,7 +109,7 @@ export function InviteCodesPanel() {
       </div>
       {error ? <p className="text-xs text-red-400">{error}</p> : null}
       <ul className="space-y-2">
-        {(codes ?? []).map((invite) => {
+        {visible.map((invite) => {
           const label = formatInviteCode(invite.code)
           const used = Boolean(invite.activated_at)
           const copied = Boolean(invite.copied_at)
@@ -143,8 +176,14 @@ export function InviteCodesPanel() {
             </li>
           )
         })}
-        {codes && codes.length === 0 ? (
-          <li className="text-xs text-muted-foreground">No invite codes yet.</li>
+        {codes && visible.length === 0 ? (
+          <li className="text-xs text-muted-foreground">
+            {bucket === 'new'
+              ? 'No new codes.'
+              : bucket === 'copied'
+                ? 'No copied codes waiting for signup.'
+                : 'No used codes yet.'}
+          </li>
         ) : null}
       </ul>
     </section>

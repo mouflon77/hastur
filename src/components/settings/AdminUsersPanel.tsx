@@ -71,18 +71,16 @@ export function AdminUsersPanel({ session }: { session: AdminSession }) {
 
   function onRoleChange(next: AdminRole) {
     setRole(next)
-    if (next === 'super') {
-      setPermissions(defaultPermissions('super'))
-    } else if (role === 'super') {
-      // Downgrading from super — keep checkboxes but drop manage_admins default-on
-      setPermissions((p) => ({ ...p, manage_admins: false }))
+    if (next === 'super' || next === 'advisor') {
+      setPermissions(defaultPermissions(next))
+    } else if (role === 'super' || role === 'advisor') {
+      setPermissions(defaultPermissions('admin'))
     }
   }
 
   if (!canManage) {
     return (
-      <div className="panel space-y-2 p-5">
-        <h2 className="text-sm font-semibold tracking-tight">Admin users</h2>
+      <div className="space-y-2">
         <p className="text-xs text-muted-foreground">
           Signed in as <span className="text-foreground">{session.email}</span> (
           {session.role}). Only super admins can manage the allowlist.
@@ -92,15 +90,7 @@ export function AdminUsersPanel({ session }: { session: AdminSession }) {
   }
 
   return (
-    <div className="panel space-y-5 p-5 md:p-6">
-      <div>
-        <h2 className="text-sm font-semibold tracking-tight">Admin users</h2>
-        <p className="mt-1 text-xs text-muted-foreground">
-          Allowlisted admins. They sign in with an emailed code and can match
-          coins. Members are listed separately below.
-        </p>
-      </div>
-
+    <div className="space-y-5">
       <ul className="space-y-2">
         {sorted.map((a) => {
           const active = editingEmail === a.email
@@ -124,11 +114,13 @@ export function AdminUsersPanel({ session }: { session: AdminSession }) {
                   ) : null}
                 </p>
                 <p className="text-[11px] text-muted-foreground">
-                  {a.role}
-                  {' · '}
-                  {ADMIN_PERMISSION_KEYS.filter((k) => a.permissions[k])
-                    .map((k) => ADMIN_PERMISSION_LABELS[k])
-                    .join(', ') || 'no permissions'}
+                  {a.role === 'advisor'
+                    ? 'advisor · onboarding and invite codes'
+                    : `${a.role} · ${
+                        ADMIN_PERMISSION_KEYS.filter((k) => a.permissions[k])
+                          .map((k) => ADMIN_PERMISSION_LABELS[k])
+                          .join(', ') || 'no permissions'
+                      }`}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -241,7 +233,7 @@ export function AdminUsersPanel({ session }: { session: AdminSession }) {
         )}
 
         <div className="flex flex-wrap gap-2">
-          {(['admin', 'super'] as const).map((r) => (
+          {(['admin', 'advisor', 'super'] as const).map((r) => (
             <button
               key={r}
               type="button"
@@ -258,6 +250,11 @@ export function AdminUsersPanel({ session }: { session: AdminSession }) {
           ))}
         </div>
 
+        {role === 'advisor' ? (
+          <p className="text-xs text-muted-foreground">
+            Advisors can open onboarding and generate or copy invite codes.
+          </p>
+        ) : (
         <fieldset className="space-y-2">
           <legend className="text-[11px] font-bold tracking-wide text-muted-foreground uppercase">
             Rights
@@ -276,6 +273,7 @@ export function AdminUsersPanel({ session }: { session: AdminSession }) {
             ))}
           </div>
         </fieldset>
+        )}
 
         <button type="submit" disabled={pending} className="btn-amber">
           {pending

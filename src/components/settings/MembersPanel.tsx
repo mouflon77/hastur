@@ -30,16 +30,7 @@ export function MembersPanel() {
   }, [list])
 
   return (
-    <section className="panel space-y-4 p-5 md:p-6">
-      <div>
-        <h2 className="text-sm font-semibold tracking-tight">Members</h2>
-        <p className="mt-1 max-w-xl text-xs text-muted-foreground">
-          People who signed up, plus anyone you add here. Adding someone emails
-          them that they have early access. They can see tokens, coins, and the
-          multi-column board. They cannot match a coin to a story or open these
-          settings.
-        </p>
-      </div>
+    <section className="space-y-4">
       {error ? <p className="text-xs text-red-400">{error}</p> : null}
       <ul className="space-y-2">
         {(members ?? []).map((member) => (

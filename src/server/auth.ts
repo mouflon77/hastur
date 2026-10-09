@@ -216,6 +216,26 @@ export const onboardingStatsFn = createServerFn({ method: 'GET' }).handler(
   },
 )
 
+export const audienceStatsFn = createServerFn({ method: 'GET' }).handler(
+  async () => {
+    const { audienceStatsForAdmin } = await import('#/server/auth.server')
+    return audienceStatsForAdmin()
+  },
+)
+
+export const recordReturnVisitsFn = createServerFn({ method: 'POST' })
+  .validator((data: unknown) =>
+    z
+      .object({
+        days: z.array(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).max(60),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }) => {
+    const { recordReturnVisits } = await import('#/server/auth.server')
+    return recordReturnVisits(data.days)
+  })
+
 export const logoutAdminFn = createServerFn({ method: 'POST' }).handler(
   async () => {
     const { logoutAdmin } = await import('#/server/auth.server')
@@ -247,7 +267,7 @@ export const upsertAdminFn = createServerFn({ method: 'POST' })
     z
       .object({
         email: z.string().email(),
-        role: z.enum(['super', 'admin']),
+        role: z.enum(['super', 'admin', 'advisor']),
         permissions: permissionsSchema,
       })
       .parse(data),

@@ -1,6 +1,6 @@
 /** Admin roles + future permission checkboxes. */
 
-export type AdminRole = 'super' | 'admin'
+export type AdminRole = 'super' | 'admin' | 'advisor'
 
 /** Signed-in person. Members can view coins and the board. They cannot match. */
 export type SessionRole = AdminRole | 'member'
@@ -60,7 +60,26 @@ export type AdminSession = {
   onboarded: boolean
 }
 
+export function asAdminRole(role: string | null | undefined): AdminRole {
+  if (role === 'super') return 'super'
+  if (role === 'advisor') return 'advisor'
+  return 'admin'
+}
+
+/** Advisors can open onboarding and generate or copy invite codes. */
+export function isAdvisorRole(role: SessionRole | null | undefined): boolean {
+  return role === 'advisor'
+}
+
+export function isFullAdminRole(role: SessionRole | null | undefined): boolean {
+  return role === 'super' || role === 'admin'
+}
+
 export function defaultPermissions(role: AdminRole): AdminPermissions {
+  const blank = Object.fromEntries(
+    ADMIN_PERMISSION_KEYS.map((k) => [k, false]),
+  ) as AdminPermissions
+  if (role === 'advisor') return blank
   const all = Object.fromEntries(
     ADMIN_PERMISSION_KEYS.map((k) => [k, true]),
   ) as AdminPermissions
@@ -72,6 +91,7 @@ export function parsePermissions(
   raw: unknown,
   role: AdminRole,
 ): AdminPermissions {
+  if (role === 'advisor') return defaultPermissions('advisor')
   const base = defaultPermissions(role)
   if (!raw || typeof raw !== 'object') return base
   const obj = raw as Record<string, unknown>

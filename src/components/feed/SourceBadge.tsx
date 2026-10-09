@@ -1,3 +1,4 @@
+import { XLogo } from '#/components/brand/XLogo'
 import type { SignalSource } from '#/data/types'
 import { cn } from '#/lib/cn'
 
@@ -37,7 +38,14 @@ export function SourceBadge({
           live && isCool ? 'bg-cool' : live ? 'bg-brand' : 'bg-muted-foreground',
         )}
       />
-      {sourceLabel[source]}
+      {source === 'x' ? (
+        <>
+          <XLogo className="h-2.5 w-2.5" />
+          <span className="sr-only">X</span>
+        </>
+      ) : (
+        sourceLabel[source]
+      )}
       {live ? (
         <span className="opacity-70">live</span>
       ) : (

@@ -76,15 +76,7 @@ export function AccessRequestsPanel() {
   }
 
   return (
-    <section className="panel space-y-4 p-5 md:p-6">
-      <div>
-        <h2 className="text-sm font-semibold tracking-tight">Early access requests</h2>
-        <p className="mt-1 max-w-xl text-xs text-muted-foreground">
-          People who submitted an email and trading profiles. Approve adds them
-          as a member and emails them that they have early access. Decline keeps
-          them out.
-        </p>
-      </div>
+    <section className="space-y-4">
       {error ? <p className="text-xs text-red-400">{error}</p> : null}
       <ul className="space-y-2">
         {(rows ?? []).map((row) => (

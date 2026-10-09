@@ -71,8 +71,10 @@ type TokenBody = {
 
 function sessionRole(role: string | undefined): SessionRole {
   if (role === 'super') return 'super'
+  if (role === 'advisor') return 'advisor'
   if (role === 'member') return 'member'
-  return 'admin'
+  if (role === 'admin') return 'admin'
+  return 'member'
 }
 
 function isSecureRequest(): boolean {
@@ -155,9 +157,7 @@ export function sessionFromAdmin(admin: {
     email: admin.email,
     role: admin.role,
     permissions:
-      admin.role === 'super'
-        ? defaultPermissions('super')
-        : admin.permissions,
+      admin.role === 'admin' ? admin.permissions : defaultPermissions(admin.role),
     has_password: Boolean(admin.has_password),
     name: null,
     onboarded: true,

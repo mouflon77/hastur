@@ -1,7 +1,8 @@
 import { useServerFn } from '@tanstack/react-start'
 import { useEffect, useState } from 'react'
 import type { OnboardingQuestionStats, OnboardingSlice } from '#/lib/onboarding'
-import { onboardingStatsFn } from '#/server/auth'
+import { audienceStatsFn, onboardingStatsFn } from '#/server/auth'
+import type { AudienceSnapshot } from '#/data/queries/visits'
 
 const COLORS = ['#fbca37', '#2ecc71', '#4e95ff', '#ff7a59', '#c084fc']
 
@@ -52,16 +53,41 @@ function Pie({ slices }: { slices: OnboardingSlice[] }) {
   )
 }
 
+function Stat({
+  label,
+  value,
+  detail,
+}: {
+  label: string
+  value: string
+  detail: string
+}) {
+  return (
+    <article className="panel p-4">
+      <p className="text-[11px] font-bold tracking-wide text-muted-foreground uppercase">
+        {label}
+      </p>
+      <p className="mt-1 text-2xl font-bold tracking-tight">{value}</p>
+      <p className="mt-1 text-[11px] text-muted-foreground">{detail}</p>
+    </article>
+  )
+}
+
 export function OnboardingCharts() {
   const load = useServerFn(onboardingStatsFn)
+  const loadAudience = useServerFn(audienceStatsFn)
   const [stats, setStats] = useState<OnboardingQuestionStats[] | null>(null)
+  const [audience, setAudience] = useState<AudienceSnapshot | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
-    load()
-      .then((rows) => {
-        if (!cancelled) setStats(rows)
+    Promise.all([load(), loadAudience()])
+      .then(([rows, snapshot]) => {
+        if (!cancelled) {
+          setStats(rows)
+          setAudience(snapshot)
+        }
       })
       .catch((err: unknown) => {
         if (!cancelled) {
@@ -71,17 +97,41 @@ export function OnboardingCharts() {
     return () => {
       cancelled = true
     }
-  }, [load])
+  }, [load, loadAudience])
 
   return (
     <section className="space-y-4">
       <div>
         <h2 className="text-sm font-semibold tracking-tight">Onboarding answers</h2>
         <p className="mt-1 max-w-2xl text-xs text-muted-foreground">
-          Each admin and signed-up profile stores one answer per question. These
-          charts count how many people picked each option.
+          Users are members with early access. Retention is the share who opened
+          hastur on more than one day after allowing the return-visits cookie.
         </p>
       </div>
+      {audience ? (
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <Stat
+            label="Users"
+            value={String(audience.users)}
+            detail="Members with early access"
+          />
+          <Stat
+            label="Onboarded"
+            value={String(audience.onboarded)}
+            detail="Finished every question"
+          />
+          <Stat
+            label="Came back"
+            value={String(audience.returned)}
+            detail={`${audience.seen} opened the app`}
+          />
+          <Stat
+            label="Retention"
+            value={`${audience.retentionPct}%`}
+            detail="Came back on a later day"
+          />
+        </div>
+      ) : null}
       {error ? <p className="text-xs text-red-400">{error}</p> : null}
       {!stats && !error ? (
         <p className="text-xs text-muted-foreground">Loading answers…</p>

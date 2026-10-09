@@ -8,8 +8,12 @@ import type { AdminSession } from '#/data/adminTypes'
 import { cn } from '#/lib/cn'
 import { getAdminSessionFn } from '#/server/auth'
 
-function isAdmin(session: AdminSession | null | undefined) {
-  return session?.role === 'super' || session?.role === 'admin'
+function canOpenSettings(session: AdminSession | null | undefined) {
+  return (
+    session?.role === 'super' ||
+    session?.role === 'admin' ||
+    session?.role === 'advisor'
+  )
 }
 
 export function TopNav({
@@ -45,7 +49,9 @@ export function TopNav({
   const homeTo = signedIn ? '/pulse' : '/'
   const navLinks = [
     ...(signedIn ? [{ to: '/pulse' as const, label: 'Pulse' }] : []),
-    ...(isAdmin(session) ? [{ to: '/settings' as const, label: 'Settings' }] : []),
+    ...(canOpenSettings(session)
+      ? [{ to: '/settings' as const, label: 'Settings' }]
+      : []),
   ]
 
   return (

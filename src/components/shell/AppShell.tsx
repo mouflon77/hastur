@@ -1,5 +1,6 @@
 import { AtmosphereShader } from '#/components/brand/AtmosphereShader'
 import { CookieNotice } from '#/components/shell/CookieNotice'
+import { ReturnVisits } from '#/components/shell/ReturnVisits'
 import { SiteFooter } from '#/components/shell/SiteFooter'
 import { TopNav } from '#/components/shell/TopNav'
 
@@ -19,6 +20,7 @@ export function AppShell({
         <TopNav onRefresh={onRefresh} refreshing={refreshing} />
         {children}
         <SiteFooter />
+        <ReturnVisits />
         <CookieNotice />
       </div>
     </div>

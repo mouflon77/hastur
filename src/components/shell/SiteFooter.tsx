@@ -1,4 +1,5 @@
 import { Link } from '@tanstack/react-router'
+import { XLogo } from '#/components/brand/XLogo'
 import { openCookiePreferences } from '#/components/shell/CookieNotice'
 
 export function SiteFooter() {
@@ -29,6 +30,15 @@ export function SiteFooter() {
             Cookie preferences
           </button>
         </nav>
+        <a
+          href="https://x.com/gethastur"
+          target="_blank"
+          rel="noreferrer"
+          aria-label="hastur on X"
+          className="inline-flex text-muted-foreground transition-colors hover:text-foreground"
+        >
+          <XLogo className="h-3.5 w-3.5" />
+        </a>
         <p className="text-xs text-muted-foreground">
           Powered by{' '}
           <a
