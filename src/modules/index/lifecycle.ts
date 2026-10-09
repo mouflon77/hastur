@@ -8,6 +8,7 @@ import {
   memoryListLaunches,
 } from '#/data/memory'
 import { mapLaunch, mapSettings } from '#/data/rows'
+import { recordDustLane } from '#/data/queries/analytics'
 import { fetchPumpfunGraduations } from '#/modules/chain/pumpfun'
 import { fetchPonsGraduations } from '#/modules/chain/pons'
 import { fetchLaunchPrices, isStubPrice } from '#/modules/chain/prices'
@@ -116,6 +117,7 @@ async function markDust(
       lifecycle_stage: 'dust',
       dust_at: now,
     })
+    await recordDustLane(launch.id, launch.launched_at, now)
     launch.lifecycle_stage = 'dust'
     launch.dust_at = now
   }
@@ -227,6 +229,7 @@ export async function runLifecyclePass(opts?: {
         patch.final_price_usd = tick.price_usd
         patch.final_mcap_usd = tick.mcap_usd
         await patchLaunch(launch.id, patch)
+        await recordDustLane(launch.id, launch.launched_at, now)
         await pruneTicks(launch.id)
         dusted += 1
         continue

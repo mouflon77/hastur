@@ -12,6 +12,8 @@ import type {
   Signal,
 } from '#/data/types'
 import { coverFromSignals } from '#/lib/postCover'
+import { displayBadges } from '#/lib/reddit'
+import { laneFromBands } from '#/lib/tokenAnalytics'
 import { preferLaunchMeta } from '#/modules/chain/enrich'
 import { DEFAULT_MATCH_PROMPT } from '#/modules/index/matchBrief'
 
@@ -69,6 +71,14 @@ const store = {
     name: string | null
   }>,
   memberVisits: [] as Array<{ email: string; day: string }>,
+  dustLaneSince: new Date().toISOString(),
+  returnWeekSince: new Date().toISOString(),
+  dustLanes: [] as Array<{
+    launch_id: string
+    dusted_at: string
+    launched_at: string
+    lane: 'early' | 'forming' | 'outbreak'
+  }>,
   onboarding: [] as Array<{
     email: string
     question_id: string
@@ -557,7 +567,10 @@ export function memoryListPulse(): NarrativeCard[] {
       ...n,
       launches,
       sources,
-      source_meta: sources.map((source) => ({ source, live: true })),
+      source_meta: displayBadges(linkedSignals).map((source) => ({
+        source,
+        live: true,
+      })),
       cover: coverFromSignals(linkedSignals),
     })
   }
@@ -1180,6 +1193,31 @@ export function memoryListOnboardingEmails(questionCount: number): string[] {
     .map(([email]) => email)
 }
 
+export function memoryReturnWeekSince(): string {
+  return store.returnWeekSince
+}
+
+export function memoryAccountOpenedDays(): Array<[string, string]> {
+  const rows: Array<[string, string]> = []
+  for (const member of store.members) {
+    if (member.created_at) rows.push([member.email, member.created_at.slice(0, 10)])
+  }
+  for (const admin of store.admins) {
+    if (admin.created_at) rows.push([admin.email, admin.created_at.slice(0, 10)])
+  }
+  return rows
+}
+
+export function memoryMemberVisitDayList(): Array<[string, string[]]> {
+  const byEmail = new Map<string, string[]>()
+  for (const row of store.memberVisits) {
+    const list = byEmail.get(row.email) ?? []
+    list.push(row.day)
+    byEmail.set(row.email, list)
+  }
+  return [...byEmail.entries()]
+}
+
 export function memoryMemberVisitDays(): Array<[string, number]> {
   const byEmail = new Map<string, number>()
   for (const row of store.memberVisits) {
@@ -1393,6 +1431,47 @@ export function memoryUpdateLoginCode(
   if (!row) return 5
   if (patch.bump) row.attempts += 1
   return row.attempts
+}
+
+export function memoryRecordDustLane(
+  launchId: string,
+  launchedAt: string,
+  dustedAt: string,
+) {
+  if (store.dustLanes.some((row) => row.launch_id === launchId)) return
+  const bands = store.narrativeLaunches
+    .filter((link) => link.launch_id === launchId)
+    .map(
+      (link) =>
+        store.narratives.find((item) => item.id === link.narrative_id)?.sentiment_band,
+    )
+  store.dustLanes.push({
+    launch_id: launchId,
+    dusted_at: dustedAt,
+    launched_at: launchedAt,
+    lane: laneFromBands(bands),
+  })
+}
+
+export function memoryDustLaneRows(cutoff: string | null): {
+  since: string
+  events: Array<{
+    dusted_at: string
+    launched_at: string
+    lane: 'early' | 'forming' | 'outbreak'
+  }>
+} {
+  const since = store.dustLaneSince
+  return {
+    since,
+    events: store.dustLanes
+      .filter((row) => row.dusted_at >= since && (!cutoff || row.dusted_at >= cutoff))
+      .map((row) => ({
+        dusted_at: row.dusted_at,
+        launched_at: row.launched_at,
+        lane: row.lane,
+      })),
+  }
 }
 
 export function memoryTokenAnalyticsRows(cutoff: string | null): {

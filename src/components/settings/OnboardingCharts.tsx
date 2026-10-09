@@ -105,8 +105,9 @@ export function OnboardingCharts() {
         <h2 className="text-sm font-semibold tracking-tight">Onboarding answers</h2>
         <p className="mt-1 max-w-2xl text-xs text-muted-foreground">
           Users are members and admins. Onboarded counts only those people who
-          finished every question. Retention is the share who opened hastur on
-          more than one day after allowing the return-visits cookie.
+          finished every question. Came back starts as every user, and opening
+          the app counts. Retention starts at 100% and falls for people who do
+          not open hastur during a week.
         </p>
       </div>
       {audience ? (
@@ -124,12 +125,20 @@ export function OnboardingCharts() {
           <Stat
             label="Came back"
             value={String(audience.returned)}
-            detail={`${audience.seen} opened the app`}
+            detail={
+              audience.openingWeek
+                ? 'Every user during this first week'
+                : 'Opened the app during the last 7 days'
+            }
           />
           <Stat
             label="Retention"
             value={`${audience.retentionPct}%`}
-            detail="Came back on a later day"
+            detail={
+              audience.openingWeek
+                ? 'Starts at 100% for the first week'
+                : 'Share of users who opened during the week'
+            }
           />
         </div>
       ) : null}

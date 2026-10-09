@@ -1,11 +1,12 @@
 import { XLogo } from '#/components/brand/XLogo'
-import type { SignalSource } from '#/data/types'
+import type { BadgeSource } from '#/data/types'
 import { cn } from '#/lib/cn'
 
-const sourceLabel: Record<SignalSource, string> = {
+const sourceLabel: Record<BadgeSource, string> = {
   x: 'X',
   youtube: 'YouTube',
   news: 'News',
+  reddit: 'Reddit',
   // Legacy DB rows only — not primary aggregators.
   sports: 'Sports',
   tiktok: 'Social',
@@ -15,7 +16,7 @@ export function SourceBadge({
   source,
   live,
 }: {
-  source: SignalSource
+  source: BadgeSource
   live: boolean
 }) {
   const isCool =
@@ -23,19 +24,28 @@ export function SourceBadge({
     source === 'youtube' ||
     source === 'news' ||
     source === 'sports'
+  const isReddit = source === 'reddit'
   return (
     <span
       className={cn(
         'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold tracking-wide uppercase',
+        isReddit && live && 'bg-[#ff7a59]/15 text-[#ff7a59]',
+        isReddit && !live && 'bg-white/8 text-muted-foreground',
         isCool && live && 'bg-cool/15 text-cool',
         isCool && !live && 'bg-white/8 text-muted-foreground',
-        !isCool && 'bg-white/8 text-muted-foreground',
+        !isCool && !isReddit && 'bg-white/8 text-muted-foreground',
       )}
     >
       <span
         className={cn(
           'h-1.5 w-1.5 rounded-full',
-          live && isCool ? 'bg-cool' : live ? 'bg-brand' : 'bg-muted-foreground',
+          live && isReddit
+            ? 'bg-[#ff7a59]'
+            : live && isCool
+              ? 'bg-cool'
+              : live
+                ? 'bg-brand'
+                : 'bg-muted-foreground',
         )}
       />
       {source === 'x' ? (

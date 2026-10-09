@@ -13,6 +13,7 @@ import {
   SIGNAL_TIP,
   VELOCITY_TIP,
 } from '#/lib/sentiment'
+import { SourceBadge } from '#/components/feed/SourceBadge'
 import { cn } from '#/lib/cn'
 
 export type NarrativeLane = 'early' | 'forming' | 'outbreak'
@@ -329,6 +330,11 @@ function BoardRow({
           </span>
           <span className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
             <span className="shrink-0 text-signal">{when}</span>
+            {narrative.source_meta?.some((meta) => meta.source === 'reddit') ? (
+              <span className="shrink-0">
+                <SourceBadge source="reddit" live />
+              </span>
+            ) : null}
             {launch ? <VenueLogo venue={launch.venue} size={12} /> : null}
             <span className="truncate">
               {display ? narrative.title : 'No matching coin yet'}

@@ -45,18 +45,18 @@ const settingsSearchSchema = z.object({
     ])
     .default('agents')
     .catch('agents'),
+  view: z.enum(['tokens', 'onboarding']).optional().catch(undefined),
   reset: z.string().min(10).optional().catch(undefined),
 })
 
 type SettingsTab = z.infer<typeof settingsSearchSchema>['tab']
 
 const TABS: Array<{ id: SettingsTab; label: string; hint: string }> = [
-  { id: 'analytics', label: 'Analytics', hint: 'Tokens · dust · outbreak' },
+  { id: 'analytics', label: 'Analytics', hint: 'Tokens · onboarding' },
   { id: 'agents', label: 'Agents', hint: 'Run ingest · activity log' },
   { id: 'matching', label: 'Matching', hint: 'Match Lab · training rules' },
   { id: 'lifecycle', label: 'Lifecycle', hint: 'ATH / dust thresholds' },
   { id: 'members', label: 'Members', hint: 'Admins · members' },
-  { id: 'onboarding', label: 'Onboarding', hint: 'Answer charts' },
   { id: 'api', label: 'API status', hint: 'TikTok / keys health' },
   { id: 'rss', label: 'News RSS', hint: 'Feeds · names · links' },
 ]
@@ -97,7 +97,7 @@ export const Route = createFileRoute('/settings')({
 
 function SettingsPage() {
   const data = Route.useLoaderData()
-  const { tab: tabRaw } = Route.useSearch()
+  const { tab: tabRaw, view: viewRaw } = Route.useSearch()
   const navigate = useNavigate({ from: '/settings' })
   const [session] = useState<AdminSession>(data.session)
   const advisor = isAdvisorRole(session.role)
@@ -105,21 +105,44 @@ function SettingsPage() {
   const [matchBrain] = useState<MatchBrain | null>(data.matchBrain)
   const [agentRuns] = useState<AgentRunRow[]>(data.agentRuns)
   const visibleTabs = advisor
-    ? TABS.filter((item) => item.id === 'onboarding' || item.id === 'members')
+    ? TABS.filter((item) => item.id === 'analytics' || item.id === 'members')
     : TABS
   const tab =
-    advisor && tabRaw !== 'onboarding' && tabRaw !== 'members'
-      ? 'onboarding'
+    advisor && tabRaw !== 'members'
+      ? 'analytics'
       : tabRaw === 'admins'
         ? 'members'
-        : tabRaw
+        : tabRaw === 'onboarding'
+          ? 'analytics'
+          : tabRaw
+  const analyticsView =
+    advisor || tabRaw === 'onboarding' || viewRaw === 'onboarding'
+      ? 'onboarding'
+      : 'tokens'
 
   const save = useServerFn(updateSettingsFn)
   const logout = useServerFn(logoutAdminFn)
   const [pending, start] = useTransition()
 
   function setTab(next: SettingsTab) {
-    navigate({ search: (prev) => ({ ...prev, tab: next }) })
+    navigate({
+      search: (prev) => ({
+        ...prev,
+        tab: next,
+        view:
+          next === 'analytics'
+            ? advisor
+              ? 'onboarding'
+              : (prev.view ?? 'tokens')
+            : prev.view,
+      }),
+    })
+  }
+
+  function setAnalyticsView(next: 'tokens' | 'onboarding') {
+    navigate({
+      search: (prev) => ({ ...prev, tab: 'analytics', view: next }),
+    })
   }
 
   return (
@@ -176,7 +199,32 @@ function SettingsPage() {
               ))}
             </div>
 
-            {tab === 'analytics' && !advisor ? <AnalyticsPanel /> : null}
+            {tab === 'analytics' ? (
+              <div className="space-y-4">
+                <div className="flex gap-2 overflow-x-auto pb-1">
+                  {(advisor
+                    ? (['onboarding'] as const)
+                    : (['tokens', 'onboarding'] as const)
+                  ).map((item) => (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => setAnalyticsView(item)}
+                      className={cn(
+                        'shrink-0 rounded-full border px-3 py-1 text-[11px] font-bold tracking-wide capitalize',
+                        analyticsView === item
+                          ? 'border-brand/40 bg-brand/15 text-brand'
+                          : 'border-white/10 bg-black/25 text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      {item}
+                    </button>
+                  ))}
+                </div>
+                {analyticsView === 'tokens' && !advisor ? <AnalyticsPanel /> : null}
+                {analyticsView === 'onboarding' ? <OnboardingCharts /> : null}
+              </div>
+            ) : null}
 
             {tab === 'agents' && !advisor ? (
               <div className="grid gap-6 lg:grid-cols-[1fr_280px]">
@@ -255,8 +303,6 @@ function SettingsPage() {
                 </SettingsSection>
               </div>
             ) : null}
-
-            {tab === 'onboarding' ? <OnboardingCharts /> : null}
 
             {tab === 'api' ? <TikTokApiStatusPanel /> : null}
 

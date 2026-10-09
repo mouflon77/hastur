@@ -4,6 +4,8 @@ export type SentimentBand = 'controlled' | 'endemic' | 'outbreak'
 export type LifecycleStage = 'launched' | 'graduated' | 'ath' | 'dust'
 export type Venue = 'pumpfun' | 'pons'
 export type SignalSource = 'x' | 'youtube' | 'news' | 'sports' | 'tiktok'
+/** Capsule shown on a story. Reddit is stored as news and split out here. */
+export type BadgeSource = SignalSource | 'reddit'
 /** Picture lane for a story. Reddit is stored as news, told apart by source id. */
 export type PostKind = 'youtube' | 'x' | 'news' | 'reddit'
 
@@ -87,7 +89,7 @@ export type NarrativeCard = Narrative & {
   launches: Array<Launch & { pinned?: boolean }>
   sources: SignalSource[]
   /** Per-source live vs sample (demo-*) provenance for Feed badges/filters. */
-  source_meta: Array<{ source: SignalSource; live: boolean }>
+  source_meta: Array<{ source: BadgeSource; live: boolean }>
   cover: NarrativeCover
 }
 

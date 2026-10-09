@@ -28,7 +28,7 @@ export const getPulseFn = createServerFn({ method: 'GET' })
       .object({
         page: z.number().int().min(1).optional(),
         pageSize: z.number().int().min(1).max(100).optional(),
-        source: z.enum(['all', 'news', 'x', 'youtube']).optional(),
+        source: z.enum(['all', 'news', 'reddit', 'x', 'youtube']).optional(),
         view: z.enum(['latest', 'updated', 'highest', 'archived']).optional(),
       })
       .parse(data)

@@ -19,7 +19,7 @@ function LinkRow({ item }: { item: StoryLink }) {
   return (
     <li className="flex flex-col gap-1 border-b border-white/6 py-2 last:border-b-0">
       <div className="flex flex-wrap items-center gap-2">
-        <SourceBadge source={item.source} live />
+        <SourceBadge source={item.badge} live />
         <span className="text-[10px] text-muted-foreground">
           {storyTimeLabel(item.occurred_at)}
         </span>

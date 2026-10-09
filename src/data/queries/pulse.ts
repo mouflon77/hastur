@@ -18,6 +18,7 @@ import type {
   SignalSource,
 } from '#/data/types'
 import { coverFromSignals } from '#/lib/postCover'
+import { displayBadges } from '#/lib/reddit'
 import { fillMissingSentiment } from '#/modules/index/sentimentPass'
 import {
   hasLeftEarly,
@@ -44,13 +45,57 @@ function isDemoSignalId(sourceId: string): boolean {
   return String(sourceId).startsWith('demo-')
 }
 
-export type PulseSourceFilter = 'all' | 'news' | 'x' | 'youtube'
+export type PulseSourceFilter = 'all' | 'news' | 'reddit' | 'x' | 'youtube'
 
 export type PulseSourceCounts = {
   all: number
   news: number
+  reddit: number
   x: number
   youtube: number
+}
+
+/** Reddit rows stay source = news. Match the id or the url. */
+const REDDIT_SQL = `(
+  lower(s.source_id) LIKE 'reddit-%'
+  OR lower(s.source_id) LIKE '%reddit.com%'
+  OR lower(ifnull(s.url, '')) LIKE '%reddit.com%'
+)`
+
+function cardMatchesSource(card: NarrativeCard, source: PulseSourceFilter): boolean {
+  if (source === 'all') return true
+  return card.source_meta.some((meta) => meta.source === source)
+}
+
+function sourceMembershipSql(source: PulseSourceFilter): string {
+  if (source === 'all') return ''
+  if (source === 'reddit') {
+    return `AND n.id IN (
+           SELECT ns.narrative_id
+           FROM narrative_signals ns
+           JOIN signals s ON s.id = ns.signal_id
+           WHERE s.source = 'news'
+             AND s.source_id NOT LIKE 'demo-%'
+             AND ${REDDIT_SQL}
+         )`
+  }
+  if (source === 'news') {
+    return `AND n.id IN (
+           SELECT ns.narrative_id
+           FROM narrative_signals ns
+           JOIN signals s ON s.id = ns.signal_id
+           WHERE s.source = 'news'
+             AND s.source_id NOT LIKE 'demo-%'
+             AND NOT ${REDDIT_SQL}
+         )`
+  }
+  return `AND n.id IN (
+           SELECT ns.narrative_id
+           FROM narrative_signals ns
+           JOIN signals s ON s.id = ns.signal_id
+           WHERE s.source = ?
+             AND s.source_id NOT LIKE 'demo-%'
+         )`
 }
 
 export type PulseViewCounts = {
@@ -91,9 +136,10 @@ async function getPulseSourceCounts(
     const all = memoryShelf(memoryListPulse().filter(withoutRetiredSources), view)
     return {
       all: all.length,
-      news: all.filter((n) => n.sources.includes('news')).length,
-      x: all.filter((n) => n.sources.includes('x')).length,
-      youtube: all.filter((n) => n.sources.includes('youtube')).length,
+      news: all.filter((n) => cardMatchesSource(n, 'news')).length,
+      reddit: all.filter((n) => cardMatchesSource(n, 'reddit')).length,
+      x: all.filter((n) => cardMatchesSource(n, 'x')).length,
+      youtube: all.filter((n) => cardMatchesSource(n, 'youtube')).length,
     }
   }
 
@@ -110,7 +156,12 @@ async function getPulseSourceCounts(
     ),
     dbAll<{ source: string; c: number }>(
       db,
-      `SELECT s.source as source, COUNT(DISTINCT n.id) as c
+      `SELECT
+         CASE
+           WHEN s.source = 'news' AND ${REDDIT_SQL} THEN 'reddit'
+           ELSE s.source
+         END as source,
+         COUNT(DISTINCT n.id) as c
        FROM narratives n
        JOIN narrative_signals ns ON ns.narrative_id = n.id
        JOIN signals s ON s.id = ns.signal_id
@@ -118,7 +169,7 @@ async function getPulseSourceCounts(
          AND s.source IN ('news', 'x', 'youtube')
          AND s.source_id NOT LIKE 'demo-%'
          ${age}
-       GROUP BY s.source`,
+       GROUP BY 1`,
       cutoffs,
     ),
   ])
@@ -126,11 +177,12 @@ async function getPulseSourceCounts(
 
   const by = Object.fromEntries(
     rows.map((r) => [String(r.source), Number(r.c) || 0]),
-  ) as Partial<Record<'news' | 'x' | 'youtube', number>>
+  ) as Partial<Record<'news' | 'reddit' | 'x' | 'youtube', number>>
 
   return {
     all,
     news: by.news ?? 0,
+    reddit: by.reddit ?? 0,
     x: by.x ?? 0,
     youtube: by.youtube ?? 0,
   }
@@ -178,7 +230,7 @@ async function getPulseViewCounts(
   if (!db) {
     let all = memoryListPulse().filter(withoutRetiredSources)
     if (source !== 'all') {
-      all = all.filter((n) => n.sources.includes(source))
+      all = all.filter((n) => cardMatchesSource(n, source))
     }
     const firstSeen = all.filter((n) =>
       isNarrativeLaunchedRecently(launchedAt(n)),
@@ -188,17 +240,8 @@ async function getPulseViewCounts(
     return { latest: firstSeen, updated: refreshed, highest: firstSeen, archived }
   }
 
-  const sourceJoin =
-    source === 'all'
-      ? ''
-      : `AND n.id IN (
-           SELECT ns.narrative_id
-           FROM narrative_signals ns
-           JOIN signals s ON s.id = ns.signal_id
-           WHERE s.source = ?
-             AND s.source_id NOT LIKE 'demo-%'
-         )`
-  const sourceBinds = source === 'all' ? [] : [source]
+  const sourceJoin = sourceMembershipSql(source)
+  const sourceBinds = source === 'x' || source === 'youtube' ? [source] : []
 
   const row = await dbFirst<{
     latest: number
@@ -355,16 +398,22 @@ async function hydrateNarrativeCards(
   const launchIds = [...new Set(linkRows.map((x) => x.launch_id))]
 
   const signals = (
-    await dbAllInChunks<{ id: string; source: string; source_id: string }>(
+    await dbAllInChunks<{
+      id: string
+      source: string
+      source_id: string
+      url: string | null
+    }>(
       db,
       (inSql) =>
-        `SELECT id, source, source_id FROM signals WHERE id IN ${inSql}`,
+        `SELECT id, source, source_id, url FROM signals WHERE id IN ${inSql}`,
       signalIds,
     )
   ).map((r) => ({
     id: String(r.id),
     source: r.source as SignalSource,
     source_id: String(r.source_id),
+    url: r.url == null ? null : String(r.url),
   }))
 
   const launches = (
@@ -422,7 +471,10 @@ async function hydrateNarrativeCards(
             .filter((l): l is NonNullable<typeof l> => l != null),
         ),
         sources,
-        source_meta: sources.map((source) => ({ source, live: true })),
+        source_meta: displayBadges(liveLinked).map((source) => ({
+          source,
+          live: true,
+        })),
         cover: coverFromSignals(liveLinked),
       }
     })
@@ -459,6 +511,7 @@ export async function getPulsePage(opts?: {
   const emptyCounts: PulseSourceCounts = {
     all: 0,
     news: 0,
+    reddit: 0,
     x: 0,
     youtube: 0,
   }
@@ -473,7 +526,7 @@ export async function getPulsePage(opts?: {
   if (!db) {
     let all = memoryListPulse().filter(withoutRetiredSources)
     if (source !== 'all') {
-      all = all.filter((n) => n.sources.includes(source))
+      all = all.filter((n) => cardMatchesSource(n, source))
     }
     const launched = all.filter((n) =>
       isNarrativeLaunchedRecently(launchedAt(n)),
@@ -525,22 +578,11 @@ export async function getPulsePage(opts?: {
           ? viewCounts.highest
           : viewCounts.latest
 
-  const sourceClause =
-    source === 'all'
-      ? ''
-      : `AND n.id IN (
-           SELECT ns.narrative_id
-           FROM narrative_signals ns
-           JOIN signals s ON s.id = ns.signal_id
-           WHERE s.source = ?
-             AND s.source_id NOT LIKE 'demo-%'
-         )`
+  const sourceClause = sourceMembershipSql(source)
   const ageClause = ageClauseForView(view)
   const cutoffs = ageBindsForView(view, cutoff)
-  const binds: unknown[] =
-    source === 'all'
-      ? [...cutoffs, pageSize, offset]
-      : [source, ...cutoffs, pageSize, offset]
+  const sourceBinds = source === 'x' || source === 'youtube' ? [source] : []
+  const binds: unknown[] = [...sourceBinds, ...cutoffs, pageSize, offset]
 
   const rows = (
     await dbAll(

@@ -28,12 +28,13 @@ import type { CoinRow, NarrativeCard } from '#/data/types'
 import type {
   PulsePage,
   PulseSourceCounts,
+  PulseSourceFilter,
   PulseView,
   PulseViewCounts,
 } from '#/data/queries/pulse'
 import { cn } from '#/lib/cn'
 
-type SourceFilter = 'all' | 'news' | 'x' | 'youtube'
+type SourceFilter = PulseSourceFilter
 
 const PAGE_SIZE = 50
 const BOARD_RELOAD_MS = 90_000
@@ -47,7 +48,13 @@ function mergeNarratives(...groups: NarrativeCard[][]): NarrativeCard[] {
   return [...byId.values()]
 }
 
-const EMPTY_COUNTS: PulseSourceCounts = { all: 0, news: 0, x: 0, youtube: 0 }
+const EMPTY_COUNTS: PulseSourceCounts = {
+  all: 0,
+  news: 0,
+  reddit: 0,
+  x: 0,
+  youtube: 0,
+}
 const EMPTY_VIEWS: PulseViewCounts = {
   latest: 0,
   updated: 0,
@@ -57,7 +64,10 @@ const EMPTY_VIEWS: PulseViewCounts = {
 
 const pulseSearchSchema = z.object({
   page: z.number().int().min(1).default(1).catch(1),
-  source: z.enum(['all', 'news', 'x', 'youtube']).default('all').catch('all'),
+  source: z
+    .enum(['all', 'news', 'reddit', 'x', 'youtube'])
+    .default('all')
+    .catch('all'),
   view: z
     .enum(['latest', 'updated', 'highest', 'archived', 'watching'])
     .default('latest')
@@ -457,6 +467,12 @@ function PulsePageView() {
                 active: 'border-cool/40 bg-cool/15 text-cool',
               },
               {
+                id: 'reddit' as const,
+                label: 'Reddit',
+                count: counts.reddit,
+                active: 'border-[#ff7a59]/40 bg-[#ff7a59]/15 text-[#ff7a59]',
+              },
+              {
                 id: 'x' as const,
                 label: 'X',
                 count: counts.x,
@@ -569,7 +585,9 @@ function PulsePageView() {
                         ? 'No live News stories. Refresh to pull Google News RSS.'
                         : source === 'x'
                           ? 'No live X stories. Set X_BEARER_TOKEN (Basic+ with Recent Search) and Refresh.'
-                          : 'No live YouTube stories. Set YOUTUBE_API_KEY and Refresh.'
+                          : source === 'youtube'
+                            ? 'No live YouTube stories. Set YOUTUBE_API_KEY and Refresh.'
+                            : 'No live Reddit stories yet.'
                 : 'No stories on this page.'}
             </div>
           ) : (

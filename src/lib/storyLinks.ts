@@ -1,4 +1,5 @@
-import type { SignalSource } from '#/data/types'
+import type { BadgeSource, SignalSource } from '#/data/types'
+import { isRedditSignal } from '#/lib/reddit'
 
 /** Title-case glue and creator-format words. A person or channel is not the story. */
 const STOP = new Set([
@@ -21,6 +22,7 @@ const STOP = new Set([
 export type StoryLink = {
   id: string
   source: SignalSource
+  badge: BadgeSource
   title: string
   url: string | null
   occurred_at: string
@@ -185,6 +187,7 @@ export function safeHttpUrl(url: string | null | undefined): string | null {
 export function toStoryLink(signal: {
   id: string
   source: SignalSource
+  source_id?: string | null
   body: string
   url: string | null
   occurred_at: string
@@ -192,6 +195,7 @@ export function toStoryLink(signal: {
   return {
     id: signal.id,
     source: signal.source,
+    badge: isRedditSignal(signal) ? 'reddit' : signal.source,
     title: signal.body.replace(/\s+/g, ' ').trim().slice(0, 180) || 'Untitled',
     url: safeHttpUrl(signal.url),
     occurred_at: signal.occurred_at,

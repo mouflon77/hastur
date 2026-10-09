@@ -1,4 +1,5 @@
 import type { NarrativeCover, PostKind } from '#/data/types'
+import { isRedditSignal } from '#/lib/reddit'
 
 const YOUTUBE_ID = /^[\w-]{11}$/
 
@@ -19,7 +20,7 @@ export function defaultCoverSrc(kind: PostKind): string {
  * X, news, and Reddit have no saved image, so they fall back to the source default.
  */
 export function coverFromSignals(
-  signals: Array<{ source: string; source_id: string }>,
+  signals: Array<{ source: string; source_id: string; url?: string | null }>,
 ): NarrativeCover {
   const live = signals.filter(
     (signal) => !String(signal.source_id).startsWith('demo-'),
@@ -34,7 +35,7 @@ export function coverFromSignals(
       src: `https://i.ytimg.com/vi/${youtube.source_id}/hqdefault.jpg`,
     }
   }
-  if (live.some((signal) => signal.source_id.startsWith('reddit-'))) {
+  if (live.some((signal) => isRedditSignal(signal))) {
     return { kind: 'reddit', src: null }
   }
   if (live.some((signal) => signal.source === 'x')) {

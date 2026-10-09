@@ -1,4 +1,4 @@
-import { Link } from '@tanstack/react-router'
+import { Link, useRouterState } from '@tanstack/react-router'
 import { useServerFn } from '@tanstack/react-start'
 import { Menu, RefreshCw, Search, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -7,6 +7,74 @@ import { ProfileMenu } from '#/components/shell/ProfileMenu'
 import type { AdminSession } from '#/data/adminTypes'
 import { cn } from '#/lib/cn'
 import { getAdminSessionFn } from '#/server/auth'
+
+function SignupHint() {
+  return (
+    <Link
+      to="/login"
+      className="absolute top-[calc(100%+2px)] right-full z-40 flex items-start sm:top-1/2 sm:right-[calc(100%+6px)] sm:-translate-y-1/2 sm:items-center"
+    >
+      <span className="text-right text-sm leading-tight font-extrabold whitespace-nowrap text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
+        Received a code?
+        <span className="block">Sign up here</span>
+      </span>
+      <svg
+        viewBox="0 0 64 44"
+        className="mt-0.5 ml-1 h-9 w-14 shrink-0 overflow-visible sm:hidden"
+        aria-hidden
+      >
+        <path
+          d="M2 30 C 16 28, 36 14, 54 6"
+          fill="none"
+          stroke="#fff"
+          strokeWidth="6"
+          strokeLinecap="round"
+        />
+        <path
+          d="M54 6 L40 2"
+          fill="none"
+          stroke="#fff"
+          strokeWidth="6"
+          strokeLinecap="round"
+        />
+        <path
+          d="M54 6 L44 18"
+          fill="none"
+          stroke="#fff"
+          strokeWidth="6"
+          strokeLinecap="round"
+        />
+      </svg>
+      <svg
+        viewBox="0 0 92 48"
+        className="ml-1 hidden h-10 w-[4.75rem] shrink-0 overflow-visible sm:block"
+        aria-hidden
+      >
+        <path
+          d="M2 10 C 30 2, 58 16, 90 24"
+          fill="none"
+          stroke="#fff"
+          strokeWidth="7"
+          strokeLinecap="round"
+        />
+        <path
+          d="M90 24 L72 12"
+          fill="none"
+          stroke="#fff"
+          strokeWidth="7"
+          strokeLinecap="round"
+        />
+        <path
+          d="M90 24 L74 38"
+          fill="none"
+          stroke="#fff"
+          strokeWidth="7"
+          strokeLinecap="round"
+        />
+      </svg>
+    </Link>
+  )
+}
 
 function canOpenSettings(session: AdminSession | null | undefined) {
   return (
@@ -45,6 +113,7 @@ export function TopNav({
     }
   }, [loadSession])
 
+  const pathname = useRouterState({ select: (state) => state.location.pathname })
   const signedIn = Boolean(session)
   const homeTo = signedIn ? '/pulse' : '/'
   const navLinks = [
@@ -118,12 +187,15 @@ export function TopNav({
               <ProfileMenu session={session} onSession={setSession} />
             </span>
           ) : (
-            <Link
-              to="/login"
-              className="btn-amber text-xs tracking-wide whitespace-nowrap uppercase"
-            >
-              Sign up / Log in
-            </Link>
+            <span className="relative">
+              <Link
+                to="/login"
+                className="btn-amber text-xs tracking-wide whitespace-nowrap uppercase"
+              >
+                Sign up / Log in
+              </Link>
+              {pathname === '/' ? <SignupHint /> : null}
+            </span>
           )}
 
           {navLinks.length ? (

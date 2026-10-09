@@ -1,3 +1,5 @@
+import { isRedditSignal } from '#/lib/reddit'
+
 export const ANALYTICS_PERIODS = ['24h', '7d', '30d', '90d', 'all'] as const
 export type AnalyticsPeriod = (typeof ANALYTICS_PERIODS)[number]
 
@@ -13,6 +15,14 @@ export type TokenAnalytics = {
   outbreakBySource: Record<OutbreakSource, number>
   dustMedianHours: Record<StoryLane, number | null>
   dustByLane: Record<StoryLane, number>
+  /** When lane-at-dust recording started. Null until that table exists. */
+  dustTrackedSince: string | null
+}
+
+export type DustLaneEvent = {
+  dusted_at: string
+  launched_at: string
+  lane: string
 }
 
 export type AnalyticsLaunchRow = {
@@ -51,16 +61,14 @@ export function outbreakSource(
   if (source === 'x') return 'x'
   if (source === 'youtube') return 'youtube'
   if (source !== 'news') return null
-  const blob = `${sourceId ?? ''} ${url ?? ''}`.toLowerCase()
-  if (blob.includes('reddit.com') || (sourceId ?? '').toLowerCase().startsWith('reddit-')) {
-    return 'reddit'
-  }
+  if (isRedditSignal({ source, source_id: sourceId, url })) return 'reddit'
   return 'news'
 }
 
-function storyLane(bands: Set<string>): StoryLane {
-  if (bands.has('outbreak')) return 'outbreak'
-  if (bands.has('endemic')) return 'forming'
+export function laneFromBands(bands: Iterable<string | null | undefined>): StoryLane {
+  const set = new Set(bands)
+  if (set.has('outbreak')) return 'outbreak'
+  if (set.has('endemic')) return 'forming'
   return 'early'
 }
 
@@ -77,6 +85,8 @@ export function aggregateTokenAnalytics(
   period: AnalyticsPeriod,
   launches: AnalyticsLaunchRow[],
   links: AnalyticsLinkRow[],
+  dustEvents: DustLaneEvent[] = [],
+  dustTrackedSince: string | null = null,
 ): TokenAnalytics {
   const bands = new Map<string, Set<string>>()
   const sources = new Map<string, Set<OutbreakSource>>()
@@ -122,9 +132,16 @@ export function aggregateTokenAnalytics(
     }
     if (launch.lifecycle_stage !== 'dust') continue
     dust += 1
-    const lane = storyLane(launchBands)
-    const start = Date.parse(launch.launched_at)
-    const end = launch.dust_at ? Date.parse(launch.dust_at) : Number.NaN
+  }
+
+  for (const event of dustEvents) {
+    const lane =
+      event.lane === 'early' || event.lane === 'forming' || event.lane === 'outbreak'
+        ? event.lane
+        : null
+    if (!lane) continue
+    const start = Date.parse(event.launched_at)
+    const end = Date.parse(event.dusted_at)
     if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) continue
     dustByLane[lane] += 1
     durations[lane].push((end - start) / 3_600_000)
@@ -143,5 +160,6 @@ export function aggregateTokenAnalytics(
       outbreak: medianHours(durations.outbreak),
     },
     dustByLane,
+    dustTrackedSince,
   }
 }
