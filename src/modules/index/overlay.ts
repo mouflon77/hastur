@@ -223,6 +223,7 @@ export async function buildNarrativeOverlay(input: {
       entities: [] as string[],
       occurred_at: link.occurred_at,
       label: link.title,
+      url: link.url,
     })),
   ].slice(0, 24)
   const { points: mentions, source: mentionSource } = buildMentionSeries(

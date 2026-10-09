@@ -1395,6 +1395,69 @@ export function memoryUpdateLoginCode(
   return row.attempts
 }
 
+export function memoryTokenAnalyticsRows(cutoff: string | null): {
+  launches: Array<{
+    id: string
+    lifecycle_stage: string
+    launched_at: string
+    dust_at: string | null
+  }>
+  links: Array<{
+    launch_id: string
+    sentiment_band: string | null
+    source: string | null
+    source_id: string | null
+    url: string | null
+  }>
+} {
+  const launches = store.launches
+    .filter((launch) => !cutoff || launch.launched_at >= cutoff)
+    .map((launch) => ({
+      id: launch.id,
+      lifecycle_stage: launch.lifecycle_stage,
+      launched_at: launch.launched_at,
+      dust_at: launch.dust_at,
+    }))
+  const ids = new Set(launches.map((launch) => launch.id))
+  const links: Array<{
+    launch_id: string
+    sentiment_band: string | null
+    source: string | null
+    source_id: string | null
+    url: string | null
+  }> = []
+  for (const link of store.narrativeLaunches) {
+    if (!ids.has(link.launch_id)) continue
+    const narrative = store.narratives.find((item) => item.id === link.narrative_id)
+    const signalIds = new Set(
+      store.narrativeSignals
+        .filter((row) => row.narrative_id === link.narrative_id)
+        .map((row) => row.signal_id),
+    )
+    const signals = store.signals.filter((signal) => signalIds.has(signal.id))
+    if (!signals.length) {
+      links.push({
+        launch_id: link.launch_id,
+        sentiment_band: narrative?.sentiment_band ?? null,
+        source: null,
+        source_id: null,
+        url: null,
+      })
+      continue
+    }
+    for (const signal of signals) {
+      links.push({
+        launch_id: link.launch_id,
+        sentiment_band: narrative?.sentiment_band ?? null,
+        source: signal.source,
+        source_id: signal.source_id,
+        url: signal.url,
+      })
+    }
+  }
+  return { launches, links }
+}
+
 export function memoryRecordRssProbe(
   url: string,
   result: {

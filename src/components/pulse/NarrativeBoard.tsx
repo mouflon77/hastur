@@ -28,19 +28,19 @@ const LANES: Array<{
   {
     id: 'early',
     label: 'Early',
-    hint: 'First 24 hours. R0 under 1 stays here, then it archives.',
+    hint: 'First 24 hours. R₀ under 1 stays here, then it archives.',
     accent: 'bg-signal',
   },
   {
     id: 'forming',
     label: 'Forming',
-    hint: 'R0 from 1 to 2. No score means it stays in Early.',
+    hint: 'R₀ from 1 to 2. No score means it stays in Early.',
     accent: 'bg-cool',
   },
   {
     id: 'outbreak',
     label: 'Outbreak',
-    hint: 'R0 outbreak only',
+    hint: 'R₀ outbreak only',
     accent: 'bg-red-500',
   },
 ]
@@ -370,7 +370,7 @@ function BoardRow({
         />
         <MetricCapsule
           icon="/brand/metrics/r0.png"
-          label="R0"
+          label="R₀"
           tip={R0_TIP}
           value={formatSentiment('r0', narrative.r0)}
           tone="brand"

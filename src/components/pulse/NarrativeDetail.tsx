@@ -2,6 +2,8 @@ import { X } from 'lucide-react'
 import { ContractLink } from '#/components/pulse/ContractLink'
 import { useServerFn } from '@tanstack/react-start'
 import { useEffect, useState, useTransition } from 'react'
+import type { ReactNode } from 'react'
+import { RNought } from '#/components/brand/RNought'
 import { SourceBadge } from '#/components/feed/SourceBadge'
 import { PriceMentionsChart } from '#/components/pulse/PriceMentionsChart'
 import { BridgeGraph } from '#/components/pulse/BridgeGraph'
@@ -323,7 +325,7 @@ export function NarrativeDetail({
             value={formatSentiment('velocity', card.v_abn)}
           />
           <Stat
-            label="R0"
+            label={<RNought />}
             hint={
               card.sentiment_band === 'outbreak'
                 ? 'outbreak'
@@ -360,7 +362,7 @@ export function NarrativeDetail({
         <div className="mb-4 border-t border-white/6 pt-4">
           <h3
             className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground"
-            title="Posts on this same story, grouped by source, with the time each one landed. A gold line is that story crossing between sources."
+            title="Each column is one element. A gold line is social meeting news. A thicker line is more impressions. Two news outlets do not line to each other."
           >
             Bridge
           </h3>
@@ -731,7 +733,7 @@ function Stat({
   hint,
   tip,
 }: {
-  label: string
+  label: ReactNode
   value: string
   hint: string
   tip: string

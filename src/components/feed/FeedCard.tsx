@@ -1,4 +1,6 @@
 import { useState } from 'react'
+import type { ReactNode } from 'react'
+import { RNought } from '#/components/brand/RNought'
 import { LifecycleChip } from '#/components/pulse/LifecycleChip'
 import { WatchHeart } from '#/components/pulse/WatchHeart'
 import { SourceBadge } from '#/components/feed/SourceBadge'
@@ -184,7 +186,7 @@ export function FeedCard({
           tone="signal"
         />
         <ScorePill
-          label="R0"
+          label={<RNought />}
           value={formatSentiment('r0', narrative.r0)}
           hint={
             narrative.sentiment_band === 'outbreak'
@@ -241,7 +243,7 @@ function ScorePill({
   tip,
   tone,
 }: {
-  label: string
+  label: ReactNode
   value: string
   hint: string
   tip: string

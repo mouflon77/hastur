@@ -13,6 +13,7 @@ import {
 import { MatchLabPanel } from '#/components/settings/MatchLabPanel'
 import { SettingsForm } from '#/components/settings/SettingsForm'
 import { RssFeedsPanel } from '#/components/settings/RssFeedsPanel'
+import { AnalyticsPanel } from '#/components/settings/AnalyticsPanel'
 import { OnboardingCharts } from '#/components/settings/OnboardingCharts'
 import { SettingsSection } from '#/components/settings/SettingsSection'
 import { TikTokApiStatusPanel } from '#/components/settings/TikTokApiStatusPanel'
@@ -31,7 +32,17 @@ import { cn } from '#/lib/cn'
 
 const settingsSearchSchema = z.object({
   tab: z
-    .enum(['agents', 'matching', 'lifecycle', 'admins', 'members', 'onboarding', 'api', 'rss'])
+    .enum([
+      'analytics',
+      'agents',
+      'matching',
+      'lifecycle',
+      'admins',
+      'members',
+      'onboarding',
+      'api',
+      'rss',
+    ])
     .default('agents')
     .catch('agents'),
   reset: z.string().min(10).optional().catch(undefined),
@@ -40,6 +51,7 @@ const settingsSearchSchema = z.object({
 type SettingsTab = z.infer<typeof settingsSearchSchema>['tab']
 
 const TABS: Array<{ id: SettingsTab; label: string; hint: string }> = [
+  { id: 'analytics', label: 'Analytics', hint: 'Tokens · dust · outbreak' },
   { id: 'agents', label: 'Agents', hint: 'Run ingest · activity log' },
   { id: 'matching', label: 'Matching', hint: 'Match Lab · training rules' },
   { id: 'lifecycle', label: 'Lifecycle', hint: 'ATH / dust thresholds' },
@@ -73,10 +85,10 @@ export const Route = createFileRoute('/settings')({
   },
   head: () => ({
     meta: [
-      { title: 'Settings · hastur' },
+      { title: 'Admin · hastur' },
       {
         name: 'description',
-        content: 'Admin settings — agents, match lab, lifecycle, and API status.',
+        content: 'Admin — analytics, agents, match lab, lifecycle, and API status.',
       },
     ],
   }),
@@ -112,16 +124,16 @@ function SettingsPage() {
 
   return (
     <AppShell>
-      <main className="mx-auto max-w-7xl px-4 py-10 md:px-6 md:py-14">
+      <main className="mx-auto max-w-7xl px-4 py-8 md:px-6 md:py-14">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h1 className="text-4xl font-bold tracking-tight md:text-5xl">
-              Settings
+            <h1 className="text-3xl font-bold tracking-tight md:text-5xl">
+              Admin
             </h1>
-            <p className="mt-3 max-w-2xl text-base text-muted-foreground">
+            <p className="mt-3 max-w-2xl text-sm text-muted-foreground md:text-base">
               {advisor
                 ? 'Onboarding answers, and invite codes you can generate or copy.'
-                : 'Admin-only. Agents, matching, lifecycle, admins, and API health.'}
+                : 'Analytics, agents, matching, lifecycle, members, and API health.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -145,7 +157,7 @@ function SettingsPage() {
         </div>
 
         <div className="mt-8 space-y-6">
-            <div className="flex flex-wrap gap-2 border-b border-white/8 pb-3">
+            <div className="-mx-4 flex gap-2 overflow-x-auto border-b border-white/8 px-4 pb-3 md:mx-0 md:flex-wrap md:overflow-visible md:px-0">
               {visibleTabs.map((t) => (
                 <button
                   key={t.id}
@@ -153,7 +165,7 @@ function SettingsPage() {
                   title={t.hint}
                   onClick={() => setTab(t.id)}
                   className={cn(
-                    'rounded-full border px-3.5 py-1.5 text-xs font-bold tracking-wide transition-colors',
+                    'shrink-0 rounded-full border px-3.5 py-1.5 text-xs font-bold tracking-wide transition-colors',
                     tab === t.id
                       ? 'border-brand/40 bg-brand/15 text-brand'
                       : 'border-white/10 bg-black/25 text-muted-foreground hover:border-white/20 hover:text-foreground',
@@ -163,6 +175,8 @@ function SettingsPage() {
                 </button>
               ))}
             </div>
+
+            {tab === 'analytics' && !advisor ? <AnalyticsPanel /> : null}
 
             {tab === 'agents' && !advisor ? (
               <div className="grid gap-6 lg:grid-cols-[1fr_280px]">

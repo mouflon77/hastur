@@ -7,6 +7,9 @@ export function SiteFooter() {
     <footer className="mt-auto border-t border-white/8 bg-black/20 px-4 py-8 md:px-6">
       <div className="mx-auto flex max-w-7xl flex-col gap-6 sm:flex-row sm:items-start sm:justify-between">
         <nav className="flex flex-wrap gap-x-5 gap-y-2 text-xs text-muted-foreground">
+          <Link to="/faq" className="transition-colors hover:text-foreground">
+            FAQ
+          </Link>
           <Link
             to="/privacy"
             className="transition-colors hover:text-foreground"

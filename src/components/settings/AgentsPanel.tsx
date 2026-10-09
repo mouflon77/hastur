@@ -40,7 +40,7 @@ const AGENTS: Array<{ id: AgentId; label: string; blurb: string }> = [
   {
     id: 'score',
     label: 'Scores',
-    blurb: 'Six stalest live stories — Signal, Fringe, Velocity, R0',
+    blurb: 'Six stalest live stories — Signal, Fringe, Velocity, R₀',
   },
 ]
 

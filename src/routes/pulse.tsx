@@ -95,7 +95,7 @@ export const Route = createFileRoute('/pulse')({
       { title: 'Pulse · hastur' },
       {
         name: 'description',
-        content: 'Live lore — Signal, Fringe, Velocity, and R0.',
+        content: 'Live lore — Signal, Fringe, Velocity, and R₀.',
       },
     ],
   }),
@@ -399,7 +399,7 @@ function PulsePageView() {
               {
                 id: 'highest' as const,
                 label: 'Highest',
-                hint: 'Highest R0 among stories first seen in 24h',
+                hint: 'Highest R₀ among stories first seen in 24h',
                 count: viewCounts.highest,
                 active: 'border-cool/40 bg-cool/15 text-cool',
               },
@@ -562,7 +562,7 @@ function PulsePageView() {
                   : view === 'updated'
                     ? 'No older stories refreshed in the last 24h.'
                     : view === 'highest'
-                      ? 'No stories first seen in the last 24h to rank by R0.'
+                      ? 'No stories first seen in the last 24h to rank by R₀.'
                     : source === 'all'
                       ? 'No lore yet. Refresh to pull Google News, YouTube, and X (when keys are set).'
                       : source === 'news'

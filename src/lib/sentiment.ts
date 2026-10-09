@@ -13,7 +13,7 @@ export const VELOCITY_TIP =
   'Abnormal velocity. How many times faster this story is being engaged with than these posts usually are. 1 is normal. 5.5 means 5.5× their usual pace.'
 
 export const R0_TIP =
-  'Reproduction number. Under 1 dies inside its bubble, 1 to 2 simmers, above 2 is an outbreak.'
+  'Reproduction number, R₀. Under 1 dies inside its bubble, 1 to 2 simmers, above 2 is an outbreak.'
 
 export const EMBED_MODEL = 'gemini-embedding-001'
 export const EMBED_DIM = 256
@@ -213,18 +213,89 @@ export function sharesEntity(a: string[], b: string[]): boolean {
   })
 }
 
-/** 1 when two sources in the last hour share an entity. */
-export function bridgeFlag(posts: SentimentPost[], now = Date.now()): 0 | 1 {
+const NEWS_AGGREGATOR =
+  /(^|\.)google\.com$|(^|\.)bing\.com$|(^|\.)yahoo\.com$|(^|\.)news\.yahoo\.com$/i
+
+/** Publisher behind a news post. BBC and Sky News are different outlets. */
+export function newsOutlet(title: string, url?: string | null): string | null {
+  const tail = title.match(/\s+[-–—]\s+([A-Z0-9][\w .&']{1,40})$/u)?.[1]?.trim()
+  if (tail && !/^(news|video|live|watch)$/i.test(tail)) return tail
+  if (!url) return null
+  try {
+    const host = new URL(url).hostname.replace(/^www\./, '').toLowerCase()
+    if (!host || NEWS_AGGREGATOR.test(host)) return null
+    return host
+  } catch {
+    return null
+  }
+}
+
+/**
+ * One place a story appeared. Each news outlet is its own element.
+ * X, YouTube, and TikTok stay one column each.
+ */
+export function bridgeElement(post: {
+  source: string
+  body?: string
+  label?: string
+  url?: string | null
+}): { key: string; name: string } {
+  if (post.source !== 'news') return { key: post.source, name: post.source }
+  const outlet = newsOutlet(post.body || post.label || '', post.url)
+  if (!outlet) return { key: 'news', name: 'news' }
+  return { key: `news:${outlet.toLowerCase()}`, name: outlet }
+}
+
+const SOCIAL_SOURCES = new Set(['x', 'youtube', 'tiktok'])
+
+export function isSocialSource(source: string): boolean {
+  return SOCIAL_SOURCES.has(source)
+}
+
+export type BridgeWeight = {
+  /** 1 when social and news share the story in the last hour. */
+  flag: 0 | 1
+  /** Applied to beta. 1 means no bridge. */
+  multiplier: number
+  outlets: number
+  impressions: number
+}
+
+/**
+ * A true bridge is social meeting news, on a shared entity, in the last hour.
+ * More news outlets on that crossing, and a higher impression total, raise the
+ * multiplier. Two news outlets alone do not bridge.
+ */
+export function bridgeWeight(posts: SentimentPost[], now = Date.now()): BridgeWeight {
+  const none: BridgeWeight = { flag: 0, multiplier: 1, outlets: 0, impressions: 0 }
   const recent = posts.filter((p) => now - p.occurredAt <= HOUR_MS)
-  for (let i = 0; i < recent.length; i++) {
-    for (let j = i + 1; j < recent.length; j++) {
-      const a = recent[i]!
-      const b = recent[j]!
-      if (a.source === b.source) continue
-      if (sharesEntity(a.entities, b.entities)) return 1
+  const social = recent.filter((p) => isSocialSource(p.source))
+  const news = recent.filter((p) => p.source === 'news')
+  if (!social.length || !news.length) return none
+  const outlets = new Set<string>()
+  const seen = new Set<string>()
+  let impressions = 0
+  for (const socialPost of social) {
+    for (const newsPost of news) {
+      if (!sharesEntity(socialPost.entities, newsPost.entities)) continue
+      outlets.add(bridgeElement(newsPost).key)
+      for (const post of [socialPost, newsPost]) {
+        if (seen.has(post.id)) continue
+        seen.add(post.id)
+        impressions += Math.max(0, post.engagement)
+      }
     }
   }
-  return 0
+  if (!outlets.size) return none
+  const outletPart = Math.min(outlets.size, 4)
+  const reach = Math.min(2, Math.log10(Math.max(impressions, 10)) / 2)
+  const multiplier = Math.min(2.5, 1 + 0.25 * outletPart + 0.25 * reach)
+  return { flag: 1, multiplier, outlets: outlets.size, impressions }
+}
+
+/** 1 when social and news share an entity in the last hour. */
+export function bridgeFlag(posts: SentimentPost[], now = Date.now()): 0 | 1 {
+  return bridgeWeight(posts, now).flag
 }
 
 const PRIOR_HALF_LIFE_H = 6
@@ -309,15 +380,15 @@ export function immediateSentiment(input: {
   const vAbn = Math.min(20, Math.max(0.05, Math.max(mineEng, 1) / Math.max(baseline, 1)))
 
   const echo = matched.length + Math.max(posts.length - 1, 0)
-  const bridge = bridgeFlag(posts, now)
+  const weight = bridgeWeight(posts, now)
   const beta =
-    (echo / 25) * Math.min(8, Math.max(0.25, vAbn)) * (bridge ? 1.5 : 1)
+    (echo / 25) * Math.min(8, Math.max(0.25, vAbn)) * weight.multiplier
   const gamma = Math.log(2) / PRIOR_HALF_LIFE_H
   const r0 = beta / gamma
   const band: SentimentBand =
     r0 > 2 ? 'outbreak' : r0 >= 1 ? 'endemic' : 'controlled'
 
-  return { sConv, sFringe, vAbn, beta, gamma, r0, band, bridge }
+  return { sConv, sFringe, vAbn, beta, gamma, r0, band, bridge: weight.flag }
 }
 
 export function reproductionNumber(input: {
@@ -384,6 +455,8 @@ export type GraphPost = {
   entities: string[]
   occurred_at: string
   label: string
+  url?: string | null
+  engagement?: number
 }
 
 export function graphPostsFrom(signals: Array<{
@@ -392,6 +465,8 @@ export function graphPostsFrom(signals: Array<{
   body: string
   entities: string[]
   occurred_at: string
+  url?: string | null
+  engagement?: number
 }>): GraphPost[] {
   return signals.slice(0, 24).map((s) => ({
     id: s.id,
@@ -399,5 +474,7 @@ export function graphPostsFrom(signals: Array<{
     entities: s.entities,
     occurred_at: s.occurred_at,
     label: s.body.replace(/\s+/g, ' ').trim().slice(0, 160),
+    url: s.url ?? null,
+    engagement: s.engagement,
   }))
 }

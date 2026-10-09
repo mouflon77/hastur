@@ -24,7 +24,7 @@ import {
   EMBED_MODEL,
   FRINGE_FRAMES,
   abnormalVelocity,
-  bridgeFlag,
+  bridgeWeight,
   convergenceScore,
   framesIn,
   fringeRatio,
@@ -584,16 +584,31 @@ function computeScores(
           halfLife: half,
         })
   const lexicon = fringeRatio(posts, historical, now)
-  const band = sir.band ?? quick.band
+  const weight = bridgeWeight(posts, now)
+  const beta =
+    sir.beta != null ? sir.beta * weight.multiplier : quick.beta
+  const gamma = sir.gamma ?? quick.gamma
+  const r0 =
+    sir.beta != null && gamma != null && gamma > 0 ? beta! / gamma : quick.r0
+  const band =
+    sir.beta != null
+      ? r0 == null
+        ? null
+        : r0 > 2
+          ? 'outbreak'
+          : r0 >= 1
+            ? 'endemic'
+            : 'controlled'
+      : quick.band
   return {
     sConv: convergenceScore(nowVecs, prevVecs) ?? quick.sConv,
     sFringe: lexicon != null && lexicon > 0 ? lexicon : quick.sFringe,
     vAbn: vAbn ?? quick.vAbn,
-    beta: sir.beta ?? quick.beta,
-    gamma: sir.gamma ?? quick.gamma,
-    r0: sir.r0 ?? quick.r0,
+    beta,
+    gamma,
+    r0,
     band,
-    bridge: bridgeFlag(posts, now) || quick.bridge,
+    bridge: weight.flag || quick.bridge,
   }
 }
 

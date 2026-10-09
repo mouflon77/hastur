@@ -1,5 +1,6 @@
 import { createFileRoute, redirect, useNavigate } from '@tanstack/react-router'
 import { OnboardingForm } from '#/components/auth/OnboardingForm'
+import { FaqList } from '#/components/shell/FaqList'
 import { AppShell } from '#/components/shell/AppShell'
 import { getAdminSessionFn, getMyOnboardingFn } from '#/server/auth'
 
@@ -37,6 +38,16 @@ function OnboardingPage() {
             void navigate({ to: '/pulse' })
           }}
         />
+        <section className="mx-auto mt-14 max-w-xl">
+          <h2 className="text-xl font-bold tracking-tight">FAQ</h2>
+          <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
+            Development is ongoing. A feature described here might not be on
+            your account yet.
+          </p>
+          <div className="mt-4">
+            <FaqList />
+          </div>
+        </section>
       </main>
     </AppShell>
   )

@@ -49,14 +49,15 @@ export function TopNav({
   const homeTo = signedIn ? '/pulse' : '/'
   const navLinks = [
     ...(signedIn ? [{ to: '/pulse' as const, label: 'Pulse' }] : []),
+    { to: '/faq' as const, label: 'FAQ' },
     ...(canOpenSettings(session)
-      ? [{ to: '/settings' as const, label: 'Settings' }]
+      ? [{ to: '/settings' as const, label: 'Admin' }]
       : []),
   ]
 
   return (
-    <header className="sticky top-0 z-50 h-16 border-b border-white/10 bg-[#0d0e13]/80 shadow-[0_4px_30px_rgba(0,0,0,0.5)] backdrop-blur-xl">
-      <div className="mx-auto flex h-full max-w-7xl items-center justify-between gap-4 px-4 md:px-6">
+    <header className="sticky top-0 z-50 min-h-16 border-b border-white/10 bg-[#0d0e13]/80 shadow-[0_4px_30px_rgba(0,0,0,0.5)] backdrop-blur-xl">
+      <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 md:px-6">
         <div className="flex items-center gap-8">
           <Link
             to={homeTo}
