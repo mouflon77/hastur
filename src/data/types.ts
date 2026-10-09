@@ -20,6 +20,11 @@ export type LaunchSocial = {
   url: string
   /** Post text or profile bio. */
   text: string | null
+  /** status is one X post. profile is the account bio. */
+  kind?: 'status' | 'profile' | null
+  status_id?: string | null
+  occurred_at?: string | null
+  engagement?: number | null
 }
 
 export type Launch = {

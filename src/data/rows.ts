@@ -52,6 +52,14 @@ function mapSocials(raw: unknown): LaunchSocial[] | null {
           type: String(row.type ?? 'social'),
           url,
           text: row.text == null || row.text === '' ? null : String(row.text),
+          kind:
+            row.kind === 'status' || row.kind === 'profile' ? row.kind : null,
+          status_id: row.status_id == null ? null : String(row.status_id),
+          occurred_at: row.occurred_at == null ? null : String(row.occurred_at),
+          engagement:
+            row.engagement == null || row.engagement === ''
+              ? null
+              : Number(row.engagement),
         },
       ]
     })

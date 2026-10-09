@@ -88,7 +88,7 @@ async function geckoPool(mint: string): Promise<PoolPick | null> {
   return best ? { address: best.address, mcapUsd: best.mcapUsd, fdvUsd: best.fdvUsd } : null
 }
 
-/** Circulating cap and FDV stay separate. A missing cap is not filled with FDV. */
+/** Circulating cap is preferred. When Gecko has only FDV, that figure still fills MCAP. */
 function splitCaps(
   attrs:
     | {
@@ -109,10 +109,9 @@ function splitCaps(
     Number.isFinite(price) && price > 0 && Number.isFinite(listed) && listed > 0
       ? price * listed
       : null
-  return {
-    mcapUsd: Number.isFinite(mcap) && mcap > 0 ? mcap : null,
-    fdvUsd: Number.isFinite(fdv) && fdv > 0 ? fdv : fromSupply,
-  }
+  const fdvUsd = Number.isFinite(fdv) && fdv > 0 ? fdv : fromSupply
+  const mcapUsd = Number.isFinite(mcap) && mcap > 0 ? mcap : fdvUsd
+  return { mcapUsd, fdvUsd }
 }
 
 async function geckoTokenCaps(

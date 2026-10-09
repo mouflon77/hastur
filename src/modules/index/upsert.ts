@@ -24,13 +24,16 @@ import {
 } from '#/data/memory'
 import { mapLaunch, mapSignal } from '#/data/rows'
 import { enrichLaunchMetadata, preferLaunchMeta } from '#/modules/chain/enrich'
-import { fillLaunchStories } from '#/modules/chain/tokenLore'
+import { annotateSocials, fillLaunchStories } from '#/modules/chain/tokenLore'
 import { clusterSignals } from '#/modules/ingest/cluster'
 import { sameNarrative } from '#/lib/storyLinks'
 import { pulseActiveCutoffIso } from '#/lib/pulseShelf'
+import { extractEntities } from '#/modules/ingest/trends'
 import {
+  linkedStatus,
   matchLaunchesToNarrative,
   matchLaunchesToNarrativeSmart,
+  statusNamesNarrative,
 } from '#/modules/index/match'
 import {
   cacheLaunchStoryVectors,
@@ -237,24 +240,57 @@ export async function upsertLaunches(raw: RawLaunch[]): Promise<Launch[]> {
   return out
 }
 
-/** Read a few unchecked launches. The token's own post or bio is its narrative. */
+/** Read a few unchecked launches. A linked X post is preferred over a profile bio. */
 async function persistLaunchStories(db: HasturDb, saved: Launch[]) {
-  const pending = saved.filter((l) => l.socials == null).slice(0, 4)
-  if (pending.length < 4) {
-    const extra = await dbAll(
-      db,
-      `SELECT * FROM launches WHERE socials IS NULL LIMIT ?`,
-      [4 - pending.length],
+  const pending: Launch[] = []
+  const seen = new Set<string>()
+  const take = (launch: Launch) => {
+    if (seen.has(launch.id)) return
+    seen.add(launch.id)
+    pending.push(launch)
+  }
+  for (const launch of saved) {
+    if (launch.socials == null) take(launch)
+  }
+  const extra = await dbAll(
+    db,
+    `SELECT * FROM launches
+     WHERE socials IS NULL
+        OR (socials LIKE '%/status/%' AND socials NOT LIKE '%"kind":"status"%')
+     ORDER BY CASE WHEN socials IS NULL THEN 0 ELSE 1 END, launched_at DESC
+     LIMIT 8`,
+  )
+  for (const row of extra) take(mapLaunch(row))
+  if (!pending.length) return
+
+  const http: Launch[] = []
+  for (const launch of pending) {
+    if (!launch.socials?.length) {
+      http.push(launch)
+      continue
+    }
+    const noted = annotateSocials(launch.socials)
+    const hasStatusText = noted.socials.some(
+      (social) => social.kind === 'status' && social.text,
     )
-    for (const row of extra) {
-      const launch = mapLaunch(row)
-      if (pending.some((p) => p.id === launch.id)) continue
-      pending.push(launch)
+    if (!hasStatusText) {
+      http.push(launch)
+      continue
+    }
+    await dbRun(
+      db,
+      `UPDATE launches SET description = ?, socials = ? WHERE id = ?`,
+      [noted.description, toJson(noted.socials), launch.id],
+    )
+    const live = saved.find((item) => item.id === launch.id)
+    if (live) {
+      live.description = noted.description
+      live.socials = noted.socials
     }
   }
-  if (!pending.length) return
-  const stories = await fillLaunchStories(pending)
-  for (const launch of pending) {
+
+  const stories = await fillLaunchStories(http.slice(0, 4))
+  for (const launch of http.slice(0, 4)) {
     const story = stories.get(launch.address.toLowerCase())
     if (!story) continue
     await dbRun(
@@ -262,13 +298,54 @@ async function persistLaunchStories(db: HasturDb, saved: Launch[]) {
       `UPDATE launches SET description = ?, socials = ? WHERE id = ?`,
       [story.description, toJson(story.socials), launch.id],
     )
-    const live = saved.find((l) => l.id === launch.id)
+    const live = saved.find((item) => item.id === launch.id)
     if (live) {
       live.description = story.description
       live.socials = story.socials
     }
   }
   await cacheLaunchStoryVectors()
+}
+
+/**
+ * Put a coin's linked X post on the story it names, so the bridge can show it.
+ * Profile bios are not posts and stay off the graph.
+ */
+async function attachNamedStatusPosts(
+  narrativeId: string,
+  input: { title: string; coinHook?: string | null; entities?: string[] },
+  launches: Launch[],
+) {
+  const db = await getDb()
+  if (!db) return
+  const raw: RawSignal[] = []
+  for (const launch of launches) {
+    if (!statusNamesNarrative(launch, input)) continue
+    const status = linkedStatus(launch)
+    if (!status) continue
+    raw.push({
+      source: 'x',
+      source_id: status.id,
+      body: status.text,
+      url: status.url,
+      entities: [
+        ...new Set(
+          [...extractEntities(status.text), input.title.trim()].filter(Boolean),
+        ),
+      ].slice(0, 24),
+      engagement: status.engagement ?? 1,
+      occurred_at: status.occurredAt ?? launch.launched_at,
+    })
+  }
+  if (!raw.length) return
+  const saved = await upsertSignals(raw)
+  for (const signal of saved) {
+    await dbRun(
+      db,
+      `INSERT OR IGNORE INTO narrative_signals (narrative_id, signal_id) VALUES (?, ?)`,
+      [narrativeId, signal.id],
+    )
+  }
 }
 
 export async function listAllLaunches(): Promise<Launch[]> {
@@ -356,6 +433,7 @@ export async function writeClustersFromSignals(
     coin_hook: string | null
     signalIds: string[]
     launchIds: string[]
+    entities: string[]
   }> = []
 
   await cacheSummaryVectors(
@@ -397,6 +475,7 @@ export async function writeClustersFromSignals(
       coin_hook: d.coinHook,
       signalIds: d.signalIds,
       launchIds: matched.map((m) => m.id),
+      entities: d.entities,
     })
   }
 
@@ -519,6 +598,14 @@ export async function writeClustersFromSignals(
         [narrativeId, launch_id],
       )
     }
+    const linkedLaunches = launches.filter(
+      (launch) => p.launchIds.includes(launch.id) || pinnedIds.has(launch.id),
+    )
+    await attachNamedStatusPosts(
+      narrativeId,
+      { title: p.title, coinHook: p.coin_hook, entities: p.entities },
+      linkedLaunches,
+    )
   }
 
   // Per-draft matches already wrote narrative_launches. Skip global relink
@@ -604,6 +691,15 @@ export async function rematchLiveNarratives(): Promise<number> {
         [n.id, m.launch.id],
       )
     }
+    const linkedLaunches = [
+      ...matched.map((m) => m.launch),
+      ...launches.filter((launch) => pinnedIds.has(launch.id)),
+    ]
+    await attachNamedStatusPosts(
+      n.id,
+      { title: n.title, coinHook: n.coin_hook, entities },
+      linkedLaunches,
+    )
     if (matched.length || pinnedIds.size) linked += 1
   }
   return linked
@@ -720,6 +816,15 @@ export async function relinkLaunchesToNarratives(): Promise<number> {
         [n.id, m.launch.id],
       )
     }
+    const statusLaunches = [
+      ...matched.map((m) => m.launch),
+      ...launches.filter((launch) => pinnedIds.has(launch.id)),
+    ]
+    await attachNamedStatusPosts(
+      n.id,
+      { title: n.title, coinHook: n.coin_hook, entities },
+      statusLaunches,
+    )
     if (matched.length || pinnedIds.size) linked += 1
 
     const linkedForScore = [

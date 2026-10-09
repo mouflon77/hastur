@@ -429,8 +429,8 @@ export function PriceMentionsChart({
     mentions: 0,
     price_usd: c.price_usd,
   }))
-  const mcapUsd = market?.mcapUsd ?? null
   const fdvUsd = market?.fdvUsd ?? overlay.launch?.final_fdv_usd ?? null
+  const mcapUsd = market?.mcapUsd ?? fdvUsd ?? overlay.launch?.final_mcap_usd ?? null
   const marketLoading = mint != null && market == null
 
   if (points.length === 0) {

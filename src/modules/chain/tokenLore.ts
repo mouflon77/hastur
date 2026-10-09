@@ -9,6 +9,10 @@ export type LaunchSocial = {
   url: string
   /** Post text or profile bio, when we could read it. */
   text: string | null
+  kind?: 'status' | 'profile' | null
+  status_id?: string | null
+  occurred_at?: string | null
+  engagement?: number | null
 }
 
 export type LaunchStory = {
@@ -69,25 +73,76 @@ export async function fillLaunchStories(
     ].filter((s) => s.url.startsWith('http'))
 
     const socials: LaunchSocial[] = []
-    let description = ''
     let unread = false
     for (const link of links.slice(0, 4)) {
-      const target = link.type === 'twitter' ? xTarget(link.url) : null
+      const target = xTarget(link.url)
       let text: string | null = null
+      let occurred_at: string | null = null
+      let engagement: number | null = null
       if (target) {
-        text = await readX(target)
-        if (text == null) unread = true
-        else if (!description && text) description = text.slice(0, 480)
+        const read = await readX(target)
+        if (read == null) unread = true
+        else {
+          text = read.text
+          occurred_at = read.occurredAt
+          engagement = read.engagement
+        }
       }
-      socials.push({ type: link.type, url: link.url, text })
+      const kind =
+        target?.kind === 'status'
+          ? text
+            ? 'status'
+            : null
+          : target?.kind === 'profile'
+            ? 'profile'
+            : null
+      socials.push({
+        type: target ? 'twitter' : link.type,
+        url: link.url,
+        text,
+        kind,
+        status_id: target?.kind === 'status' ? target.id : null,
+        occurred_at,
+        engagement,
+      })
     }
-    if (unread && !description) continue
-    out.set(launch.address.toLowerCase(), { description, socials })
+    const noted = annotateSocials(socials)
+    if (unread && !noted.description) continue
+    out.set(launch.address.toLowerCase(), noted)
   }
   return out
 }
 
-function xTarget(
+/** Prefer a linked X post over a profile bio, and mark which kind each link is. */
+export function annotateSocials(socials: LaunchSocial[]): LaunchStory {
+  let statusText = ''
+  let otherText = ''
+  const next = socials.map((social) => {
+    const target = xTarget(social.url)
+    const kind =
+      target?.kind === 'status'
+        ? social.text
+          ? 'status'
+          : social.kind ?? null
+        : target?.kind === 'profile'
+          ? 'profile'
+          : social.kind ?? null
+    if (kind === 'status' && social.text && !statusText) statusText = social.text
+    if (kind !== 'status' && social.text && !otherText) otherText = social.text
+    return {
+      ...social,
+      type: target ? 'twitter' : social.type,
+      kind,
+      status_id: target?.kind === 'status' ? target.id : social.status_id ?? null,
+    }
+  })
+  return {
+    description: (statusText || otherText).slice(0, 480),
+    socials: next,
+  }
+}
+
+export function xTarget(
   url: string,
 ): { kind: 'status'; user: string; id: string } | { kind: 'profile'; user: string } | null {
   let parsed: URL
@@ -110,7 +165,7 @@ function xTarget(
 
 async function readX(
   target: { kind: 'status'; user: string; id: string } | { kind: 'profile'; user: string },
-): Promise<string | null> {
+): Promise<{ text: string; occurredAt: string | null; engagement: number | null } | null> {
   const url =
     target.kind === 'status'
       ? `https://api.fxtwitter.com/${encodeURIComponent(target.user)}/status/${target.id}`
@@ -122,11 +177,32 @@ async function readX(
     })
     if (!res.ok) return null
     const json = (await res.json()) as {
-      tweet?: { text?: string }
+      tweet?: {
+        text?: string
+        created_timestamp?: number
+        likes?: number
+        retweets?: number
+        replies?: number
+        quotes?: number
+      }
       user?: { description?: string }
     }
-    const text = (json.tweet?.text ?? json.user?.description ?? '').replace(/\s+/g, ' ').trim()
-    return text
+    const text = (json.tweet?.text ?? json.user?.description ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (!text) return null
+    const stamp = Number(json.tweet?.created_timestamp)
+    const occurredAt =
+      Number.isFinite(stamp) && stamp > 0
+        ? new Date(stamp > 1e12 ? stamp : stamp * 1000).toISOString()
+        : null
+    const engagement = json.tweet
+      ? (json.tweet.likes ?? 0) +
+        (json.tweet.retweets ?? 0) * 3 +
+        (json.tweet.replies ?? 0) +
+        (json.tweet.quotes ?? 0) * 2
+      : null
+    return { text, occurredAt, engagement }
   } catch {
     return null
   }

@@ -1,4 +1,5 @@
 import type { Launch, MatchBrain, MatchExample } from '#/data/types'
+import { xTarget } from '#/modules/chain/tokenLore'
 import { rankCoinStories, STORY_MATCH_THRESHOLD } from '#/modules/index/narrativeRank'
 import { isDemoLaunch } from '#/modules/index/demoLaunch'
 import {
@@ -182,6 +183,92 @@ function postNamesCoin(launch: Launch, postText: string): boolean {
 /** The coin's own post clears the cosine floor against this story. */
 function coinStoryRelates(cosine?: number): boolean {
   return cosine != null && cosine >= STORY_MATCH_THRESHOLD
+}
+
+const PHRASE_STOP = new Set([
+  'the',
+  'and',
+  'for',
+  'with',
+  'from',
+  'this',
+  'that',
+  'have',
+  'been',
+  'news',
+  'coin',
+  'token',
+  'meme',
+  'just',
+  'into',
+  'over',
+  'after',
+  'about',
+  'viral',
+  'crypto',
+])
+
+export type LinkedStatus = {
+  url: string
+  text: string
+  id: string
+  occurredAt: string | null
+  engagement: number | null
+}
+
+/** The X post this coin links, when the link is a status rather than an account. */
+export function linkedStatus(launch: Launch): LinkedStatus | null {
+  for (const social of launch.socials ?? []) {
+    const target = xTarget(social.url)
+    const text = social.text?.trim() ?? ''
+    if (target?.kind !== 'status' || !text) continue
+    return {
+      url: social.url,
+      text,
+      id: target.id,
+      occurredAt: social.occurred_at ?? null,
+      engagement:
+        social.engagement != null && Number.isFinite(social.engagement)
+          ? social.engagement
+          : null,
+    }
+  }
+  return null
+}
+
+function phraseWords(phrase?: string | null): string[] {
+  return (phrase ?? '')
+    .replace(/^\$/, '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((word) => word.length >= 3 && !PHRASE_STOP.has(word))
+    .slice(0, 4)
+}
+
+function textHasWords(text: string, words: string[]): boolean {
+  if (!words.length) return false
+  if (words.length === 1 && words[0]!.length < 6) return false
+  const hay = text.toLowerCase()
+  return words.every((word) =>
+    new RegExp(`(?:^|[^a-z0-9])${word}(?:[^a-z0-9]|$)`).test(hay),
+  )
+}
+
+/**
+ * A linked X post that states this story.
+ * A profile bio does not count. The post has to carry the title, hook, or entity.
+ */
+export function statusNamesNarrative(
+  launch: Launch,
+  input: NarrativeMatchInput,
+): boolean {
+  const status = linkedStatus(launch)
+  if (!status) return false
+  if (textHasWords(status.text, phraseWords(input.title))) return true
+  if (textHasWords(status.text, phraseWords(input.coinHook))) return true
+  return (input.entities ?? []).some((entity) =>
+    textHasWords(status.text, phraseWords(entity)),
+  )
 }
 
 function jaccard(a: string[], b: string[]): number {
@@ -394,26 +481,38 @@ export function scoreLaunchAgainstNarrative(
 
   const described = (launch.description ?? '').trim()
   const named = postNamesCoin(launch, postText)
+  const statusHit = statusNamesNarrative(launch, input)
   const storyRelates = described ? coinStoryRelates(storyCosine) : false
-  if (described && storyCosine != null && storyCosine < STORY_MATCH_THRESHOLD && !named) {
+  if (
+    described &&
+    storyCosine != null &&
+    storyCosine < STORY_MATCH_THRESHOLD &&
+    !named &&
+    !statusHit
+  ) {
     return {
       launch,
       score: 0,
       reasons: [`coin story ${storyCosine.toFixed(2)} is below ${STORY_MATCH_THRESHOLD}`],
     }
   }
-  if (described && storyCosine == null && !named) {
+  if (described && storyCosine == null && !named && !statusHit) {
     return {
       launch,
       score: 0,
       reasons: ['coin story has no similarity score'],
     }
   }
+  if (statusHit) {
+    score += 30
+    reasons.push('x post names this story')
+  }
   if (storyRelates && storyCosine != null) {
     score += 22
     reasons.push(`coin story matches the post (${storyCosine.toFixed(2)})`)
   } else if (
     !named &&
+    !statusHit &&
     !reasons.some(
       (reason) =>
         reason.startsWith('ALIAS ') ||
@@ -658,7 +757,11 @@ export async function matchLaunchesToNarrativeSmart(
   const pool = liveOnly ? launches.filter((l) => !isDemoLaunch(l)) : launches
   const verified = pool.filter((launch) => {
     const cosine = storyCosines.get(launch.address.toLowerCase())
-    return coinStoryRelates(cosine) || postNamesCoin(launch, postText)
+    return (
+      coinStoryRelates(cosine) ||
+      postNamesCoin(launch, postText) ||
+      statusNamesNarrative(launch, input)
+    )
   })
   if (!verified.length) return []
 
@@ -699,7 +802,8 @@ export async function matchLaunchesToNarrativeSmart(
         symbol: l.symbol,
         name: l.name,
         venue: l.venue,
-        story: l.description,
+        story: linkedStatus(l)?.text ?? l.description,
+        storyFrom: linkedStatus(l) ? 'status' : l.description ? 'profile' : null,
         cosine: storyCosines.get(l.address.toLowerCase()) ?? null,
       })),
     })
@@ -707,7 +811,10 @@ export async function matchLaunchesToNarrativeSmart(
     const byAddr = new Map(verified.map((l) => [l.address.toLowerCase(), l]))
     const named = new Set(
       verified
-        .filter((launch) => postNamesCoin(launch, postText))
+        .filter(
+          (launch) =>
+            postNamesCoin(launch, postText) || statusNamesNarrative(launch, input),
+        )
         .map((launch) => launch.address.toLowerCase()),
     )
     const geminiMatches: LaunchMatch[] = []
