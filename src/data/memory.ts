@@ -1164,36 +1164,28 @@ export function memoryRecordMemberVisits(email: string, days: string[]) {
   }
 }
 
-export function memoryMemberVisitStats() {
-  const byEmail = new Map<string, number>()
-  for (const row of store.memberVisits) {
-    byEmail.set(row.email, (byEmail.get(row.email) ?? 0) + 1)
-  }
-  let seen = 0
-  let returned = 0
-  for (const days of byEmail.values()) {
-    if (days >= 1) seen += 1
-    if (days >= 2) returned += 1
-  }
-  return { seen, returned }
-}
-
 export function memoryDeleteMemberVisits(email: string) {
   store.memberVisits = store.memberVisits.filter((row) => row.email !== email)
 }
 
-export function memoryOnboardedMemberCount(questionCount: number) {
+export function memoryListOnboardingEmails(questionCount: number): string[] {
   const byEmail = new Map<string, Set<string>>()
   for (const row of store.onboarding) {
     const set = byEmail.get(row.email) ?? new Set<string>()
     set.add(row.question_id)
     byEmail.set(row.email, set)
   }
-  let count = 0
-  for (const set of byEmail.values()) {
-    if (set.size >= questionCount) count += 1
+  return [...byEmail.entries()]
+    .filter(([, questions]) => questions.size >= questionCount)
+    .map(([email]) => email)
+}
+
+export function memoryMemberVisitDays(): Array<[string, number]> {
+  const byEmail = new Map<string, number>()
+  for (const row of store.memberVisits) {
+    byEmail.set(row.email, (byEmail.get(row.email) ?? 0) + 1)
   }
-  return count
+  return [...byEmail.entries()]
 }
 
 export function memoryAddMember(email: string, createdBy: string) {

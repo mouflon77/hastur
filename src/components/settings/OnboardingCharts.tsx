@@ -104,8 +104,9 @@ export function OnboardingCharts() {
       <div>
         <h2 className="text-sm font-semibold tracking-tight">Onboarding answers</h2>
         <p className="mt-1 max-w-2xl text-xs text-muted-foreground">
-          Users are members with early access. Retention is the share who opened
-          hastur on more than one day after allowing the return-visits cookie.
+          Users are members and admins. Onboarded counts only those people who
+          finished every question. Retention is the share who opened hastur on
+          more than one day after allowing the return-visits cookie.
         </p>
       </div>
       {audience ? (
@@ -113,7 +114,7 @@ export function OnboardingCharts() {
           <Stat
             label="Users"
             value={String(audience.users)}
-            detail="Members with early access"
+            detail="Members and admins"
           />
           <Stat
             label="Onboarded"

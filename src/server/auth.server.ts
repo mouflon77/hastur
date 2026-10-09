@@ -238,7 +238,6 @@ export async function audienceStatsForAdmin() {
 
 export async function recordReturnVisits(days: string[]) {
   const session = await requireSignedInSession()
-  if (session.role !== 'member') return { ok: true as const }
   const { recordMemberVisits } = await import('#/data/queries/visits')
   await recordMemberVisits(session.email, days)
   return { ok: true as const }
