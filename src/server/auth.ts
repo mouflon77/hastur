@@ -118,6 +118,24 @@ export const addMemberFn = createServerFn({ method: 'POST' })
     return addMemberForSuper(data.email)
   })
 
+export const setMemberHandleFn = createServerFn({ method: 'POST' })
+  .validator((data: unknown) =>
+    z.object({ email: z.string().email(), name: z.string().min(1).max(40) }).parse(data),
+  )
+  .handler(async ({ data }) => {
+    const { setMemberHandleForAdmin } = await import('#/server/auth.server')
+    return setMemberHandleForAdmin(data.email, data.name)
+  })
+
+export const revokeMemberHandleFn = createServerFn({ method: 'POST' })
+  .validator((data: unknown) =>
+    z.object({ email: z.string().email() }).parse(data),
+  )
+  .handler(async ({ data }) => {
+    const { revokeMemberHandleForAdmin } = await import('#/server/auth.server')
+    return revokeMemberHandleForAdmin(data.email)
+  })
+
 export const deleteMemberFn = createServerFn({ method: 'POST' })
   .validator((data: unknown) =>
     z.object({ email: z.string().email() }).parse(data),

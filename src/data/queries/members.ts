@@ -1,4 +1,5 @@
-import { dbAll, dbRun, getDb, newId, nowIso } from '#/data/db'
+import { dbAll, dbFirst, dbRun, getDb, newId, nowIso } from '#/data/db'
+import { ensureHandleAndShareSchema } from '#/data/ensureSchema'
 import { normalizeEmail } from '#/data/adminTypes'
 import {
   memoryAddMember,
@@ -13,6 +14,8 @@ export type MemberUser = {
   created_at: string
   created_by: string | null
   name: string | null
+  /** True after an admin revokes the handle, until the member chooses another. */
+  handleRevoked: boolean
 }
 
 function mapMember(row: Record<string, unknown>): MemberUser {
@@ -23,15 +26,18 @@ function mapMember(row: Record<string, unknown>): MemberUser {
     created_at: String(row.created_at),
     created_by: row.created_by ? String(row.created_by) : null,
     name: name || null,
+    handleRevoked: row.handle_revoked === 1 || row.handle_revoked === true,
   }
 }
 
 export async function listMembers(): Promise<MemberUser[]> {
   const db = await getDb()
   if (!db) return memoryListMembers()
+  await ensureHandleAndShareSchema(db)
   const rows = await dbAll<Record<string, unknown>>(
     db,
-    `SELECT id, email, created_at, created_by, name FROM members ORDER BY email`,
+    `SELECT id, email, created_at, created_by, name, handle_revoked
+     FROM members ORDER BY email`,
   )
   return rows.map(mapMember)
 }
@@ -62,6 +68,7 @@ export async function addMember(
     created_at: nowIso(),
     created_by: createdBy,
     name: null,
+    handleRevoked: false,
   }
   await dbRun(
     db,
@@ -69,6 +76,51 @@ export async function addMember(
     [row.id, row.email, row.created_at, row.created_by, null],
   )
   return row
+}
+
+export async function isHandleRevoked(name: string): Promise<boolean> {
+  const key = name.trim().toLowerCase()
+  if (!key) return false
+  const db = await getDb()
+  if (!db) {
+    const { memoryIsHandleRevoked } = await import('#/data/memory')
+    return memoryIsHandleRevoked(key)
+  }
+  await ensureHandleAndShareSchema(db)
+  const row = await dbFirst<{ handle: string }>(
+    db,
+    `SELECT handle FROM revoked_handles WHERE handle = ? COLLATE NOCASE LIMIT 1`,
+    [key],
+  )
+  return row != null
+}
+
+export async function revokeMemberHandle(
+  email: string,
+  revokedBy: string,
+): Promise<void> {
+  const member = await findMemberByEmail(email)
+  if (!member) throw new Error('Member not found')
+  if (!member.name) throw new Error('This member has no handle to revoke')
+  const db = await getDb()
+  if (!db) {
+    const { memoryRevokeMemberHandle } = await import('#/data/memory')
+    memoryRevokeMemberHandle(member.email, revokedBy)
+    return
+  }
+  await ensureHandleAndShareSchema(db)
+  const now = nowIso()
+  await dbRun(
+    db,
+    `INSERT OR REPLACE INTO revoked_handles (handle, email, revoked_at, revoked_by)
+     VALUES (?, ?, ?, ?)`,
+    [member.name, member.email, now, revokedBy],
+  )
+  await dbRun(
+    db,
+    `UPDATE members SET name = NULL, handle_revoked = 1 WHERE email = ? COLLATE NOCASE`,
+    [member.email],
+  )
 }
 
 export async function findMemberByName(
@@ -82,7 +134,8 @@ export async function findMemberByName(
   }
   const rows = await dbAll<Record<string, unknown>>(
     db,
-    `SELECT id, email, created_at, created_by, name FROM members WHERE name = ? COLLATE NOCASE LIMIT 1`,
+    `SELECT id, email, created_at, created_by, name, handle_revoked
+     FROM members WHERE name = ? COLLATE NOCASE LIMIT 1`,
     [name],
   )
   return rows[0] ? mapMember(rows[0]) : null
@@ -101,7 +154,7 @@ export async function updateMemberName(
   try {
     await dbRun(
       db,
-      `UPDATE members SET name = ? WHERE email = ? COLLATE NOCASE`,
+      `UPDATE members SET name = ?, handle_revoked = 0 WHERE email = ? COLLATE NOCASE`,
       [name, normalized],
     )
   } catch (err) {

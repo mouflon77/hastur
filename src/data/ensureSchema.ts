@@ -40,6 +40,21 @@ async function applyHandleAndShareSchema(db: HasturDb): Promise<void> {
     `CREATE UNIQUE INDEX IF NOT EXISTS narratives_share_code
      ON narratives (share_code)`,
   )
+  await ensureColumn(
+    db,
+    'members',
+    'handle_revoked',
+    `ALTER TABLE members ADD COLUMN handle_revoked INTEGER NOT NULL DEFAULT 0`,
+  )
+  await dbRun(
+    db,
+    `CREATE TABLE IF NOT EXISTS revoked_handles (
+       handle TEXT PRIMARY KEY NOT NULL COLLATE NOCASE,
+       email TEXT NOT NULL,
+       revoked_at TEXT NOT NULL,
+       revoked_by TEXT NOT NULL
+     )`,
+  )
   if (!changed && !shareChanged) return
   await dbRun(
     db,

@@ -71,6 +71,13 @@ const store = {
     created_at: string
     created_by: string | null
     name: string | null
+    handleRevoked: boolean
+  }>,
+  revokedHandles: [] as Array<{
+    handle: string
+    email: string
+    revoked_at: string
+    revoked_by: string
   }>,
   memberVisits: [] as Array<{ email: string; day: string }>,
   dustLaneSince: new Date().toISOString(),
@@ -1272,6 +1279,7 @@ export function memoryAddMember(email: string, createdBy: string) {
     created_at: new Date().toISOString(),
     created_by: createdBy,
     name: null as string | null,
+    handleRevoked: false,
   }
   store.members.push(row)
   return { ...row }
@@ -1288,7 +1296,37 @@ export function memorySetMemberName(email: string, name: string) {
     (a) => a.name?.toLowerCase() === name.toLowerCase(),
   )
   if (takenAdmin) throw new Error('That handle is already taken')
+  if (
+    store.revokedHandles.some((row) => row.handle.toLowerCase() === name.toLowerCase())
+  ) {
+    throw new Error('That handle is not available')
+  }
   row.name = name
+  row.handleRevoked = false
+}
+
+export function memoryIsHandleRevoked(name: string): boolean {
+  const key = name.trim().toLowerCase()
+  return store.revokedHandles.some((row) => row.handle.toLowerCase() === key)
+}
+
+export function memoryRevokeMemberHandle(email: string, revokedBy: string): void {
+  const row = store.members.find((member) => member.email === email)
+  if (!row?.name) throw new Error('This member has no handle to revoke')
+  const handle = row.name
+  const existing = store.revokedHandles.find(
+    (item) => item.handle.toLowerCase() === handle.toLowerCase(),
+  )
+  const revoked_at = new Date().toISOString()
+  if (existing) {
+    existing.email = email
+    existing.revoked_at = revoked_at
+    existing.revoked_by = revokedBy
+  } else {
+    store.revokedHandles.push({ handle, email, revoked_at, revoked_by: revokedBy })
+  }
+  row.name = null
+  row.handleRevoked = true
 }
 
 export function memoryDeleteMember(email: string) {

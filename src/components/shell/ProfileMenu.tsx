@@ -65,6 +65,13 @@ export function ProfileMenu({
             {session.role === 'member' ? <BetaTesterBadge /> : null}
           </p>
           <p className="mt-0.5 truncate text-xs text-muted-foreground">{session.email}</p>
+          {session.role === 'member' ? (
+            <p className="mt-3 text-[11px] text-muted-foreground">
+              {isAcceptableHandle(session.name, session.email)
+                ? 'Your handle is set. It can only be changed by an admin.'
+                : 'Choose your handle on the sign-in screen. It can only be saved once.'}
+            </p>
+          ) : (
           <form
               className="mt-4 space-y-2"
               onSubmit={(event) => {
@@ -102,6 +109,7 @@ export function ProfileMenu({
                 {pending ? 'Saving…' : 'Save handle'}
               </button>
             </form>
+          )}
           <button
             type="button"
             className="btn-glass mt-3 w-full text-xs"

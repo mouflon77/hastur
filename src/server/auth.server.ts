@@ -20,6 +20,8 @@ import {
   addMember,
   findMemberByEmail,
   findMemberByName,
+  isHandleRevoked,
+  revokeMemberHandle,
   updateMemberName,
 } from '#/data/queries/members'
 import { isAcceptableHandle, parseProfileName } from '#/lib/profileName'
@@ -131,7 +133,11 @@ export async function getAdminSession(): Promise<AdminSession | null> {
       return null
     }
     const name = isAcceptableHandle(member.name, member.email) ? member.name : null
-    return applyOnboarding({ ...session, name })
+    return applyOnboarding({
+      ...session,
+      name,
+      handleRevoked: Boolean(member.handleRevoked) && !name,
+    })
   }
   const admin = await findAdminByEmail(session.email)
   if (!admin) {
@@ -156,6 +162,7 @@ function memberSession(
   email: string,
   name: string | null,
   onboarded: boolean,
+  handleRevoked = false,
 ): AdminSession {
   const permissions = Object.fromEntries(
     ADMIN_PERMISSION_KEYS.map((key) => [key, false]),
@@ -167,6 +174,7 @@ function memberSession(
     has_password: false,
     name,
     onboarded,
+    handleRevoked,
   }
 }
 
@@ -174,6 +182,12 @@ export async function setProfileName(raw: string): Promise<AdminSession> {
   const session = await requireSignedInSession()
   const name = parseProfileName(raw)
   if (name.toLowerCase() === session.name?.toLowerCase()) return session
+  if (session.role === 'member' && isAcceptableHandle(session.name, session.email)) {
+    throw new Error('A handle can only be chosen once')
+  }
+  if (await isHandleRevoked(name)) {
+    throw new Error('That handle is not available')
+  }
   const memberTaken = await findMemberByName(name)
   if (memberTaken && memberTaken.email !== session.email) {
     throw new Error('That handle is already taken')
@@ -184,7 +198,7 @@ export async function setProfileName(raw: string): Promise<AdminSession> {
   }
   if (session.role === 'member') {
     await updateMemberName(session.email, name)
-    const next = memberSession(session.email, name, session.onboarded)
+    const next = memberSession(session.email, name, session.onboarded, false)
     await issueAdminSession(next)
     return next
   }
@@ -357,8 +371,14 @@ export async function verifyLoginCode(input: {
   await deleteLoginCodes(normalized)
   if (role === 'member') {
     const member = await findMemberByEmail(normalized)
+    const name = isAcceptableHandle(member?.name, normalized) ? (member?.name ?? null) : null
     const session = await applyOnboarding(
-      memberSession(normalized, member?.name ?? null, false),
+      memberSession(
+        normalized,
+        name,
+        false,
+        Boolean(member?.handleRevoked) && !name,
+      ),
     )
     await issueAdminSession(session)
     return session
@@ -546,6 +566,29 @@ export async function addMemberForSuper(email: string) {
     throw err
   }
   return member
+}
+
+export async function setMemberHandleForAdmin(email: string, raw: string) {
+  await requireAdminSession()
+  const name = parseProfileName(raw)
+  const member = await findMemberByEmail(email)
+  if (!member) throw new Error('Member not found')
+  if (member.name?.toLowerCase() === name.toLowerCase()) return listMembersForSuper()
+  if (await isHandleRevoked(name)) throw new Error('That handle is not available')
+  const memberTaken = await findMemberByName(name)
+  if (memberTaken && memberTaken.email !== member.email) {
+    throw new Error('That handle is already taken')
+  }
+  const adminTaken = await findAdminByName(name)
+  if (adminTaken) throw new Error('That handle is already taken')
+  await updateMemberName(member.email, name)
+  return listMembersForSuper()
+}
+
+export async function revokeMemberHandleForAdmin(email: string) {
+  const actor = await requireAdminSession()
+  await revokeMemberHandle(email, actor.email)
+  return listMembersForSuper()
 }
 
 export async function deleteMemberForSuper(email: string) {

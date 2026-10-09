@@ -70,7 +70,9 @@ export function ProfileAuth({
         </h1>
         <p className="mt-1.5 text-sm text-muted-foreground">
           {naming
-            ? 'Choose a handle. It is public, has no spaces, is not an email address, stays under 20 characters, and has to be unique.'
+            ? session?.handleRevoked
+              ? 'Your handle was revoked for not being acceptable. Choose a new one. It is public, has no spaces, is not an email address, stays under 20 characters, and has to be unique.'
+              : 'Choose a handle. It is public, has no spaces, is not an email address, stays under 20 characters, and has to be unique. You can only save it once.'
             : 'Enter your email and we will send a one-time code. New accounts need an invite code, then a handle and a few questions.'}
         </p>
       </div>

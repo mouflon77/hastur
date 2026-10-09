@@ -60,6 +60,8 @@ export type AdminSession = {
   name: string | null
   /** True once a member has answered every onboarding question. Admins skip this. */
   onboarded: boolean
+  /** Set when an admin revoked this member's handle. Cleared once they choose another. */
+  handleRevoked?: boolean
 }
 
 export function asAdminRole(role: string | null | undefined): AdminRole {
