@@ -103,6 +103,139 @@ export async function fetchLaunchPrices(
   return out
 }
 
+/**
+ * Whole-token supply. Solana uses getTokenSupply. Robinhood Pons uses
+ * totalSupply() scaled by token decimals. Missing supply stays out of the map.
+ */
+export async function fetchLaunchSupplies(
+  launches: Launch[],
+): Promise<Map<string, number>> {
+  const out = new Map<string, number>()
+  const solana = launches.filter(
+    (launch) => launch.chain === 'solana' || launch.venue === 'pumpfun',
+  )
+  const robinhood = launches.filter(
+    (launch) => launch.chain === 'robinhood' || launch.venue === 'pons',
+  )
+  await readSolanaSupplies(solana, out)
+  await readRobinhoodSupplies(robinhood, out)
+  return out
+}
+
+async function readSolanaSupplies(
+  launches: Launch[],
+  out: Map<string, number>,
+): Promise<void> {
+  if (!launches.length) return
+  const url = await solanaRpcUrl()
+  if (!url) return
+  const body = launches.map((launch) => ({
+    jsonrpc: '2.0',
+    id: launch.id,
+    method: 'getTokenSupply',
+    params: [launch.address],
+  }))
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15000),
+    })
+    if (!res.ok) return
+    const rows = (await res.json()) as Array<{
+      id?: string
+      result?: { value?: { uiAmount?: number | null; uiAmountString?: string } }
+    }>
+    const list = Array.isArray(rows) ? rows : []
+    for (const row of list) {
+      const ui = row.result?.value?.uiAmount
+      const fromString = Number(row.result?.value?.uiAmountString)
+      const supply = ui != null && ui > 0 ? ui : fromString
+      if (row.id && Number.isFinite(supply) && supply > 0) out.set(row.id, supply)
+    }
+  } catch (error) {
+    console.warn(
+      '[alchemy] getTokenSupply failed',
+      error instanceof Error ? error.message : error,
+    )
+  }
+}
+
+const TOTAL_SUPPLY_SELECTOR = '0x18160ddd'
+
+function unitsFromRaw(hex: string, decimals: number): number | null {
+  try {
+    const raw = BigInt(hex)
+    const scale = 10n ** BigInt(Math.max(0, decimals))
+    const whole = raw / scale
+    const frac = raw % scale
+    const units = Number(whole) + Number(frac) / Number(scale)
+    return Number.isFinite(units) && units > 0 ? units : null
+  } catch {
+    return null
+  }
+}
+
+async function readRobinhoodSupplies(
+  launches: Launch[],
+  out: Map<string, number>,
+): Promise<void> {
+  if (!launches.length) return
+  const url = await robinhoodRpcUrl()
+  if (!url) return
+  const body = launches.flatMap((launch) => [
+    {
+      jsonrpc: '2.0',
+      id: `${launch.id}:meta`,
+      method: 'alchemy_getTokenMetadata',
+      params: [launch.address],
+    },
+    {
+      jsonrpc: '2.0',
+      id: `${launch.id}:supply`,
+      method: 'eth_call',
+      params: [
+        { to: launch.address, data: TOTAL_SUPPLY_SELECTOR },
+        'latest',
+      ],
+    },
+  ])
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15000),
+    })
+    if (!res.ok) return
+    const rows = (await res.json()) as Array<{
+      id?: string
+      result?: { decimals?: number } | string | null
+    }>
+    const byId = new Map<string, { decimals?: number } | string | null>()
+    for (const row of Array.isArray(rows) ? rows : []) {
+      if (row.id) byId.set(row.id, row.result ?? null)
+    }
+    for (const launch of launches) {
+      const meta = byId.get(`${launch.id}:meta`)
+      const raw = byId.get(`${launch.id}:supply`)
+      const decimals =
+        meta && typeof meta === 'object' && typeof meta.decimals === 'number'
+          ? meta.decimals
+          : 18
+      if (typeof raw !== 'string' || !raw.startsWith('0x')) continue
+      const units = unitsFromRaw(raw, decimals)
+      if (units != null) out.set(launch.id, units)
+    }
+  } catch (error) {
+    console.warn(
+      '[alchemy] robinhood totalSupply failed',
+      error instanceof Error ? error.message : error,
+    )
+  }
+}
+
 /** Old passes stored this stand-in when Alchemy had no price. It never moves, so it cannot show a drop. */
 export function isStubPrice(address: string, price: number): boolean {
   const seed = [...address].reduce((n, c) => n + c.charCodeAt(0), 0)

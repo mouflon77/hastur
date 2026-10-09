@@ -32,6 +32,8 @@ export function mapLaunch(row: Record<string, unknown>): Launch {
     first_price_usd: asNumber(row.first_price_usd),
     final_price_usd: asNumber(row.final_price_usd),
     final_mcap_usd: asNumber(row.final_mcap_usd),
+    total_supply: asNumber(row.total_supply),
+    final_fdv_usd: asNumber(row.final_fdv_usd),
   }
 }
 

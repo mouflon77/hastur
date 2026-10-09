@@ -30,6 +30,7 @@ import {
   searchNarrativeCoinsFn,
 } from '#/server/pulse'
 import type { NarrativeCard } from '#/data/types'
+import { coinMarks } from '#/lib/coinMarks'
 import { cn } from '#/lib/cn'
 
 type SearchHit = Awaited<
@@ -401,6 +402,7 @@ export function NarrativeDetail({
               {card.launches.map((l) => {
                 const selected = primary?.id === l.id
                 const dust = l.lifecycle_stage === 'dust'
+                const mark = coinMarks(card.launches).get(l.id)
                 return (
                   <li key={l.id}>
                     <button
@@ -448,6 +450,16 @@ export function NarrativeDetail({
                           {dust ? (
                             <span className="rounded-full bg-red-500/20 px-1.5 py-0.5 text-[10px] font-bold text-red-400">
                               dust
+                            </span>
+                          ) : null}
+                          {mark?.first ? (
+                            <span className="rounded-full bg-white/15 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-white uppercase">
+                              First
+                            </span>
+                          ) : null}
+                          {mark?.topFdv ? (
+                            <span className="rounded-full bg-brand/20 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-brand uppercase">
+                              Top FDV
                             </span>
                           ) : null}
                           {l.pinned ? (

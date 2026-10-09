@@ -17,6 +17,8 @@ export function LifecycleChip({
   demo,
   address,
   onJump,
+  first,
+  topFdv,
 }: {
   stage: LifecycleStage
   symbol: string
@@ -24,6 +26,8 @@ export function LifecycleChip({
   demo?: boolean
   address?: string
   onJump?: () => void
+  first?: boolean
+  topFdv?: boolean
 }) {
   return (
     <span
@@ -56,6 +60,8 @@ export function LifecycleChip({
         <span>${symbol}</span>
       )}
       <span className="opacity-70">{demo ? 'Demo' : labels[stage]}</span>
+      {first ? <span className="font-bold tracking-wide uppercase">First</span> : null}
+      {topFdv ? <span className="font-bold tracking-wide uppercase">Top FDV</span> : null}
       {address ? <CopyAddressButton address={address} /> : null}
     </span>
   )

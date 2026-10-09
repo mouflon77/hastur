@@ -1,0 +1,4 @@
+-- Total supply and fully diluted value, filled from Alchemy on the price tick.
+-- Columns are also added by the running worker when they are missing, so a
+-- second apply must not fail if they already exist. SQLite has no
+-- ADD COLUMN IF NOT EXISTS here; the worker owns the alter.

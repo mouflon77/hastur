@@ -11,7 +11,8 @@ import { mapLaunch, mapSettings } from '#/data/rows'
 import { recordDustLane } from '#/data/queries/analytics'
 import { fetchPumpfunGraduations } from '#/modules/chain/pumpfun'
 import { fetchPonsGraduations } from '#/modules/chain/pons'
-import { fetchLaunchPrices, isStubPrice } from '#/modules/chain/prices'
+import { fetchLaunchPrices, fetchLaunchSupplies, isStubPrice } from '#/modules/chain/prices'
+import { ensureHandleAndShareSchema } from '#/data/ensureSchema'
 import type { Launch, LifecycleSettings } from '#/data/types'
 
 /** Cap price ticks per pass — CF Workers subrequest budget (~1000) is shared with D1. */
@@ -27,6 +28,7 @@ export async function getLifecycleSettings(): Promise<LifecycleSettings> {
 async function loadLaunches(): Promise<Launch[]> {
   const db = await getDb()
   if (!db) return memoryListLaunches()
+  await ensureHandleAndShareSchema(db)
   return (await dbAll(db, `SELECT * FROM launches`)).map(mapLaunch)
 }
 
@@ -158,6 +160,9 @@ export async function runLifecyclePass(opts?: {
   let ticked = 0
 
   const priceById = await fetchLaunchPrices(toTick)
+  const supplyById = await fetchLaunchSupplies(
+    toTick.filter((launch) => launch.total_supply == null || launch.total_supply <= 0),
+  )
 
   for (const launch of toTick) {
     try {
@@ -210,11 +215,17 @@ export async function runLifecyclePass(opts?: {
         stage = 'graduated'
       }
 
+      const supply =
+        launch.total_supply != null && launch.total_supply > 0
+          ? launch.total_supply
+          : (supplyById.get(launch.id) ?? null)
+      const fdv = supply != null ? tick.price_usd * supply : null
       const patch: Partial<Launch> = {
         first_price_usd: first,
         ath_usd: ath,
         ath_at: athAt,
         lifecycle_stage: stage,
+        ...(supply != null ? { total_supply: supply, final_fdv_usd: fdv } : {}),
       }
 
       if (

@@ -4,12 +4,14 @@ export type GeckoCandle = { t: number; price_usd: number }
 
 export type GeckoSeries = {
   candles: GeckoCandle[]
-  /** Current USD market cap from Gecko, not a historical series. */
+  /** Circulating market cap. Null when Gecko has not published one. */
   mcapUsd: number | null
+  /** Fully diluted value. Null when Gecko has not published one. */
+  fdvUsd: number | null
 }
 
 const CANDLE_MS = 5 * 60_000
-const EMPTY_SERIES: GeckoSeries = { candles: [], mcapUsd: null }
+const EMPTY_SERIES: GeckoSeries = { candles: [], mcapUsd: null, fdvUsd: null }
 
 /**
  * 5-minute high/low from GeckoTerminal.
@@ -20,7 +22,9 @@ export async function fetchGeckoCandles(mint: string): Promise<GeckoSeries> {
   if (!isLikelyRealMint(mint, 'solana')) return EMPTY_SERIES
   const pool = await geckoPool(mint)
   if (!pool) return EMPTY_SERIES
-  const mcapUsd = pool.mcapUsd ?? (await geckoTokenMcap(mint))
+  const tokenCaps = pool.mcapUsd == null || pool.fdvUsd == null ? await geckoTokenCaps(mint) : null
+  const mcapUsd = pool.mcapUsd ?? tokenCaps?.mcapUsd ?? null
+  const fdvUsd = pool.fdvUsd ?? tokenCaps?.fdvUsd ?? null
   const url = new URL(
     `https://api.geckoterminal.com/api/v2/networks/solana/pools/${pool.address}/ohlcv/minute`,
   )
@@ -31,17 +35,18 @@ export async function fetchGeckoCandles(mint: string): Promise<GeckoSeries> {
     headers: { Accept: 'application/json' },
     signal: AbortSignal.timeout(12000),
   })
-  if (!res.ok) return { candles: [], mcapUsd }
+  if (!res.ok) return { candles: [], mcapUsd, fdvUsd }
   const json = (await res.json()) as {
     data?: { attributes?: { ohlcv_list?: number[][] } }
   }
   return {
     candles: candlesToSamples(json.data?.attributes?.ohlcv_list ?? []),
     mcapUsd,
+    fdvUsd,
   }
 }
 
-type PoolPick = { address: string; mcapUsd: number | null }
+type PoolPick = { address: string; mcapUsd: number | null; fdvUsd: number | null }
 
 async function geckoPool(mint: string): Promise<PoolPick | null> {
   const url = new URL(
@@ -64,25 +69,27 @@ async function geckoPool(mint: string): Promise<PoolPick | null> {
       }
     }>
   }
-  let best: { address: string; usd: number; mcapUsd: number | null } | null =
+  let best: { address: string; usd: number; mcapUsd: number | null; fdvUsd: number | null } | null =
     null
   for (const pool of json.data ?? []) {
     const address = pool.attributes?.address
     const usd = Number(pool.attributes?.reserve_in_usd ?? 0)
     if (!address) continue
     if (!best || usd > best.usd) {
+      const caps = splitCaps(pool.attributes)
       best = {
         address,
         usd,
-        mcapUsd: capUsd(pool.attributes),
+        mcapUsd: caps.mcapUsd,
+        fdvUsd: caps.fdvUsd,
       }
     }
   }
-  return best ? { address: best.address, mcapUsd: best.mcapUsd } : null
+  return best ? { address: best.address, mcapUsd: best.mcapUsd, fdvUsd: best.fdvUsd } : null
 }
 
-/** Circulating cap when Gecko has it, otherwise FDV. */
-function capUsd(
+/** Circulating cap and FDV stay separate. A missing cap is not filled with FDV. */
+function splitCaps(
   attrs:
     | {
         base_token_price_usd?: string
@@ -92,21 +99,25 @@ function capUsd(
         normalized_total_supply?: string
       }
     | undefined,
-): number | null {
-  if (!attrs) return null
+): { mcapUsd: number | null; fdvUsd: number | null } {
+  if (!attrs) return { mcapUsd: null, fdvUsd: null }
   const mcap = Number(attrs.market_cap_usd)
-  if (Number.isFinite(mcap) && mcap > 0) return mcap
   const fdv = Number(attrs.fdv_usd)
-  if (Number.isFinite(fdv) && fdv > 0) return fdv
   const price = Number(attrs.base_token_price_usd ?? attrs.price_usd)
   const listed = Number(attrs.normalized_total_supply)
-  if (Number.isFinite(price) && price > 0 && Number.isFinite(listed) && listed > 0) {
-    return price * listed
+  const fromSupply =
+    Number.isFinite(price) && price > 0 && Number.isFinite(listed) && listed > 0
+      ? price * listed
+      : null
+  return {
+    mcapUsd: Number.isFinite(mcap) && mcap > 0 ? mcap : null,
+    fdvUsd: Number.isFinite(fdv) && fdv > 0 ? fdv : fromSupply,
   }
-  return null
 }
 
-async function geckoTokenMcap(mint: string): Promise<number | null> {
+async function geckoTokenCaps(
+  mint: string,
+): Promise<{ mcapUsd: number | null; fdvUsd: number | null }> {
   const res = await fetch(
     `https://api.geckoterminal.com/api/v2/networks/solana/tokens/${mint}`,
     {
@@ -114,7 +125,7 @@ async function geckoTokenMcap(mint: string): Promise<number | null> {
       signal: AbortSignal.timeout(12000),
     },
   )
-  if (!res.ok) return null
+  if (!res.ok) return { mcapUsd: null, fdvUsd: null }
   const json = (await res.json()) as {
     data?: {
       attributes?: {
@@ -125,7 +136,7 @@ async function geckoTokenMcap(mint: string): Promise<number | null> {
       }
     }
   }
-  return capUsd(json.data?.attributes)
+  return splitCaps(json.data?.attributes)
 }
 
 /** Up candles travel low → high. Down candles travel high → low. */

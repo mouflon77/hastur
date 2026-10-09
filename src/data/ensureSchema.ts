@@ -46,6 +46,18 @@ async function applyHandleAndShareSchema(db: HasturDb): Promise<void> {
     'handle_revoked',
     `ALTER TABLE members ADD COLUMN handle_revoked INTEGER NOT NULL DEFAULT 0`,
   )
+  await ensureColumn(
+    db,
+    'launches',
+    'total_supply',
+    `ALTER TABLE launches ADD COLUMN total_supply REAL`,
+  )
+  await ensureColumn(
+    db,
+    'launches',
+    'final_fdv_usd',
+    `ALTER TABLE launches ADD COLUMN final_fdv_usd REAL`,
+  )
   await dbRun(
     db,
     `CREATE TABLE IF NOT EXISTS revoked_handles (

@@ -434,6 +434,8 @@ export function memoryUpsertLaunches(raw: RawLaunch[]): Launch[] {
         first_price_usd: null,
         final_price_usd: null,
         final_mcap_usd: null,
+        total_supply: null,
+        final_fdv_usd: null,
       }
       store.launches.push(row)
       out.push(row)

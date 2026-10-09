@@ -42,6 +42,10 @@ export type Launch = {
   first_price_usd: number | null
   final_price_usd: number | null
   final_mcap_usd: number | null
+  /** Mint supply in whole tokens. Null until Alchemy reads it. */
+  total_supply: number | null
+  /** Latest price times total supply. */
+  final_fdv_usd: number | null
 }
 
 export type Signal = {

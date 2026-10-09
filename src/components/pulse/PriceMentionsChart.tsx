@@ -336,18 +336,28 @@ function SingleSeriesChart({
 function TokenPriceChart({
   points,
   mcapUsd,
+  fdvUsd,
   loading,
 }: {
   points: OverlayPoint[]
   mcapUsd: number | null
+  fdvUsd: number | null
   loading: boolean
 }) {
   return (
     <div className="w-full">
-      <p className="mb-2 text-xs">
-        <span className="text-muted-foreground">MCAP · </span>
-        <span className="num font-semibold text-cool">
-          {mcapUsd != null ? fmtMcap(mcapUsd) : loading ? '…' : '—'}
+      <p className="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+        <span>
+          <span className="text-muted-foreground">MCAP · </span>
+          <span className="num font-semibold text-cool">
+            {mcapUsd != null ? fmtMcap(mcapUsd) : loading ? '…' : '—'}
+          </span>
+        </span>
+        <span>
+          <span className="text-muted-foreground">FDV · </span>
+          <span className="num font-semibold text-brand">
+            {fdvUsd != null ? fmtMcap(fdvUsd) : loading ? '…' : '—'}
+          </span>
         </span>
       </p>
       <SingleSeriesChart
@@ -400,7 +410,7 @@ export function PriceMentionsChart({
         const rows = await fetchGeckoCandles(mint!)
         if (!cancelled) setMarket(rows)
       } catch {
-        if (!cancelled) setMarket({ candles: [], mcapUsd: null })
+        if (!cancelled) setMarket({ candles: [], mcapUsd: null, fdvUsd: null })
       }
     }
     void load()
@@ -420,6 +430,7 @@ export function PriceMentionsChart({
     price_usd: c.price_usd,
   }))
   const mcapUsd = market?.mcapUsd ?? null
+  const fdvUsd = market?.fdvUsd ?? overlay.launch?.final_fdv_usd ?? null
   const marketLoading = mint != null && market == null
 
   if (points.length === 0) {
@@ -498,6 +509,7 @@ export function PriceMentionsChart({
             <TokenPriceChart
               points={pricePoints}
               mcapUsd={mcapUsd}
+              fdvUsd={fdvUsd}
               loading={marketLoading}
             />
           </div>
@@ -507,7 +519,10 @@ export function PriceMentionsChart({
   }
 
   // Public / no coin — impressions-focused single chart (price omitted when missing)
-  const hasPrice = !overlay.isDemo && (mint != null || pricePoints.length > 0)
+  const robinhood =
+    overlay.launch?.chain === 'robinhood' || overlay.launch?.venue === 'pons'
+  const hasPrice =
+    !overlay.isDemo && (mint != null || pricePoints.length > 0 || (robinhood && fdvUsd != null))
 
   return (
     <div className="w-full">
@@ -528,6 +543,7 @@ export function PriceMentionsChart({
           <TokenPriceChart
             points={pricePoints}
             mcapUsd={mcapUsd}
+            fdvUsd={fdvUsd}
             loading={marketLoading}
           />
         </div>

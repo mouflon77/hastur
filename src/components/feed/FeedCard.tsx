@@ -11,6 +11,7 @@ import { isDemoLaunch } from '#/modules/index/demoLaunch'
 import { launchDisplayName } from '#/modules/chain/enrich'
 import { seenUpdatedLabel } from '#/modules/ingest/trends'
 import type { NarrativeCard } from '#/data/types'
+import { coinMarks } from '#/lib/coinMarks'
 import { cn } from '#/lib/cn'
 import {
   FRINGE_TIP,
@@ -58,6 +59,7 @@ export function FeedCard({
       : narrative.sources.map((source) => ({ source, live: false }))
 
   const launches = narrative.launches.filter((l) => !isDemoLaunch(l))
+  const marks = coinMarks(narrative.launches)
   const [dragOver, setDragOver] = useState(false)
 
   return (
@@ -211,6 +213,7 @@ export function FeedCard({
           </span>
           {launches.slice(0, 4).map((l) => {
             const d = launchDisplayName(l)
+            const mark = marks.get(l.id)
             return (
               <LifecycleChip
                 key={l.id}
@@ -218,6 +221,8 @@ export function FeedCard({
                 symbol={d.unpaired ? 'NEW' : d.ticker}
                 venue={l.venue}
                 address={l.address}
+                first={mark?.first}
+                topFdv={mark?.topFdv}
                 onJump={
                   onJumpToCoin
                     ? () => onJumpToCoin(l.id)
