@@ -7,6 +7,7 @@ import {
   nowIso,
   toJson,
 } from '#/data/db'
+import { ensureHandleAndShareSchema } from '#/data/ensureSchema'
 import {
   type AdminPermissions,
   type AdminRole,
@@ -428,6 +429,7 @@ export async function consumePasswordReset(token: string): Promise<string | null
 
 export async function findAdminByName(name: string): Promise<AdminUser | null> {
   const db = await getDb()
+  if (db) await ensureHandleAndShareSchema(db)
   if (!db) {
     const key = name.toLowerCase()
     return memoryListAdmins().find((a) => a.name?.toLowerCase() === key) ?? null
@@ -449,6 +451,7 @@ export async function updateAdminName(email: string, name: string): Promise<void
     memorySetAdminName(normalized, name)
     return
   }
+  await ensureHandleAndShareSchema(db)
   const now = nowIso()
   try {
     const existing = await dbFirst<{ id: string }>(

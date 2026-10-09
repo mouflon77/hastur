@@ -1,4 +1,5 @@
 import { dbAll, dbAllInChunks, dbFirst, dbRun, getDb, nowIso } from '#/data/db'
+import { ensureHandleAndShareSchema } from '#/data/ensureSchema'
 import {
   memoryGetSettings,
   memoryListFeed,
@@ -372,6 +373,7 @@ async function stampShareCodes(narratives: Narrative[]): Promise<void> {
   const missing = narratives.filter((n) => !n.share_code)
   if (!missing.length) return
   const db = await getDb()
+  if (db) await ensureHandleAndShareSchema(db)
   if (!db) {
     const used = new Set(
       memoryListPulse()
