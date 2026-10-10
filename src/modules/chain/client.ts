@@ -23,15 +23,34 @@ export async function robinhoodRpcUrl(): Promise<string | null> {
   return `https://robinhood-mainnet.g.alchemy.com/v2/${key}`
 }
 
+/** Gap between eth_getLogs calls so a scan stays under the CU-per-second cap. */
+const LOG_GAP_MS = 400
+const nextLogAt = new Map<string, number>()
+
+async function paceLogs(url: string) {
+  let host = url
+  try {
+    host = new URL(url).host
+  } catch {
+    /* keep the raw url as the key */
+  }
+  const now = Date.now()
+  const at = nextLogAt.get(host) ?? now
+  nextLogAt.set(host, Math.max(at, now) + LOG_GAP_MS)
+  const wait = at - now
+  if (wait > 0) await sleep(wait)
+}
+
 export async function rpcCall<T>(
   url: string,
   method: string,
   params: unknown[],
   opts?: { retries?: number },
 ): Promise<T | null> {
-  const retries = opts?.retries ?? 2
+  const retries = opts?.retries ?? (method === 'eth_getLogs' ? 4 : 2)
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
+      if (method === 'eth_getLogs') await paceLogs(url)
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -39,7 +58,7 @@ export async function rpcCall<T>(
         signal: AbortSignal.timeout(20000),
       })
       if (res.status === 429 && attempt < retries) {
-        await sleep(400 * 2 ** attempt)
+        await sleep(1000 * 2 ** attempt)
         continue
       }
       if (!res.ok) {
@@ -57,7 +76,7 @@ export async function rpcCall<T>(
           attempt < retries &&
           /rate limit|too many|exceed|block range|response size/i.test(msg)
         ) {
-          await sleep(400 * 2 ** attempt)
+          await sleep(1000 * 2 ** attempt)
           continue
         }
         console.warn(

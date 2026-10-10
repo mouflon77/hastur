@@ -149,7 +149,7 @@ function SettingsPage() {
 
   return (
     <AppShell>
-      <main className="mx-auto max-w-7xl px-4 py-8 md:px-6 md:py-14">
+      <main className="mx-auto w-full min-w-0 max-w-7xl px-4 py-8 md:px-6 md:py-14">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <h1 className="text-3xl font-bold tracking-tight md:text-5xl">
@@ -181,8 +181,8 @@ function SettingsPage() {
           </div>
         </div>
 
-        <div className="mt-8 space-y-6">
-            <div className="-mx-4 flex gap-2 overflow-x-auto border-b border-white/8 px-4 pb-3 md:mx-0 md:flex-wrap md:overflow-visible md:px-0">
+        <div className="mt-8 min-w-0 space-y-6">
+            <div className="-mx-4 flex max-w-full min-w-0 gap-2 overflow-x-auto border-b border-white/8 px-4 pb-3 md:mx-0 md:flex-wrap md:overflow-visible md:px-0">
               {visibleTabs.map((t) => (
                 <button
                   key={t.id}
@@ -229,8 +229,8 @@ function SettingsPage() {
             ) : null}
 
             {tab === 'agents' && !advisor ? (
-              <div className="grid gap-6 lg:grid-cols-[1fr_280px]">
-                <div className="space-y-6">
+              <div className="grid min-w-0 gap-6 lg:grid-cols-[1fr_280px]">
+                <div className="min-w-0 space-y-6">
                   <AgentsPanel initialRuns={agentRuns} />
                   <ActivityLogPanel />
                 </div>

@@ -127,10 +127,20 @@ async function fetchPonsFromAlchemy(lookbackBlocks: number): Promise<RawLaunch[]
   if (latest == null) return []
 
   const from = lookbackStart(latest, lookbackBlocks)
-  const [v1, v2] = await Promise.all([
-    getLogsRanged(url, PONS_V1_FACTORY, PONS_V1_TOKEN_LAUNCHED, from, latest),
-    getLogsRanged(url, PONS_V2_FACTORY, PONS_V2_TOKEN_LAUNCHED, from, latest),
-  ])
+  const v1 = await getLogsRanged(
+    url,
+    PONS_V1_FACTORY,
+    PONS_V1_TOKEN_LAUNCHED,
+    from,
+    latest,
+  )
+  const v2 = await getLogsRanged(
+    url,
+    PONS_V2_FACTORY,
+    PONS_V2_TOKEN_LAUNCHED,
+    from,
+    latest,
+  )
   const logs = [...v1, ...v2]
 
   const out: RawLaunch[] = []
@@ -160,11 +170,11 @@ async function getBlockNumber(url: string): Promise<number | null> {
 
 /**
  * Alchemy free tier on Robinhood: eth_getLogs may span at most 10 blocks
- * (toBlock - fromBlock <= 9). Chain cron is every 2 minutes, so a short
- * lookback is enough and stays inside Worker subrequest limits.
+ * (toBlock - fromBlock <= 9). A 2-minute cron only needs a short lookback,
+ * and each call is paced so the app stays under its compute-units-per-second cap.
  */
 const LOG_CHUNK_BLOCKS = 10
-const FREE_TIER_LOOKBACK = 300
+const FREE_TIER_LOOKBACK = 80
 
 function lookbackStart(latest: number, requested: number): number {
   const span = Math.min(Math.max(requested, LOG_CHUNK_BLOCKS), FREE_TIER_LOOKBACK)

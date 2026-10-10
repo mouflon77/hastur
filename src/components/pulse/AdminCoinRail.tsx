@@ -284,7 +284,7 @@ export function AdminCoinRail({
         ref={barRef}
         className="fixed top-16 right-0 left-0 z-40 border-b border-white/10 bg-[#0d0e13]/95 shadow-[0_10px_40px_rgba(0,0,0,0.55)] backdrop-blur-xl"
       >
-        <div className="mx-auto max-w-3xl px-4 py-2.5 md:px-6">
+        <div className="mx-auto w-full max-w-7xl px-4 py-2.5 md:px-6">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <div>
               <p className="text-[11px] font-semibold tracking-wide text-foreground">

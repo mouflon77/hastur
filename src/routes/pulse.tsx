@@ -375,10 +375,7 @@ function PulsePageView() {
       refreshing={pending}
     >
       <main
-        className={cn(
-          'mx-auto px-4 pb-10 pt-0 md:px-6 md:pb-14',
-          layout === 'board' ? 'max-w-[1440px]' : 'max-w-3xl',
-        )}
+        className="mx-auto w-full max-w-7xl px-4 pb-10 pt-0 md:px-6 md:pb-14"
       >
         <AdminCoinRail
           coins={coins}
