@@ -214,7 +214,7 @@ Return JSON only:
 
 - These candidates already passed a cosine floor of 0.62, or the post names the coin. Do not add anyone else. Do not change cosine.
 - Return 0–3 matches. Empty matches[] when the coin is a different situation from the lore.
-- storyFrom=status means story= is the X post the coin links. If that post names this lore, it is a match.
+- storyFrom=status means story= is the X post the coin links. A shared name is not a match. The situation in that post has to be this lore.
 - storyFrom=profile is only an account bio. A shared word like viral, news, or coin is not a match.
 - score >= 60 only when a trencher would agree this coin IS that story.
 - address MUST be copied exactly from the candidate list.`

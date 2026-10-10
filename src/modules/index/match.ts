@@ -246,8 +246,8 @@ function phraseWords(phrase?: string | null): string[] {
 }
 
 function textHasWords(text: string, words: string[]): boolean {
-  if (!words.length) return false
-  if (words.length === 1 && words[0]!.length < 6) return false
+  // One word is a name, not a situation. "Anthropic" is true of many stories.
+  if (words.length < 2) return false
   const hay = text.toLowerCase()
   return words.every((word) =>
     new RegExp(`(?:^|[^a-z0-9])${word}(?:[^a-z0-9]|$)`).test(hay),
@@ -256,7 +256,8 @@ function textHasWords(text: string, words: string[]): boolean {
 
 /**
  * A linked X post that states this story.
- * A profile bio does not count. The post has to carry the title, hook, or entity.
+ * A profile bio does not count. A shared name does not count.
+ * The post has to carry at least two situation words from the title, hook, or entity.
  */
 export function statusNamesNarrative(
   launch: Launch,
@@ -486,9 +487,7 @@ export function scoreLaunchAgainstNarrative(
   if (
     described &&
     storyCosine != null &&
-    storyCosine < STORY_MATCH_THRESHOLD &&
-    !named &&
-    !statusHit
+    storyCosine < STORY_MATCH_THRESHOLD
   ) {
     return {
       launch,
@@ -759,8 +758,8 @@ export async function matchLaunchesToNarrativeSmart(
     const cosine = storyCosines.get(launch.address.toLowerCase())
     return (
       coinStoryRelates(cosine) ||
-      postNamesCoin(launch, postText) ||
-      statusNamesNarrative(launch, input)
+      (cosine == null &&
+        (postNamesCoin(launch, postText) || statusNamesNarrative(launch, input)))
     )
   })
   if (!verified.length) return []
