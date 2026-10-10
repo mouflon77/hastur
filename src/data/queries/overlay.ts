@@ -1,4 +1,4 @@
-import { dbAll, dbAllInChunks, dbFirst, dbRun, getDb, newId, nowIso } from '#/data/db'
+import { dbAll, dbAllInChunks, dbFirst, dbRun, getDb } from '#/data/db'
 import {
   memoryEngagementTicksForSignals,
   memoryKeepNarrativeSignals,
@@ -23,8 +23,6 @@ import {
   type StoryLink,
 } from '#/lib/storyLinks'
 import { immediateSentiment, stageForBand } from '#/lib/sentiment'
-import { searchNewsForSubject } from '#/modules/ingest/news'
-import type { RawSignal } from '#/data/types'
 import type { Launch, Signal } from '#/data/types'
 
 export async function getNarrativeOverlay(
@@ -165,12 +163,15 @@ export async function getNarrativeOverlay(
     }))
   }
 
-  const related = await relatedFromDb(db, narrativeId, anchor, signals).catch(
-    (err) => {
+  const related = await Promise.race([
+    relatedFromDb(db, narrativeId, anchor).catch((err) => {
       console.error('[overlay] related lookup skipped', err)
       return [] as StoryLink[]
-    },
-  )
+    }),
+    new Promise<StoryLink[]>((resolve) => {
+      setTimeout(() => resolve([]), 2500)
+    }),
+  ])
   const overlay = await buildNarrativeOverlay({
     signals,
     launch,
@@ -222,7 +223,6 @@ async function relatedFromDb(
   db: NonNullable<Awaited<ReturnType<typeof getDb>>>,
   narrativeId: string,
   title: string,
-  signals: Signal[],
 ): Promise<StoryLink[]> {
   const phrase = subjectPhrase(title)
   const lookup = distinctiveTokens(phrase ?? title, 3).filter(
@@ -255,94 +255,19 @@ async function relatedFromDb(
      LIMIT 40`,
     binds,
   )
-  const links = rows
-    .map((row) =>
-      toStoryLink({
-        id: String(row.id),
-        source: row.source,
-        body: String(row.body),
-        url: row.url == null ? null : String(row.url),
-        occurred_at: String(row.occurred_at),
-      }),
-    )
-    .filter((link) => sameNarrative(title, link.title, title))
-  if (phrase && links.length < 6) {
-    const discovered = await discoverSubjectNews(db, phrase, [
-      ...signals.map((signal) => signal.body),
-      ...links.map((link) => link.title),
-    ])
-    links.push(...discovered)
-  }
-  return sortStoryLinks(links).slice(0, 12)
-}
-
-async function discoverSubjectNews(
-  db: NonNullable<Awaited<ReturnType<typeof getDb>>>,
-  phrase: string,
-  already: string[],
-): Promise<StoryLink[]> {
-  let found: RawSignal[] = []
-  try {
-    found = await searchNewsForSubject(phrase)
-  } catch (err) {
-    console.error('[overlay] subject search failed', err)
-    return []
-  }
-  const seen = new Set(already.map((text) => text.toLowerCase().slice(0, 48)))
-  const links: StoryLink[] = []
-  for (const raw of found) {
-    const key = raw.body.toLowerCase().slice(0, 48)
-    if ([...seen].some((prev) => prev.includes(key.slice(0, 32)) || key.includes(prev.slice(0, 32)))) {
-      continue
-    }
-    if (/google news/i.test(raw.body)) continue
-    const id = await storeSubjectSignal(db, raw)
-    if (!id) continue
-    seen.add(key)
-    links.push(
-      toStoryLink({
-        id,
-        source: 'news',
-        body: raw.body,
-        url: raw.url ?? null,
-        occurred_at: raw.occurred_at,
-      }),
-    )
-    if (links.length >= 8) break
-  }
-  return links
-}
-
-async function storeSubjectSignal(
-  db: NonNullable<Awaited<ReturnType<typeof getDb>>>,
-  raw: RawSignal,
-): Promise<string | null> {
-  const sourceId = raw.source_id.slice(0, 300)
-  const existing = await dbFirst<{ id: string }>(
-    db,
-    `SELECT id FROM signals WHERE source = ? AND source_id = ?`,
-    [raw.source, sourceId],
-  )
-  if (existing?.id) return String(existing.id)
-  const id = newId()
-  await dbRun(
-    db,
-    `INSERT OR IGNORE INTO signals
-      (id, source, source_id, body, url, entities, engagement, occurred_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      id,
-      raw.source,
-      sourceId,
-      raw.body,
-      raw.url,
-      JSON.stringify(raw.entities ?? []),
-      raw.engagement,
-      raw.occurred_at,
-      nowIso(),
-    ],
-  )
-  return id
+  return sortStoryLinks(
+    rows
+      .map((row) =>
+        toStoryLink({
+          id: String(row.id),
+          source: row.source,
+          body: String(row.body),
+          url: row.url == null ? null : String(row.url),
+          occurred_at: String(row.occurred_at),
+        }),
+      )
+      .filter((link) => sameNarrative(title, link.title, title)),
+  ).slice(0, 12)
 }
 
 async function scoreSpread(

@@ -22,7 +22,8 @@ export async function fetchGeckoCandles(mint: string): Promise<GeckoSeries> {
   if (!isLikelyRealMint(mint, 'solana')) return EMPTY_SERIES
   const pool = await geckoPool(mint)
   if (!pool) return EMPTY_SERIES
-  const tokenCaps = pool.mcapUsd == null || pool.fdvUsd == null ? await geckoTokenCaps(mint) : null
+  const tokenCaps =
+    pool.mcapUsd == null || pool.fdvUsd == null ? await geckoTokenCaps(mint) : null
   const mcapUsd = pool.mcapUsd ?? tokenCaps?.mcapUsd ?? null
   const fdvUsd = pool.fdvUsd ?? tokenCaps?.fdvUsd ?? null
   const url = new URL(
@@ -88,7 +89,7 @@ async function geckoPool(mint: string): Promise<PoolPick | null> {
   return best ? { address: best.address, mcapUsd: best.mcapUsd, fdvUsd: best.fdvUsd } : null
 }
 
-/** Circulating cap is preferred. When Gecko has only FDV, that figure still fills MCAP. */
+/** Circulating cap and fully diluted value stay different numbers. */
 function splitCaps(
   attrs:
     | {
@@ -109,9 +110,10 @@ function splitCaps(
     Number.isFinite(price) && price > 0 && Number.isFinite(listed) && listed > 0
       ? price * listed
       : null
-  const fdvUsd = Number.isFinite(fdv) && fdv > 0 ? fdv : fromSupply
-  const mcapUsd = Number.isFinite(mcap) && mcap > 0 ? mcap : fdvUsd
-  return { mcapUsd, fdvUsd }
+  return {
+    mcapUsd: Number.isFinite(mcap) && mcap > 0 ? mcap : null,
+    fdvUsd: Number.isFinite(fdv) && fdv > 0 ? fdv : fromSupply,
+  }
 }
 
 async function geckoTokenCaps(

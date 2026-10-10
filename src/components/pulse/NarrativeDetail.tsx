@@ -100,6 +100,10 @@ export function NarrativeDetail({
     let first = true
     async function load() {
       if (first) setLoading(true)
+      const timer = window.setTimeout(() => {
+        if (cancelled || !first) return
+        setLoading(false)
+      }, 12000)
       try {
         const data = await loadOverlay({
           data: {
@@ -108,6 +112,7 @@ export function NarrativeDetail({
             fetchLivePrice,
           },
         })
+        window.clearTimeout(timer)
         if (cancelled) return
         setOverlay(data)
         if (data.spread && first) {
@@ -124,6 +129,7 @@ export function NarrativeDetail({
       } catch {
         if (!cancelled && first) setOverlay(null)
       } finally {
+        window.clearTimeout(timer)
         if (!cancelled && first) setLoading(false)
         first = false
       }
@@ -728,7 +734,7 @@ export function NarrativeDetail({
             {overlay.sources.length ? ` (${overlay.sources.join(', ')})` : ''}.
             Δ1h compares the latest point to ~1 hour earlier.
             {fetchLivePrice
-              ? ' Token line is 5-minute high and low from GeckoTerminal, refreshed while this story is open. MCAP above it is the current market cap.'
+              ? ' Token line is the price. MCAP is circulating. FDV is price times total supply. They are separate.'
               : ''}
           </p>
         ) : null}

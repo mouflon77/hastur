@@ -369,8 +369,8 @@ function TokenPriceChart({
         yMode="log"
         emptyHint={
           loading
-            ? 'Loading market candles…'
-            : 'No market candles yet for this mint.'
+            ? 'Loading the price…'
+            : 'No price recorded for this token yet.'
         }
       />
     </div>
@@ -424,16 +424,28 @@ export function PriceMentionsChart({
     }
   }, [mint])
 
-  const pricePoints: OverlayPoint[] = (market?.candles ?? []).map((c) => ({
+  const geckoPoints: OverlayPoint[] = (market?.candles ?? []).map((c) => ({
     t: c.t,
     mentions: 0,
     price_usd: c.price_usd,
   }))
-  const fdvUsd = market?.fdvUsd ?? overlay.launch?.final_fdv_usd ?? null
-  const mcapUsd = market?.mcapUsd ?? fdvUsd ?? overlay.launch?.final_mcap_usd ?? null
+  const tickPoints: OverlayPoint[] = points.flatMap((point) =>
+    point.price_usd != null && point.price_usd > 0
+      ? [{ t: point.t, mentions: 0, price_usd: point.price_usd }]
+      : [],
+  )
+  const pricePoints = geckoPoints.length > 0 ? geckoPoints : tickPoints
+  const fdvUsd = overlay.launch?.final_fdv_usd ?? market?.fdvUsd ?? null
+  const mcapUsd = market?.mcapUsd ?? null
   const marketLoading = mint != null && market == null
+  const robinhood =
+    overlay.launch?.chain === 'robinhood' || overlay.launch?.venue === 'pons'
+  const hasPrice =
+    !overlay.isDemo &&
+    overlay.launch != null &&
+    (mint != null || pricePoints.length > 0 || robinhood)
 
-  if (points.length === 0) {
+  if (points.length === 0 && !hasPrice) {
     return (
       <div className="rounded-2xl border border-white/8 bg-black/25 px-4 py-10 text-center text-sm text-muted-foreground">
         No mention or price samples yet for this lore.
@@ -482,9 +494,11 @@ export function PriceMentionsChart({
           ? ' · demo mint'
           : marketLoading
             ? ' · loading price'
-            : pricePoints.length
-              ? ' · GeckoTerminal 5m'
-              : ' · no market candles'}
+              : pricePoints.length
+              ? geckoPoints.length
+                ? ' · GeckoTerminal 5m'
+                : ' · recorded prices'
+              : ' · no price yet'}
       </span>
     </div>
   )
@@ -517,12 +531,6 @@ export function PriceMentionsChart({
       </div>
     )
   }
-
-  // Public / no coin — impressions-focused single chart (price omitted when missing)
-  const robinhood =
-    overlay.launch?.chain === 'robinhood' || overlay.launch?.venue === 'pons'
-  const hasPrice =
-    !overlay.isDemo && (mint != null || pricePoints.length > 0 || (robinhood && fdvUsd != null))
 
   return (
     <div className="w-full">
