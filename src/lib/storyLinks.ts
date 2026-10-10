@@ -171,6 +171,113 @@ export function storyTimeLabel(iso: string): string {
   })
 }
 
+const AGGREGATOR_HOST =
+  /(^|\.)google\.com$|(^|\.)bing\.com$|(^|\.)yahoo\.com$|(^|\.)news\.yahoo\.com$/i
+
+const TRACKING_PARAM =
+  /^(?:utm_[a-z0-9_]+|ocid|cvid|ncid|srsltid|fbclid|gclid|oc|ref)$/i
+
+/**
+ * Publisher URL with tracking removed.
+ * Google News and Bing click links are not stable, so they do not count.
+ * A site homepage is not an article either.
+ */
+export function canonicalArticleUrl(raw: string | null | undefined): string | null {
+  const safe = safeHttpUrl(raw)
+  if (!safe) return null
+  let parsed: URL
+  try {
+    parsed = new URL(safe)
+  } catch {
+    return null
+  }
+  const host = parsed.hostname.replace(/^www\./, '').toLowerCase()
+  if (AGGREGATOR_HOST.test(host)) {
+    const inner = parsed.searchParams.get('url')
+    return inner ? canonicalArticleUrl(inner) : null
+  }
+  for (const key of [...parsed.searchParams.keys()]) {
+    if (TRACKING_PARAM.test(key)) parsed.searchParams.delete(key)
+  }
+  parsed.hash = ''
+  if (parsed.pathname.replace(/\/$/, '').length < 8) return null
+  const path = parsed.pathname.replace(/\/$/, '')
+  const query = parsed.searchParams.toString()
+  return `${parsed.protocol}//${host}${path}${query ? `?${query}` : ''}`
+}
+
+/** Publisher suffix on the headline. " - BBC" is an outlet. A bare title is not. */
+function titleOutlet(text: string): string {
+  const tail = text.match(/\s+[-–—]\s+([A-Z0-9][\w .&']{1,40})$/u)?.[1]?.trim()
+  if (!tail || /^(news|video|live|watch)$/i.test(tail)) return ''
+  return tail.toLowerCase()
+}
+
+export type StoryIdentity = {
+  id?: string
+  source?: string
+  source_id?: string
+  title?: string
+  body?: string
+  url?: string | null
+  occurred_at?: string
+  occurredAt?: number
+}
+
+/** The minute the item was published, so a later update can still be its own row. */
+export function storyMinute(item: {
+  occurred_at?: string
+  occurredAt?: number
+}): string {
+  const ms =
+    item.occurred_at != null && item.occurred_at !== ''
+      ? new Date(item.occurred_at).getTime()
+      : item.occurredAt
+  if (ms == null || !Number.isFinite(ms)) return ''
+  return new Date(Math.floor(ms / 60_000) * 60_000).toISOString()
+}
+
+/**
+ * One published item.
+ * The same headline at the same minute is one story, even when the feed
+ * hands back a new tracking link. "Headline - BBC" and "Headline - CNN"
+ * stay separate. A headline too short to identify stays tied to its own id.
+ */
+export function storyCopyKey(item: StoryIdentity): string {
+  const minute = storyMinute(item)
+  // X, YouTube, and TikTok posts are separate even when the words match.
+  // News and sports RSS is where one article comes back under a new link.
+  if (item.source !== 'news' && item.source !== 'sports') {
+    return `keep:${item.source ?? ''}:${item.id ?? item.source_id ?? ''}|${minute}`
+  }
+  const text = (item.title ?? item.body ?? '').replace(/\s+/g, ' ').trim()
+  const headline = normalizeHeadline(text)
+  if (headline.length < 8) {
+    return `id:${item.id ?? item.source_id ?? headline}|${minute}`
+  }
+  return `${item.source ?? ''}|${headline}|${titleOutlet(text)}|${minute}`
+}
+
+/** Keep one row per published item. A repeated RSS copy does not count again. */
+export function uniqueStories<T extends StoryIdentity & { engagement?: number }>(
+  items: T[],
+): T[] {
+  const seen = new Map<string, number>()
+  const out: T[] = []
+  for (const item of items) {
+    const key = storyCopyKey(item)
+    const at = seen.get(key)
+    if (at == null) {
+      seen.set(key, out.length)
+      out.push(item)
+      continue
+    }
+    const prev = out[at]
+    if (prev && (item.engagement ?? 0) > (prev.engagement ?? 0)) out[at] = item
+  }
+  return out
+}
+
 export function safeHttpUrl(url: string | null | undefined): string | null {
   if (!url) return null
   try {

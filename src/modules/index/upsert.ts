@@ -3,32 +3,31 @@ import {
   dbAllInChunks,
   dbFirst,
   dbRun,
-  inClause,
-  type HasturDb,
   getDb,
+  type HasturDb,
+  inClause,
   newId,
   nowIso,
   parseJsonArray,
   toJson,
 } from '#/data/db'
 import {
+  memoryClearNarratives,
   memoryListLaunches,
   memoryListNarrativesLite,
+  memoryNarrativeLaunchIds,
   memoryPatchNarrativeScores,
   memorySetNarrativeLaunches,
   memoryUpsertLaunches,
   memoryUpsertNarratives,
   memoryUpsertSignals,
-  memoryClearNarratives,
-  memoryNarrativeLaunchIds,
 } from '#/data/memory'
 import { mapLaunch, mapSignal } from '#/data/rows'
+import type { Launch, Narrative, RawLaunch, RawSignal, Signal } from '#/data/types'
+import { pulseActiveCutoffIso } from '#/lib/pulseShelf'
+import { sameNarrative, storyCopyKey, storyMinute, uniqueStories } from '#/lib/storyLinks'
 import { enrichLaunchMetadata, preferLaunchMeta } from '#/modules/chain/enrich'
 import { annotateSocials, fillLaunchStories } from '#/modules/chain/tokenLore'
-import { clusterSignals } from '#/modules/ingest/cluster'
-import { sameNarrative } from '#/lib/storyLinks'
-import { pulseActiveCutoffIso } from '#/lib/pulseShelf'
-import { extractEntities } from '#/modules/ingest/trends'
 import {
   linkedStatus,
   matchLaunchesToNarrative,
@@ -41,26 +40,62 @@ import {
 } from '#/modules/index/narrativeRank'
 import { scoreNarrative } from '#/modules/index/score'
 import { scoreActiveNarratives } from '#/modules/index/sentimentPass'
-import type { Launch, Narrative, RawLaunch, RawSignal, Signal } from '#/data/types'
+import { clusterSignals } from '#/modules/ingest/cluster'
+import { extractEntities } from '#/modules/ingest/trends'
+
+async function findStoredSignal(
+  db: HasturDb,
+  r: RawSignal,
+): Promise<Record<string, unknown> | null> {
+  const byId = await dbFirst(
+    db,
+    `SELECT * FROM signals WHERE source = ? AND source_id = ?`,
+    [r.source, r.source_id],
+  )
+  if (byId) return byId
+  if (r.source !== 'news' && r.source !== 'sports') return null
+  const minute = storyMinute(r)
+  if (!minute) return null
+  const end = new Date(new Date(minute).getTime() + 60_000).toISOString()
+  const rows = await dbAll(
+    db,
+    `SELECT * FROM signals
+     WHERE source = ? AND occurred_at >= ? AND occurred_at < ?
+     LIMIT 40`,
+    [r.source, minute, end],
+  )
+  const want = storyCopyKey(r)
+  for (const row of rows) {
+    if (storyCopyKey(mapSignal(row)) === want) return row
+  }
+  return null
+}
 
 export async function upsertSignals(raw: RawSignal[]): Promise<Signal[]> {
   const db = await getDb()
-  if (!db) return memoryUpsertSignals(raw)
+  const batch = uniqueStories(raw)
+  if (!db) return memoryUpsertSignals(batch)
 
   const out: Signal[] = []
-  for (const r of raw) {
-    const existing = await dbFirst(
-      db,
-      `SELECT * FROM signals WHERE source = ? AND source_id = ?`,
-      [r.source, r.source_id],
-    )
+  for (const r of batch) {
+    const existing = await findStoredSignal(db, r)
     const engagement = Math.round(r.engagement ?? 0)
     if (existing) {
+      let sourceId = String(existing.source_id)
+      if (sourceId !== r.source_id) {
+        const clash = await dbFirst(
+          db,
+          `SELECT id FROM signals WHERE source = ? AND source_id = ?`,
+          [r.source, r.source_id],
+        )
+        if (!clash) sourceId = r.source_id
+      }
       await dbRun(
         db,
-        `UPDATE signals SET body = ?, url = ?, entities = ?, engagement = ?, occurred_at = ?
+        `UPDATE signals SET source_id = ?, body = ?, url = ?, entities = ?, engagement = ?, occurred_at = ?
          WHERE id = ?`,
         [
+          sourceId,
           r.body,
           r.url ?? null,
           toJson(r.entities ?? []),
@@ -72,6 +107,7 @@ export async function upsertSignals(raw: RawSignal[]): Promise<Signal[]> {
       out.push(
         mapSignal({
           ...existing,
+          source_id: sourceId,
           body: r.body,
           url: r.url ?? null,
           entities: toJson(r.entities ?? []),

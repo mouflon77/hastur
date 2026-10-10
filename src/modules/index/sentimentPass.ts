@@ -18,14 +18,14 @@ import {
   memorySignalsSince,
   memoryUpsertFrameBaseline,
 } from '#/data/memory'
-import { getGeminiKey, geminiEmbedBatch } from '#/modules/index/gemini'
+import type { Category, SignalSource } from '#/data/types'
 import { pulseActiveCutoffIso } from '#/lib/pulseShelf'
 import {
-  EMBED_MODEL,
-  FRINGE_FRAMES,
   abnormalVelocity,
   bridgeWeight,
   convergenceScore,
+  EMBED_MODEL,
+  FRINGE_FRAMES,
   framesIn,
   fringeRatio,
   halfLifeHours,
@@ -33,13 +33,14 @@ import {
   immediateSentiment,
   indexPosts,
   reproductionNumber,
+  type SentimentPost,
+  type SentimentTick,
   stageForBand,
   susceptibleCount,
   topicVelocity,
-  type SentimentPost,
-  type SentimentTick,
 } from '#/lib/sentiment'
-import type { Category, SignalSource } from '#/data/types'
+import { uniqueStories } from '#/lib/storyLinks'
+import { geminiEmbedBatch, getGeminiKey } from '#/modules/index/gemini'
 
 const MAX_NARRATIVES = 50
 const MAX_POSTS = 40
@@ -245,7 +246,7 @@ async function scoreNarrativeRow(
      LIMIT ?`,
     [row.id, MAX_POSTS],
   )
-  const posts = signalRows.map(rowToPost)
+  const posts = uniqueStories(signalRows.map(rowToPost))
   const quick = immediateSentiment({ posts, corpus, now })
   await writeNarrativeScores(db, row.id, {
     sConv: quick.sConv,
@@ -356,7 +357,7 @@ async function scoreMemory(now: number): Promise<number> {
   const rows = memoryNarrativesInWindow(cutoff).slice(0, MAX_NARRATIVES)
   for (const row of rows) {
     const signals = memorySignalsForNarrative(row.id).slice(0, MAX_POSTS)
-    const posts: SentimentPost[] = signals.map((s) => ({
+    const posts: SentimentPost[] = uniqueStories(signals.map((s) => ({
       id: s.id,
       source: s.source,
       body: s.body,
@@ -364,7 +365,7 @@ async function scoreMemory(now: number): Promise<number> {
       engagement: s.engagement,
       occurredAt: new Date(s.occurred_at).getTime(),
       createdAt: new Date(s.occurred_at).getTime(),
-    }))
+    })))
     const tickRows = memoryEngagementTicksForSignals(posts.map((p) => p.id))
     const ticks = groupTicks(
       tickRows.map((t) => ({
@@ -483,7 +484,7 @@ export async function fillMissingSentiment(
     }
     for (const id of ids) {
       const scored = immediateSentiment({
-        posts: grouped.get(id) ?? [],
+        posts: uniqueStories(grouped.get(id) ?? []),
         corpus,
         now,
       })

@@ -1,3 +1,4 @@
+import { defaultPermissions } from '#/data/adminTypes'
 import type {
   FeedItem,
   Launch,
@@ -11,10 +12,10 @@ import type {
   RawSignal,
   Signal,
 } from '#/data/types'
-import { defaultPermissions } from '#/data/adminTypes'
 import { coverFromSignals } from '#/lib/postCover'
-import { newShareCode } from '#/lib/shareCode'
 import { displayBadges } from '#/lib/reddit'
+import { newShareCode } from '#/lib/shareCode'
+import { storyCopyKey } from '#/lib/storyLinks'
 import { laneFromBands } from '#/lib/tokenAnalytics'
 import { preferLaunchMeta } from '#/modules/chain/enrich'
 import { DEFAULT_MATCH_PROMPT } from '#/modules/index/matchBrief'
@@ -280,14 +281,31 @@ export function memoryUpdateSettings(
   return memoryGetSettings()
 }
 
+function findMemorySignal(r: RawSignal): Signal | undefined {
+  const byId = store.signals.find(
+    (s) => s.source === r.source && s.source_id === r.source_id,
+  )
+  if (byId) return byId
+  if (r.source !== 'news' && r.source !== 'sports') return undefined
+  const want = storyCopyKey(r)
+  return store.signals.find(
+    (s) => s.source === r.source && storyCopyKey(s) === want,
+  )
+}
+
 export function memoryUpsertSignals(raw: RawSignal[]): Signal[] {
   const out: Signal[] = []
   const now = new Date().toISOString()
   for (const r of raw) {
-    const existing = store.signals.find(
-      (s) => s.source === r.source && s.source_id === r.source_id,
-    )
+    const existing = findMemorySignal(r)
     if (existing) {
+      if (existing.source_id !== r.source_id) {
+        const clash = store.signals.some(
+          (s) =>
+            s !== existing && s.source === r.source && s.source_id === r.source_id,
+        )
+        if (!clash) existing.source_id = r.source_id
+      }
       existing.body = r.body
       existing.url = r.url ?? null
       existing.entities = r.entities ?? []

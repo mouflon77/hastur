@@ -1,10 +1,10 @@
+import type { Category, NarrativeStage, RawSignal, Signal } from '#/data/types'
+import { sameNarrative, subjectKey, uniqueStories } from '#/lib/storyLinks'
 import {
   evaluateLore,
-  loreTypeLabel,
   type LoreType,
+  loreTypeLabel,
 } from '#/modules/index/lore'
-import { sameNarrative, subjectKey } from '#/lib/storyLinks'
-import type { Category, NarrativeStage, RawSignal, Signal } from '#/data/types'
 
 export type ClusterDraft = {
   slug: string
@@ -69,9 +69,12 @@ export function clusterSignals(signals: Signal[]): ClusterDraft[] {
     ranked.push(s)
   }
   ranked.sort((a, b) => b.engagement - a.engagement)
+  // One headline at one minute is one post. Extra RSS copies must not
+  // raise velocity, lore, or the outbreak count.
+  const distinct = uniqueStories(ranked)
 
   const buckets: Signal[][] = []
-  for (const s of ranked) {
+  for (const s of distinct) {
     const bucket = buckets.find((group) =>
       sameNarrative(group[0]!.body, s.body),
     )

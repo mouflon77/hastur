@@ -76,6 +76,34 @@ function compactAge(iso: string): string {
   return ageLabel(iso).replace(' ago', '').replace('just now', 'now')
 }
 
+/** Keep a short run of page numbers so a long lane stays inside the column. */
+function pageSlots(page: number, pageCount: number): Array<number | 'gap'> {
+  if (pageCount <= 5) {
+    return Array.from({ length: pageCount }, (_, index) => index + 1)
+  }
+  const keep = new Set<number>([1, pageCount, page, page - 1, page + 1])
+  if (page <= 3) {
+    keep.add(2)
+    keep.add(3)
+    keep.add(4)
+  }
+  if (page >= pageCount - 2) {
+    keep.add(pageCount - 1)
+    keep.add(pageCount - 2)
+    keep.add(pageCount - 3)
+  }
+  const sorted = [...keep]
+    .filter((n) => n >= 1 && n <= pageCount)
+    .sort((a, b) => a - b)
+  const slots: Array<number | 'gap'> = []
+  for (const n of sorted) {
+    const prev = slots[slots.length - 1]
+    if (typeof prev === 'number' && n - prev > 1) slots.push('gap')
+    slots.push(n)
+  }
+  return slots
+}
+
 /** Three-column board: Early, Forming, Outbreak. */
 export function NarrativeBoard({
   narratives,
@@ -118,28 +146,38 @@ export function NarrativeBoard({
           page * LANE_PAGE_SIZE,
         )
         return (
-          <section key={lane.id} className="flex flex-col">
-            <header className="mb-2 flex items-center gap-2 px-1">
+          <section key={lane.id} className="flex min-w-0 flex-col">
+            <header className="mb-2 flex min-w-0 items-center gap-2 px-1">
               <span className={cn('h-2 w-2 shrink-0 rounded-full', lane.accent)} />
-              <h2 className="text-sm font-semibold tracking-tight" title={lane.hint}>
+              <h2 className="shrink-0 text-sm font-semibold tracking-tight" title={lane.hint}>
                 {lane.label}
               </h2>
-              <span className="text-[11px] font-semibold text-muted-foreground tabular-nums">
+              <span className="shrink-0 text-[11px] font-semibold text-muted-foreground tabular-nums">
                 {items.length}
               </span>
               {pageCount > 1 ? (
-                <div className="ml-auto flex items-center gap-1">
-                  {Array.from({ length: pageCount }, (_, index) => {
-                    const n = index + 1
-                    const on = n === page
+                <div className="ml-auto flex min-w-0 items-center gap-0.5">
+                  {pageSlots(page, pageCount).map((slot, index) => {
+                    if (slot === 'gap') {
+                      return (
+                        <span
+                          key={`gap-${index}`}
+                          aria-hidden
+                          className="px-0.5 text-[11px] font-bold text-muted-foreground"
+                        >
+                          …
+                        </span>
+                      )
+                    }
+                    const on = slot === page
                     return (
                       <button
-                        key={n}
+                        key={slot}
                         type="button"
-                        aria-label={`${lane.label} page ${n}`}
+                        aria-label={`${lane.label} page ${slot}`}
                         aria-current={on ? 'page' : undefined}
                         onClick={() =>
-                          setPageByLane((prev) => ({ ...prev, [lane.id]: n }))
+                          setPageByLane((prev) => ({ ...prev, [lane.id]: slot }))
                         }
                         className={cn(
                           'min-w-6 rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums',
@@ -148,7 +186,7 @@ export function NarrativeBoard({
                             : 'text-muted-foreground hover:text-foreground',
                         )}
                       >
-                        {n}
+                        {slot}
                       </button>
                     )
                   })}

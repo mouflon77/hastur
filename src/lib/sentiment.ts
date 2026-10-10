@@ -1,4 +1,5 @@
 import type { NarrativeStage, SentimentBand, SignalSource } from '#/data/types'
+import { storyCopyKey, uniqueStories } from '#/lib/storyLinks'
 
 /** Posts tightening onto one meaning. Rising means people are converging. */
 export const SIGNAL_TIP =
@@ -342,9 +343,16 @@ export function immediateSentiment(input: {
   bridge: 0 | 1
 } {
   const now = input.now ?? Date.now()
-  const posts = input.posts
+  // Identical RSS copies share a headline and a minute. Counting each one
+  // makes convergence, velocity, and R₀ look like an outbreak.
+  const posts = uniqueStories(input.posts)
   const mine = new Set(posts.map((p) => p.id))
-  const others = input.corpus.filter((post) => !mine.has(post.id))
+  const copyKeys = new Set(posts.map((post) => storyCopyKey(post)))
+  const others = uniqueStories(
+    input.corpus.filter(
+      (post) => !mine.has(post.id) && !copyKeys.has(storyCopyKey(post)),
+    ),
+  )
   const clusterTokens = tokenSet(posts.map((p) => p.body).join(' '))
 
   let pairSum = 0

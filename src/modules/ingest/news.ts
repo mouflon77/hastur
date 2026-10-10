@@ -3,10 +3,16 @@
  * Today: Google News (+ Worker-safe fallbacks) + ESPN (sports).
  * Later: extra aggregators / feeds can be appended to the lists below.
  */
-import { extractEntities } from '#/modules/ingest/trends'
-import { sameNarrative } from '#/lib/storyLinks'
+
 import { nextRssFeed, recordRssProbe } from '#/data/queries/rssFeeds'
 import type { RawSignal } from '#/data/types'
+import {
+  canonicalArticleUrl,
+  sameNarrative,
+  storyCopyKey,
+  uniqueStories,
+} from '#/lib/storyLinks'
+import { extractEntities } from '#/modules/ingest/trends'
 
 /** A current browser string. Feeds that block the word "bot" still answer this. */
 const READER_UA =
@@ -130,36 +136,46 @@ async function parseRss(
       ...xml.matchAll(/<item>([\s\S]*?)<\/item>/gi),
       ...xml.matchAll(/<entry>([\s\S]*?)<\/entry>/gi),
     ].slice(0, 15)
-    const signals = items.map((m, i) => {
-      const block = m[1]!
-      const title =
-        block.match(/<title><!\[CDATA\[(.*?)\]\]><\/title>/i)?.[1] ||
-        block.match(/<title[^>]*>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?<\/title>/i)?.[1] ||
-        'Untitled'
-      const link =
-        block.match(/<link>(.*?)<\/link>/i)?.[1] ||
-        block.match(/<link[^>]+href="([^"]+)"/i)?.[1] ||
-        block.match(/<guid[^>]*>(.*?)<\/guid>/i)?.[1] ||
-        null
-      const pub =
-        block.match(/<pubDate>(.*?)<\/pubDate>/i)?.[1] ||
-        block.match(/<published>(.*?)<\/published>/i)?.[1] ||
-        block.match(/<updated>(.*?)<\/updated>/i)?.[1] ||
-        new Date().toISOString()
-      const occurred = new Date(pub)
-      const cleanTitle = decodeXml(title)
-      return {
-        source,
-        source_id: link || `${source}-${i}-${cleanTitle.slice(0, 24)}`,
-        body: cleanTitle,
-        url: link,
-        entities: extractEntities(cleanTitle),
-        engagement: Math.max(1, 20 - i),
-        occurred_at: Number.isNaN(occurred.getTime())
+    const signals = uniqueStories(
+      items.map((m, i) => {
+        const block = m[1]!
+        const title =
+          block.match(/<title><!\[CDATA\[(.*?)\]\]><\/title>/i)?.[1] ||
+          block.match(/<title[^>]*>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?<\/title>/i)?.[1] ||
+          'Untitled'
+        const link =
+          block.match(/<link>(.*?)<\/link>/i)?.[1] ||
+          block.match(/<link[^>]+href="([^"]+)"/i)?.[1] ||
+          block.match(/<guid[^>]*>(.*?)<\/guid>/i)?.[1] ||
+          null
+        const pub =
+          block.match(/<pubDate>(.*?)<\/pubDate>/i)?.[1] ||
+          block.match(/<published>(.*?)<\/published>/i)?.[1] ||
+          block.match(/<updated>(.*?)<\/updated>/i)?.[1] ||
+          new Date().toISOString()
+        const occurred = new Date(pub)
+        const cleanTitle = decodeXml(title)
+        const cleanLink = link ? decodeXml(link) : null
+        const article = canonicalArticleUrl(cleanLink)
+        const occurred_at = Number.isNaN(occurred.getTime())
           ? new Date().toISOString()
-          : occurred.toISOString(),
-      }
-    })
+          : occurred.toISOString()
+        // Feed links from Google News and Bing change every fetch. The headline
+        // and minute stay put, so a repeat of this article updates one row.
+        const source_id =
+          article ??
+          `copy:${storyCopyKey({ source, body: cleanTitle, occurred_at })}`
+        return {
+          source,
+          source_id,
+          body: cleanTitle,
+          url: article ?? cleanLink,
+          entities: extractEntities(cleanTitle),
+          engagement: Math.max(1, 20 - i),
+          occurred_at,
+        }
+      }),
+    )
     return { signals }
   } catch (e) {
     return {
@@ -181,7 +197,7 @@ export async function searchNewsForSubject(phrase: string): Promise<RawSignal[]>
     const bing = `https://www.bing.com/news/search?q=${q}&format=rss`
     signals = (await parseRss(bing, 'news')).signals
   }
-  return signals
+  return uniqueStories(signals)
     .filter((signal) => sameNarrative(phrase, signal.body, phrase))
     .slice(0, 8)
 }

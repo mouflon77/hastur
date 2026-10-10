@@ -9,21 +9,23 @@ import {
   memoryTicksForLaunch,
 } from '#/data/memory'
 import { mapLaunch, mapSignal } from '#/data/rows'
+import type { Launch, Signal } from '#/data/types'
+import { immediateSentiment, stageForBand } from '#/lib/sentiment'
+import {
+  distinctiveTokens,
+  postsOnNarrative,
+  type StoryLink,
+  sameNarrative,
+  sortStoryLinks,
+  storyCopyKey,
+  subjectPhrase,
+  toStoryLink,
+  uniqueStories,
+} from '#/lib/storyLinks'
 import {
   buildNarrativeOverlay,
   type NarrativeOverlay,
 } from '#/modules/index/overlay'
-import {
-  distinctiveTokens,
-  postsOnNarrative,
-  sameNarrative,
-  sortStoryLinks,
-  subjectPhrase,
-  toStoryLink,
-  type StoryLink,
-} from '#/lib/storyLinks'
-import { immediateSentiment, stageForBand } from '#/lib/sentiment'
-import type { Launch, Signal } from '#/data/types'
 
 export async function getNarrativeOverlay(
   narrativeId: string,
@@ -38,10 +40,13 @@ export async function getNarrativeOverlay(
       memoryNarrativeById(narrativeId)?.title ??
       memorySignalsForNarrative(narrativeId)[0]?.body ??
       ''
-    const signals = await keepOnNarrative(
+    const loadedSignals = await keepOnNarrative(
       anchor,
       memorySignalsForNarrative(narrativeId),
       (ids) => memoryKeepNarrativeSignals(narrativeId, ids),
+    )
+    const { signals } = await collapseCopies(loadedSignals, (ids) =>
+      memoryKeepNarrativeSignals(narrativeId, ids),
     )
     const launch = launchId ? memoryLaunchById(launchId) : null
     const ticks = launch ? memoryTicksForLaunch(launch.id) : []
@@ -90,18 +95,18 @@ export async function getNarrativeOverlay(
 
   const anchor = String(narrative?.title ?? signals[0]?.body ?? '')
   const loaded = signals
-  signals = await keepOnNarrative(anchor, loaded, async (ids) => {
+  const onStory = await keepOnNarrative(anchor, loaded, async (ids) => {
     const keep = new Set(ids)
     const drop = loaded.filter((signal) => !keep.has(signal.id)).map((s) => s.id)
     if (!drop.length || drop.length > 40) return
-    const marks = drop.map(() => '?').join(', ')
-    await dbRun(
-      db,
-      `DELETE FROM narrative_signals
-       WHERE narrative_id = ? AND signal_id IN (${marks})`,
-      [narrativeId, ...drop],
-    )
+    await forgetSignalLinks(db, narrativeId, drop)
   })
+  const collapsed = await collapseCopies(onStory, async (ids) => {
+    const keep = new Set(ids)
+    const drop = onStory.filter((signal) => !keep.has(signal.id)).map((s) => s.id)
+    await forgetSignalLinks(db, narrativeId, drop)
+  })
+  signals = collapsed.signals
 
   let launch: Launch | null = null
   if (launchId) {
@@ -163,7 +168,7 @@ export async function getNarrativeOverlay(
     }))
   }
 
-  const related = await Promise.race([
+  const relatedRaw = await Promise.race([
     relatedFromDb(db, narrativeId, anchor).catch((err) => {
       console.error('[overlay] related lookup skipped', err)
       return [] as StoryLink[]
@@ -172,6 +177,10 @@ export async function getNarrativeOverlay(
       setTimeout(() => resolve([]), 2500)
     }),
   ])
+  const sourceKeys = new Set(signals.map((signal) => storyCopyKey(signal)))
+  const related = uniqueStories(relatedRaw).filter(
+    (link) => !sourceKeys.has(storyCopyKey(link)),
+  )
   const overlay = await buildNarrativeOverlay({
     signals,
     launch,
@@ -180,7 +189,13 @@ export async function getNarrativeOverlay(
     fetchLivePrice,
     related,
   })
-  overlay.spread = await scoreSpread(db, narrativeId, signals, related)
+  overlay.spread = await scoreSpread(
+    db,
+    narrativeId,
+    signals,
+    related,
+    collapsed.collapsed,
+  )
   return overlay
 }
 
@@ -196,6 +211,33 @@ function keepOnNarrative(
     )
   }
   return Promise.resolve(kept.length ? kept : signals)
+}
+
+async function collapseCopies(
+  signals: Signal[],
+  persist: (keepIds: string[]) => void | Promise<void>,
+): Promise<{ signals: Signal[]; collapsed: boolean }> {
+  const unique = uniqueStories(signals)
+  const collapsed = unique.length < signals.length
+  if (collapsed) await persist(unique.map((signal) => signal.id))
+  return { signals: unique, collapsed }
+}
+
+async function forgetSignalLinks(
+  db: NonNullable<Awaited<ReturnType<typeof getDb>>>,
+  narrativeId: string,
+  drop: string[],
+) {
+  for (let i = 0; i < drop.length; i += 40) {
+    const chunk = drop.slice(i, i + 40)
+    const marks = chunk.map(() => '?').join(', ')
+    await dbRun(
+      db,
+      `DELETE FROM narrative_signals
+       WHERE narrative_id = ? AND signal_id IN (${marks})`,
+      [narrativeId, ...chunk],
+    )
+  }
 }
 
 function relatedAnchor(title: string, signals: Signal[]): string {
@@ -275,8 +317,10 @@ async function scoreSpread(
   narrativeId: string,
   signals: Signal[],
   related: StoryLink[],
+  force = false,
 ): Promise<NarrativeOverlay['spread']> {
-  if (!related.length) return null
+  if (!signals.length) return null
+  if (!related.length && !force) return null
   const posts = [
     ...signals.map((signal) => ({
       id: signal.id,

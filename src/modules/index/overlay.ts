@@ -1,9 +1,14 @@
-import type { Launch, Signal, SignalSource } from '#/data/types'
+import type { Launch, SentimentBand, Signal, SignalSource } from '#/data/types'
+import { type GraphPost, graphPostsFrom } from '#/lib/sentiment'
+import {
+  type StoryLink,
+  sortStoryLinks,
+  storyCopyKey,
+  toStoryLink,
+  uniqueStories,
+} from '#/lib/storyLinks'
 import { isStubPrice } from '#/modules/chain/prices'
 import { isDemoLaunch } from '#/modules/index/demoLaunch'
-import { graphPostsFrom, type GraphPost } from '#/lib/sentiment'
-import type { SentimentBand } from '#/data/types'
-import { sortStoryLinks, toStoryLink, type StoryLink } from '#/lib/storyLinks'
 
 export type OverlayPoint = {
   /** unix ms */
@@ -211,10 +216,19 @@ export async function buildNarrativeOverlay(input: {
   fetchLivePrice?: boolean
   related?: StoryLink[]
 }): Promise<NarrativeOverlay> {
-  const { signals, launch, ticks, engagementTicks = [] } = input
+  const signals = uniqueStories(input.signals)
+  const launch = input.launch
+  const ticks = input.ticks
+  const keepIds = new Set(signals.map((s) => s.id))
+  const engagementTicks = (input.engagementTicks ?? []).filter(
+    (tick) => !tick.signalId || keepIds.has(tick.signalId),
+  )
   const sources = [...new Set(signals.map((s) => s.source))]
-  const storyLinks = sortStoryLinks(signals.map(toStoryLink)).slice(0, 20)
-  const relatedLinks = input.related ?? []
+  const sourceKeys = new Set(signals.map((s) => storyCopyKey(s)))
+  const storyLinks = sortStoryLinks(uniqueStories(signals.map(toStoryLink))).slice(0, 20)
+  const relatedLinks = uniqueStories(input.related ?? []).filter(
+    (link) => !sourceKeys.has(storyCopyKey(link)),
+  )
   const posts = [
     ...graphPostsFrom(signals),
     ...relatedLinks.map((link) => ({
