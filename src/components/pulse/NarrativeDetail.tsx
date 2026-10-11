@@ -5,6 +5,7 @@ import { useEffect, useState, useTransition } from 'react'
 import type { ReactNode } from 'react'
 import { RNought } from '#/components/brand/RNought'
 import { SourceBadge } from '#/components/feed/SourceBadge'
+import { NarrativeMark } from '#/components/pulse/NarrativeMark'
 import { PriceMentionsChart } from '#/components/pulse/PriceMentionsChart'
 import { BridgeGraph } from '#/components/pulse/BridgeGraph'
 import { StoryLinkList } from '#/components/pulse/StoryLinkList'
@@ -269,7 +270,13 @@ export function NarrativeDetail({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-5 flex items-start justify-between gap-4">
-          <div>
+          <div className="flex min-w-0 w-full items-start gap-3">
+            <NarrativeMark
+              kind={card.cover?.kind ?? 'news'}
+              src={card.cover?.src ?? null}
+              trend={card.trend ?? 'flat'}
+            />
+            <div className="min-w-0">
             <p className="label-xs mb-2 text-brand">Price vs virality</p>
             <h2
               id="narrative-detail-title"
@@ -298,7 +305,7 @@ export function NarrativeDetail({
               </p>
             ) : null}
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="ml-auto flex shrink-0 items-center gap-2">
             {onToggleWatch ? (
               <WatchHeart on={watched} onToggle={onToggleWatch} />
             ) : null}
@@ -312,6 +319,7 @@ export function NarrativeDetail({
             <X className="h-4 w-4" />
           </button>
           </div>
+        </div>
         </div>
 
         <div className="mb-4 flex flex-wrap gap-2 text-sm">

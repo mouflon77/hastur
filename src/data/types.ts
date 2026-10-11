@@ -15,6 +15,9 @@ export type NarrativeCover = {
   src: string | null
 }
 
+/** Latest check versus the one before it. */
+export type NarrativeTrend = 'up' | 'down' | 'flat'
+
 export type LaunchSocial = {
   type: string
   url: string
@@ -102,6 +105,8 @@ export type NarrativeCard = Narrative & {
   /** Per-source live vs sample (demo-*) provenance for Feed badges/filters. */
   source_meta: Array<{ source: BadgeSource; live: boolean }>
   cover: NarrativeCover
+/** Latest impression bucket versus the one before it on the narrative chart. */
+  trend: NarrativeTrend
 }
 
 export type CoinRow = Launch & {

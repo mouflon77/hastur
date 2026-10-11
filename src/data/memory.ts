@@ -603,6 +603,7 @@ export function memoryListPulse(): NarrativeCard[] {
         live: true,
       })),
       cover: coverFromSignals(linkedSignals),
+      trend: 'flat',
     })
   }
   return out

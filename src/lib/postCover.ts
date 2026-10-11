@@ -5,8 +5,8 @@ const YOUTUBE_ID = /^[\w-]{11}$/
 
 const DEFAULT_SRC: Record<PostKind, string> = {
   youtube: '/brand/defaults/youtube.svg',
-  x: '/brand/defaults/x.svg',
-  news: '/brand/defaults/news.svg',
+  x: '/brand/defaults/x.png',
+  news: '/brand/defaults/news.png',
   reddit: '/brand/defaults/reddit.png',
 }
 

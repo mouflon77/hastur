@@ -4,6 +4,7 @@ import { RNought } from '#/components/brand/RNought'
 import { LifecycleChip } from '#/components/pulse/LifecycleChip'
 import { ShareStory } from '#/components/pulse/ShareStory'
 import { WatchHeart } from '#/components/pulse/WatchHeart'
+import { NarrativeMark } from '#/components/pulse/NarrativeMark'
 import { SourceBadge } from '#/components/feed/SourceBadge'
 import { HASTUR_LAUNCH_DND } from '#/components/pulse/AdminCoinRail'
 import { loreTypeLabel, type LoreType } from '#/modules/index/lore'
@@ -149,12 +150,21 @@ export function FeedCard({
         ))}
       </div>
 
-      <h3 className="mt-3 text-lg font-semibold tracking-tight md:text-xl">
-        {narrative.title}
-      </h3>
-      <p className="mt-1.5 line-clamp-2 text-sm leading-relaxed text-muted-foreground">
-        {narrative.thesis}
-      </p>
+      <div className="mt-3 flex items-start gap-3">
+        <NarrativeMark
+          kind={narrative.cover?.kind ?? 'news'}
+          src={narrative.cover?.src ?? null}
+          trend={narrative.trend ?? 'flat'}
+        />
+        <div className="min-w-0 flex-1">
+          <h3 className="text-lg font-semibold tracking-tight md:text-xl">
+            {narrative.title}
+          </h3>
+          <p className="mt-1.5 line-clamp-2 text-sm leading-relaxed text-muted-foreground">
+            {narrative.thesis}
+          </p>
+        </div>
+      </div>
 
       {narrative.coin_hook ? (
         <p className="mt-2 text-sm">

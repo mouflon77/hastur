@@ -4,6 +4,7 @@ import { ChevronLeft, ChevronRight, Columns3 } from 'lucide-react'
 import { useEffect, useState, useTransition } from 'react'
 import { z } from 'zod'
 import { FeedCard } from '#/components/feed/FeedCard'
+import { SourceMark } from '#/components/feed/SourceMark'
 import { AdminCoinRail } from '#/components/pulse/AdminCoinRail'
 import { NarrativeBoard } from '#/components/pulse/NarrativeBoard'
 import { NarrativeDetail } from '#/components/pulse/NarrativeDetail'
@@ -482,7 +483,7 @@ function PulsePageView() {
                 id: 'youtube' as const,
                 label: 'YouTube',
                 count: counts.youtube,
-                active: 'border-cool/40 bg-cool/15 text-cool',
+                active: 'border-[#ff4d4d]/40 bg-[#ff4d4d]/15 text-[#ff4d4d]',
               },
             ] as const
           ).map((t) => (
@@ -491,18 +492,14 @@ function PulsePageView() {
               type="button"
               onClick={() => setSource(t.id)}
               className={cn(
-                'rounded-full border px-3 py-1 text-[11px] font-bold tracking-wide transition-colors',
+                'inline-flex items-center rounded-full border px-3 py-1 text-[11px] font-bold tracking-wide transition-colors',
                 source === t.id
                   ? t.active
                   : 'border-white/10 bg-black/25 text-muted-foreground hover:border-white/20 hover:text-foreground',
               )}
             >
-              {t.id === 'reddit' ? (
-                <img
-                  src="/brand/defaults/reddit.png"
-                  alt=""
-                  className="mr-1 inline h-3.5 w-3.5 rounded-full align-[-2px]"
-                />
+              {t.id !== 'all' ? (
+                <SourceMark source={t.id} className="mr-1.5 h-4 w-4" />
               ) : null}
               {t.label}
               <span className="ml-1.5 opacity-70">{t.count}</span>

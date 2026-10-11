@@ -4,8 +4,8 @@ import { VenueLogo } from '#/components/pulse/VenueLogo'
 import { launchDisplayName } from '#/modules/chain/enrich'
 import { isDemoLaunch } from '#/modules/index/demoLaunch'
 import { ageLabel } from '#/modules/ingest/trends'
-import type { Launch, NarrativeCard, PostKind } from '#/data/types'
-import { defaultCoverSrc } from '#/lib/postCover'
+import type { Launch, NarrativeCard } from '#/data/types'
+import { NarrativeMark } from '#/components/pulse/NarrativeMark'
 import {
   formatSentiment,
   FRINGE_TIP,
@@ -13,7 +13,6 @@ import {
   SIGNAL_TIP,
   VELOCITY_TIP,
 } from '#/lib/sentiment'
-import { SourceBadge } from '#/components/feed/SourceBadge'
 import { cn } from '#/lib/cn'
 
 export type NarrativeLane = 'early' | 'forming' | 'outbreak'
@@ -269,28 +268,6 @@ function MetricCapsule({
   )
 }
 
-function CoverImage({
-  kind,
-  src,
-  alt,
-}: {
-  kind: PostKind
-  src: string | null
-  alt: string
-}) {
-  const fallback = defaultCoverSrc(kind)
-  const [failed, setFailed] = useState(false)
-  const shown = !failed && src ? src : fallback
-  return (
-    <img
-      src={shown}
-      alt={alt}
-      className="h-12 w-12 shrink-0 rounded-lg bg-black/40 object-cover"
-      onError={() => setFailed(true)}
-    />
-  )
-}
-
 function BoardRow({
   narrative,
   onOpen,
@@ -340,10 +317,10 @@ function BoardRow({
       )}
     >
       <span className="flex w-full items-center gap-2.5">
-        <CoverImage
+        <NarrativeMark
           kind={narrative.cover?.kind ?? 'news'}
           src={narrative.cover?.src ?? null}
-          alt=""
+          trend={narrative.trend}
         />
         <span className="min-w-0 flex-1">
           <span className="flex items-baseline gap-1.5">
@@ -368,11 +345,6 @@ function BoardRow({
           </span>
           <span className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
             <span className="shrink-0 text-signal">{when}</span>
-            {narrative.source_meta?.some((meta) => meta.source === 'reddit') ? (
-              <span className="shrink-0">
-                <SourceBadge source="reddit" live />
-              </span>
-            ) : null}
             {launch ? <VenueLogo venue={launch.venue} size={12} /> : null}
             <span className="truncate">
               {display ? narrative.title : 'No matching coin yet'}

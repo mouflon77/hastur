@@ -16,12 +16,17 @@ import type {
   LifecycleSettings,
   Narrative,
   NarrativeCard,
+  NarrativeTrend,
   SignalSource,
 } from '#/data/types'
 import { coverFromSignals } from '#/lib/postCover'
 import { newShareCode } from '#/lib/shareCode'
 import { displayBadges } from '#/lib/reddit'
 import { fillMissingSentiment } from '#/modules/index/sentimentPass'
+import {
+  buildMentionSeries,
+  impressionDirection,
+} from '#/modules/index/overlay'
 import {
   hasLeftEarly,
   isNarrativeActive,
@@ -416,6 +421,76 @@ async function stampShareCodes(narratives: Narrative[]): Promise<void> {
   }
 }
 
+/** Direction of the impression line on the chart. One sample is no change. */
+async function loadNarrativeTrends(
+  db: NonNullable<Awaited<ReturnType<typeof getDb>>>,
+  narratives: Array<{ id: string; signalIds: string[] }>,
+  signals: Map<
+    string,
+    { id: string; engagement: number; occurred_at: string }
+  >,
+): Promise<Map<string, NarrativeTrend>> {
+  const signalIds = [
+    ...new Set(narratives.flatMap((n) => n.signalIds)),
+  ]
+  const since = new Date(Date.now() - 72 * 3600_000).toISOString()
+  const tickRows = signalIds.length
+    ? await dbAllInChunks<{
+        signal_id: string
+        engagement: number | string | null
+        observed_at: string
+      }>(
+        db,
+        (inSql) =>
+          `SELECT signal_id, engagement, observed_at
+           FROM signal_engagement_ticks
+           WHERE signal_id IN ${inSql}
+             AND observed_at >= ?`,
+        signalIds,
+        [since],
+      )
+    : []
+  const ticksBySignal = new Map<
+    string,
+    Array<{ t: number; engagement: number; signalId: string }>
+  >()
+  for (const row of tickRows) {
+    const id = String(row.signal_id)
+    const list = ticksBySignal.get(id) ?? []
+    list.push({
+      t: Date.parse(String(row.observed_at)),
+      engagement: Number(row.engagement) || 0,
+      signalId: id,
+    })
+    ticksBySignal.set(id, list)
+  }
+
+  const trends = new Map<string, NarrativeTrend>()
+  for (const narrative of narratives) {
+    const linked = narrative.signalIds
+      .map((id) => signals.get(id))
+      .filter((s): s is NonNullable<typeof s> => s != null)
+    const ticks = narrative.signalIds.flatMap(
+      (id) => ticksBySignal.get(id) ?? [],
+    )
+    const { points } = buildMentionSeries(
+      linked.map((s) => ({
+        id: s.id,
+        source: 'news',
+        source_id: s.id,
+        body: '',
+        url: null,
+        entities: [],
+        engagement: s.engagement,
+        occurred_at: s.occurred_at,
+      })),
+      ticks,
+    )
+    trends.set(narrative.id, impressionDirection(points))
+  }
+  return trends
+}
+
 async function hydrateNarrativeCards(
   narratives: Narrative[],
 ): Promise<NarrativeCard[]> {
@@ -453,10 +528,12 @@ async function hydrateNarrativeCards(
       source: string
       source_id: string
       url: string | null
+      engagement: number | string | null
+      occurred_at: string
     }>(
       db,
       (inSql) =>
-        `SELECT id, source, source_id, url FROM signals WHERE id IN ${inSql}`,
+        `SELECT id, source, source_id, url, engagement, occurred_at FROM signals WHERE id IN ${inSql}`,
       signalIds,
     )
   ).map((r) => ({
@@ -464,6 +541,8 @@ async function hydrateNarrativeCards(
     source: r.source as SignalSource,
     source_id: String(r.source_id),
     url: r.url == null ? null : String(r.url),
+    engagement: Number(r.engagement) || 0,
+    occurred_at: String(r.occurred_at ?? ''),
   }))
 
   const launches = (
@@ -494,6 +573,22 @@ async function hydrateNarrativeCards(
     if (list) list.push(entry)
     else linksByNarrative.set(row.narrative_id, [entry])
   }
+
+  const trends = await loadNarrativeTrends(
+    db,
+    narratives.map((n) => ({
+      id: n.id,
+      signalIds: (signalsByNarrative.get(n.id) ?? []).filter(
+        (id) => !isDemoSignalId(signalById.get(id)?.source_id ?? ''),
+      ),
+    })),
+    new Map(
+      signals.map((s) => [
+        s.id,
+        { id: s.id, engagement: s.engagement, occurred_at: s.occurred_at },
+      ]),
+    ),
+  )
 
   return narratives
     .map((n) => {
@@ -526,6 +621,7 @@ async function hydrateNarrativeCards(
           live: true,
         })),
         cover: coverFromSignals(liveLinked),
+        trend: trends.get(n.id) ?? 'flat',
       }
     })
     .filter((n): n is NarrativeCard => n != null)

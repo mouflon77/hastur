@@ -57,7 +57,8 @@ export type EngagementSample = {
  * Build virality series:
  * 1) engagement ticks from Refresh / 5m mention passes (best)
  * 2) else one point per signal at occurred_at (only if recent)
- * 3) if still a single point, synthesize a short rise over minutes→hours
+ * 3) if still a single point, hold that level so the chart can draw a line
+ *    without pretending the story climbed
  *
  * Bucket size adapts: 5m (<6h) → 1h (<72h) → 1d (≥72h)
  * Within a bucket: last sample per signal, then sum — so mass can peak and fall.
@@ -107,7 +108,7 @@ export function buildMentionSeries(
       }))
 
     if (points.length === 1) {
-      points = synthesizeRise(points[0]!, now)
+      points = holdLevel(points[0]!, now)
       return { points, source: 'synthetic' }
     }
     return { points, source: 'engagement_ticks' }
@@ -133,7 +134,7 @@ export function buildMentionSeries(
     .map(([t, mentions]) => ({ t, mentions, price_usd: null }))
 
   if (points.length === 1) {
-    points = synthesizeRise(points[0]!, now)
+    points = holdLevel(points[0]!, now)
     return { points, source: 'synthetic' }
   }
 
@@ -149,19 +150,25 @@ function bucketMs(spanMs: number) {
   return 24 * 3600_000 // 1 day
 }
 
-/** Short rise ending at `end`, over ~30–90 minutes — not multi-day. */
-function synthesizeRise(
-  end: OverlayPoint,
-  now: number,
-): OverlayPoint[] {
+/** One sample is a level, not a climb. Two points keep the chart drawable. */
+function holdLevel(end: OverlayPoint, now: number): OverlayPoint[] {
   const endT = Math.max(end.t, now)
   const startT = endT - 45 * 60_000
-  const midT = endT - 15 * 60_000
   return [
-    { t: startT, mentions: Math.max(1, end.mentions * 0.12), price_usd: null },
-    { t: midT, mentions: Math.max(1, end.mentions * 0.55), price_usd: null },
+    { t: startT, mentions: end.mentions, price_usd: null },
     { t: endT, mentions: end.mentions, price_usd: null },
   ]
+}
+
+/** Last two real impression buckets. A single sample is no change. */
+export function impressionDirection(
+  points: OverlayPoint[],
+): 'up' | 'down' | 'flat' {
+  if (points.length < 2) return 'flat'
+  const last = points[points.length - 1]!.mentions
+  const prev = points[points.length - 2]!.mentions
+  if (last === prev) return 'flat'
+  return last > prev ? 'up' : 'down'
 }
 
 export function mergeOverlaySeries(
