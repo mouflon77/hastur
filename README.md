@@ -93,7 +93,7 @@ npx wrangler secret put RAPIDAPI_KEY
 # optional:
 # npx wrangler secret put XAI_MODEL
 # npx wrangler secret put RAPIDAPI_TIKTOK_HOSTS
-# npx wrangler secret put GEMINI_MODEL
+# npx wrangler secret put GEMINI_MODEL   # default gemini-3.5-flash-lite
 npx wrangler secret put SUPER_ADMIN_EMAIL
 npx wrangler secret put ADMIN_PASSWORD
 # npx wrangler secret put ADMIN_SESSION_SECRET

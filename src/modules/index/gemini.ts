@@ -11,7 +11,7 @@ export function getGeminiKey(): string | null {
 }
 
 export function getGeminiModel(): string {
-  return process.env.GEMINI_MODEL?.trim() || 'gemini-3.8-flash'
+  return process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite'
 }
 
 export type GeminiStatus = {
@@ -87,6 +87,8 @@ export async function geminiGenerate(
       generationConfig: {
         temperature: opts?.temperature ?? 0.2,
         maxOutputTokens: opts?.maxOutputTokens ?? 1024,
+        // Match calls are short JSON. Thinking tokens are billed as output.
+        thinkingConfig: { thinkingLevel: 'minimal' },
         ...(opts?.json !== false
           ? { responseMimeType: 'application/json' }
           : {}),
