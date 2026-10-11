@@ -148,8 +148,10 @@ function PulsePageView() {
   const attachLaunch = useServerFn(attachNarrativeLaunchFn)
   const [pending, start] = useTransition()
   const [layout, setLayout] = useState<'feed' | 'board'>(() => {
-    if (!data.signedIn || typeof localStorage === 'undefined') return 'feed'
-    return localStorage.getItem(LAYOUT_KEY) === 'board' ? 'board' : 'feed'
+    if (typeof localStorage === 'undefined') return 'board'
+    const saved = localStorage.getItem(LAYOUT_KEY)
+    if (saved === 'feed' || saved === 'board') return saved
+    return 'board'
   })
   const [laneNarratives, setLaneNarratives] = useState<NarrativeCard[]>([])
   const [lanesLoading, setLanesLoading] = useState(false)
