@@ -7,40 +7,47 @@
  *   * /2  coins
  *   3,13,… scores
  */
-import handler from '@tanstack/react-start/server-entry'
-import { setDbOverride } from '#/data/db'
-import { runAgent } from '#/modules/agents'
-import { GROK_ENABLED, type AgentId } from '#/modules/agents/types'
+import handler from "@tanstack/react-start/server-entry";
+import { setDbOverride } from "#/data/db";
+import { runAgent } from "#/modules/agents";
+import { type AgentId, GROK_ENABLED } from "#/modules/agents/types";
+import {
+	deliverLaunchNotices,
+	deliverScoreNotices,
+} from "#/server/notices.server";
 
 type WorkerEnv = Env & {
-  DB?: D1Database
-}
+	DB?: D1Database;
+};
 
-type ScheduledController = { cron: string; scheduledTime?: number }
+type ScheduledController = { cron: string; scheduledTime?: number };
 
 const ENV_KEYS = [
-  'APP_NAME',
-  'ALCHEMY_API_KEY',
-  'GEMINI_API_KEY',
-  'GEMINI_MODEL',
-  'X_BEARER_TOKEN',
-  'YOUTUBE_API_KEY',
-  'XAI_API_KEY',
-  'XAI_MODEL',
-  'RAPIDAPI_KEY',
-  'RAPIDAPI_TIKTOK_HOSTS',
-  'RAPIDAPI_TIKTOK_HOST',
-  'RAPIDAPI_TIKTOK_SKIP',
-  'SUPER_ADMIN_EMAIL',
-  'ADMIN_PASSWORD',
-  'ADMIN_SESSION_SECRET',
-  'RESEND_API_KEY',
-  'RESEND_FROM',
-] as const
+	"APP_NAME",
+	"ALCHEMY_API_KEY",
+	"GEMINI_API_KEY",
+	"GEMINI_MODEL",
+	"X_BEARER_TOKEN",
+	"YOUTUBE_API_KEY",
+	"XAI_API_KEY",
+	"XAI_MODEL",
+	"RAPIDAPI_KEY",
+	"RAPIDAPI_TIKTOK_HOSTS",
+	"RAPIDAPI_TIKTOK_HOST",
+	"RAPIDAPI_TIKTOK_SKIP",
+	"SUPER_ADMIN_EMAIL",
+	"ADMIN_PASSWORD",
+	"ADMIN_SESSION_SECRET",
+	"RESEND_API_KEY",
+	"RESEND_FROM",
+	"VAPID_PUBLIC_KEY",
+	"VAPID_PRIVATE_KEY",
+	"VAPID_SUBJECT",
+] as const;
 
-const POSTS_CRON = '*/5 * * * *'
-const COINS_CRON = '*/2 * * * *'
-const SCORES_CRON = '3,13,23,33,43,53 * * * *'
+const POSTS_CRON = "*/5 * * * *";
+const COINS_CRON = "*/2 * * * *";
+const SCORES_CRON = "3,13,23,33,43,53 * * * *";
 
 /**
  * Posts trigger, every 5 minutes.
@@ -48,76 +55,92 @@ const SCORES_CRON = '3,13,23,33,43,53 * * * *'
  * YouTube joins every other run. X joins once an hour. Neither replaces news.
  */
 export function agentsForPosts(nowMs = Date.now()): AgentId[] {
-  const epoch5 = Math.floor(nowMs / (5 * 60_000))
-  const agents: AgentId[] = ['news']
-  if (GROK_ENABLED && epoch5 % 36 === 0) agents.push('grok')
-  if (epoch5 % 12 === 0) agents.push('x')
-  else if (epoch5 % 2 === 1) agents.push('youtube')
-  return agents
+	const epoch5 = Math.floor(nowMs / (5 * 60_000));
+	const agents: AgentId[] = ["news"];
+	if (GROK_ENABLED && epoch5 % 36 === 0) agents.push("grok");
+	if (epoch5 % 12 === 0) agents.push("x");
+	else if (epoch5 % 2 === 1) agents.push("youtube");
+	return agents;
 }
 
 export function agentsForCron(cron: string, nowMs = Date.now()): AgentId[] {
-  if (cron === COINS_CRON) return ['chain']
-  if (cron === SCORES_CRON) return ['score']
-  if (cron === POSTS_CRON) return agentsForPosts(nowMs)
-  return agentsForPosts(nowMs)
+	if (cron === COINS_CRON) return ["chain"];
+	if (cron === SCORES_CRON) return ["score"];
+	if (cron === POSTS_CRON) return agentsForPosts(nowMs);
+	return agentsForPosts(nowMs);
 }
 
 function applyWorkerEnv(env: WorkerEnv) {
-  if (env.DB) setDbOverride(env.DB)
+	if (env.DB) setDbOverride(env.DB);
 
-  try {
-    for (const key of ENV_KEYS) {
-      const v = (env as unknown as Record<string, unknown>)[key]
-      if (typeof v === 'string' && v.length > 0) {
-        process.env[key] = v
-      }
-    }
-  } catch {
-    /* process may be unavailable */
-  }
+	try {
+		for (const key of ENV_KEYS) {
+			const v = (env as unknown as Record<string, unknown>)[key];
+			if (typeof v === "string" && v.length > 0) {
+				process.env[key] = v;
+			}
+		}
+	} catch {
+		/* process may be unavailable */
+	}
 }
 
 export default {
-  fetch(
-    request: Request,
-    env: WorkerEnv,
-    _ctx: ExecutionContext,
-  ): Response | Promise<Response> {
-    applyWorkerEnv(env)
-    return handler.fetch(request)
-  },
+	fetch(
+		request: Request,
+		env: WorkerEnv,
+		_ctx: ExecutionContext,
+	): Response | Promise<Response> {
+		applyWorkerEnv(env);
+		return handler.fetch(request);
+	},
 
-  async scheduled(
-    controller: ScheduledController,
-    env: WorkerEnv,
-    ctx: { waitUntil: (p: Promise<unknown>) => void },
-  ) {
-    applyWorkerEnv(env)
+	async scheduled(
+		controller: ScheduledController,
+		env: WorkerEnv,
+		ctx: { waitUntil: (p: Promise<unknown>) => void },
+	) {
+		applyWorkerEnv(env);
 
-    const when =
-      typeof controller.scheduledTime === 'number'
-        ? controller.scheduledTime
-        : Date.now()
-    const agents = agentsForCron(controller.cron, when)
+		const when =
+			typeof controller.scheduledTime === "number"
+				? controller.scheduledTime
+				: Date.now();
+		const agents = agentsForCron(controller.cron, when);
 
-    const job = (async () => {
-      for (const agent of agents) {
-        try {
-          const r = await runAgent(agent, 'cron')
-          console.log(
-            `[cron:${agent}]`,
-            `ok=${r.ok} fetched=${r.fetched} saved=${r.saved} narratives=${r.narratives}`,
-            r.error ?? '',
-          )
-        } catch (e) {
-          console.error('[cron] failed', agent, e)
-          throw e
-        }
-      }
-    })()
+		const job = (async () => {
+			for (const agent of agents) {
+				try {
+					const r = await runAgent(agent, "cron");
+					console.log(
+						`[cron:${agent}]`,
+						`ok=${r.ok} fetched=${r.fetched} saved=${r.saved} narratives=${r.narratives}`,
+						r.error ?? "",
+					);
+				} catch (e) {
+					console.error("[cron] failed", agent, e);
+					throw e;
+				}
+			}
+			if (controller.cron === SCORES_CRON) {
+				try {
+					const sent = await deliverScoreNotices();
+					if (sent) console.log("[cron:notices] stories", sent);
+				} catch (e) {
+					console.error("[cron:notices] stories failed", e);
+				}
+			}
+			if (controller.cron === COINS_CRON) {
+				try {
+					const sent = await deliverLaunchNotices();
+					if (sent) console.log("[cron:notices] launches", sent);
+				} catch (e) {
+					console.error("[cron:notices] launches failed", e);
+				}
+			}
+		})();
 
-    ctx.waitUntil(job)
-    await job
-  },
-}
+		ctx.waitUntil(job);
+		await job;
+	},
+};

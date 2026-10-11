@@ -7,6 +7,9 @@ compatibility_flags = ["nodejs_compat", "nodejs_compat_populate_process_env"]
 APP_NAME = "hastur"
 # Verified Resend sender. The API key stays a Worker secret, not a var.
 RESEND_FROM = "info@frontiertechhub.com"
+# Public half of the Web Push key. The private half is the VAPID_PRIVATE_KEY secret.
+VAPID_PUBLIC_KEY = "BEtRu3_DsvKBkF6HN5C8YcS2cadrt7tjIFdHzkoyDWwSx-pzcKrASOuPoBpJAbdxmSUZa2_nWddeQnHDPxlRVAI"
+VAPID_SUBJECT = "mailto:info@frontiertechhub.com"
 
 # D1 — create once, then paste database_id here (see README → Cloudflare setup)
 [[d1_databases]]

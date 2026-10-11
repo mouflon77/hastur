@@ -1,682 +1,692 @@
-import { createFileRoute, redirect, useNavigate } from '@tanstack/react-router'
-import { useServerFn } from '@tanstack/react-start'
-import { ChevronLeft, ChevronRight, Columns3 } from 'lucide-react'
-import { useEffect, useState, useTransition } from 'react'
-import { z } from 'zod'
-import { FeedCard } from '#/components/feed/FeedCard'
-import { SourceMark } from '#/components/feed/SourceMark'
-import { AdminCoinRail } from '#/components/pulse/AdminCoinRail'
-import { NarrativeBoard } from '#/components/pulse/NarrativeBoard'
-import { NarrativeDetail } from '#/components/pulse/NarrativeDetail'
-import { AppShell } from '#/components/shell/AppShell'
-import { needsProfileHandle } from '#/lib/profileName'
-import { getAdminSessionFn } from '#/server/auth'
-import {
-  attachNarrativeLaunchFn,
-  getCoinsFn,
-  getPulseFn,
-  getWatchedFn,
-} from '#/server/pulse'
-import { COOKIE_CHOICE_EVENT } from '#/components/shell/CookieNotice'
-import {
-  readCookieChoice,
-  readWatchIds,
-  toggleWatchId,
-  writeWatchIds,
-  type CookieChoice,
-} from '#/lib/watchlist'
-import { refreshIndexFn } from '#/server/refresh'
-import type { CoinRow, NarrativeCard } from '#/data/types'
+import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
+import { useServerFn } from "@tanstack/react-start";
+import { ChevronLeft, ChevronRight, Columns3 } from "lucide-react";
+import { useEffect, useState, useTransition } from "react";
+import { z } from "zod";
+import { FeedCard } from "#/components/feed/FeedCard";
+import { SourceMark } from "#/components/feed/SourceMark";
+import { AdminCoinRail } from "#/components/pulse/AdminCoinRail";
+import { NarrativeBoard } from "#/components/pulse/NarrativeBoard";
+import { NarrativeDetail } from "#/components/pulse/NarrativeDetail";
+import { AppShell } from "#/components/shell/AppShell";
+import { COOKIE_CHOICE_EVENT } from "#/components/shell/CookieNotice";
 import type {
-  PulsePage,
-  PulseSourceCounts,
-  PulseSourceFilter,
-  PulseView,
-  PulseViewCounts,
-} from '#/data/queries/pulse'
-import { cn } from '#/lib/cn'
+	PulsePage,
+	PulseSourceCounts,
+	PulseSourceFilter,
+	PulseView,
+	PulseViewCounts,
+} from "#/data/queries/pulse";
+import type { CoinRow, NarrativeCard } from "#/data/types";
+import { cn } from "#/lib/cn";
+import { needsProfileHandle } from "#/lib/profileName";
+import { redirectUnlessTerms } from "#/lib/terms";
+import {
+	type CookieChoice,
+	readCookieChoice,
+	readWatchIds,
+	toggleWatchId,
+	writeWatchIds,
+} from "#/lib/watchlist";
+import { getAdminSessionFn } from "#/server/auth";
+import { syncWatchesFn } from "#/server/notices";
+import {
+	attachNarrativeLaunchFn,
+	getCoinsFn,
+	getPulseFn,
+	getWatchedFn,
+} from "#/server/pulse";
+import { refreshIndexFn } from "#/server/refresh";
 
-type SourceFilter = PulseSourceFilter
+type SourceFilter = PulseSourceFilter;
 
-const PAGE_SIZE = 50
-const BOARD_RELOAD_MS = 90_000
-const LAYOUT_KEY = 'hastur-pulse-layout'
+const PAGE_SIZE = 50;
+const BOARD_RELOAD_MS = 90_000;
+const LAYOUT_KEY = "hastur-pulse-layout";
 
 function mergeNarratives(...groups: NarrativeCard[][]): NarrativeCard[] {
-  const byId = new Map<string, NarrativeCard>()
-  for (const group of groups) {
-    for (const narrative of group) byId.set(narrative.id, narrative)
-  }
-  return [...byId.values()]
+	const byId = new Map<string, NarrativeCard>();
+	for (const group of groups) {
+		for (const narrative of group) byId.set(narrative.id, narrative);
+	}
+	return [...byId.values()];
 }
 
 const EMPTY_COUNTS: PulseSourceCounts = {
-  all: 0,
-  news: 0,
-  reddit: 0,
-  x: 0,
-  youtube: 0,
-}
+	all: 0,
+	news: 0,
+	reddit: 0,
+	x: 0,
+	youtube: 0,
+};
 const EMPTY_VIEWS: PulseViewCounts = {
-  latest: 0,
-  updated: 0,
-  highest: 0,
-  archived: 0,
-}
+	latest: 0,
+	updated: 0,
+	highest: 0,
+	archived: 0,
+};
 
 const pulseSearchSchema = z.object({
-  page: z.number().int().min(1).default(1).catch(1),
-  source: z
-    .enum(['all', 'news', 'reddit', 'x', 'youtube'])
-    .default('all')
-    .catch('all'),
-  view: z
-    .enum(['latest', 'updated', 'highest', 'archived', 'watching'])
-    .default('latest')
-    .catch('latest'),
-})
+	page: z.number().int().min(1).default(1).catch(1),
+	source: z
+		.enum(["all", "news", "reddit", "x", "youtube"])
+		.default("all")
+		.catch("all"),
+	view: z
+		.enum(["latest", "updated", "highest", "archived", "watching"])
+		.default("latest")
+		.catch("latest"),
+});
 
-export const Route = createFileRoute('/pulse')({
-  validateSearch: pulseSearchSchema,
-  // Document request stays a shell. The board loads after paint so a
-  // full refresh cannot trip Cloudflare Error 1102 while rendering HTML.
-  ssr: false,
-  loader: async () => {
-    let session: Awaited<ReturnType<typeof getAdminSessionFn>> = null
-    try {
-      session = await getAdminSessionFn()
-    } catch {
-      throw redirect({ to: '/' })
-    }
-    if (!session) throw redirect({ to: '/' })
-    if (needsProfileHandle(session)) {
-      throw redirect({ to: '/login' })
-    }
-    if (!session.onboarded) {
-      throw redirect({ to: '/onboarding' })
-    }
-    const role = session.role
-    return {
-      role,
-      isAdmin: role === 'super' || role === 'admin',
-      signedIn: true as const,
-    }
-  },
-  head: () => ({
-    meta: [
-      { title: 'Pulse · hastur' },
-      {
-        name: 'description',
-        content: 'Live lore — Signal, Fringe, Velocity, and R₀.',
-      },
-    ],
-  }),
-  component: PulsePageView,
-})
+export const Route = createFileRoute("/pulse")({
+	validateSearch: pulseSearchSchema,
+	// Document request stays a shell. The board loads after paint so a
+	// full refresh cannot trip Cloudflare Error 1102 while rendering HTML.
+	ssr: false,
+	loader: async () => {
+		let session: Awaited<ReturnType<typeof getAdminSessionFn>> = null;
+		try {
+			session = await getAdminSessionFn();
+		} catch {
+			throw redirect({ to: "/" });
+		}
+		if (!session) throw redirect({ to: "/" });
+		if (needsProfileHandle(session)) {
+			throw redirect({ to: "/login" });
+		}
+		redirectUnlessTerms(session);
+		if (!session.onboarded) {
+			throw redirect({ to: "/onboarding" });
+		}
+		const role = session.role;
+		return {
+			role,
+			isAdmin: role === "super" || role === "admin",
+			signedIn: true as const,
+		};
+	},
+	head: () => ({
+		meta: [
+			{ title: "Pulse · hastur" },
+			{
+				name: "description",
+				content: "Live lore — Signal, Fringe, Velocity, and R₀.",
+			},
+		],
+	}),
+	component: PulsePageView,
+});
 
 function emptyBoard(view: PulseView): PulsePage {
-  return {
-    narratives: [],
-    total: 0,
-    page: 1,
-    pageSize: PAGE_SIZE,
-    counts: EMPTY_COUNTS,
-    viewCounts: EMPTY_VIEWS,
-    view,
-  }
+	return {
+		narratives: [],
+		total: 0,
+		page: 1,
+		pageSize: PAGE_SIZE,
+		counts: EMPTY_COUNTS,
+		viewCounts: EMPTY_VIEWS,
+		view,
+	};
 }
 
 function PulsePageView() {
-  const data = Route.useLoaderData()
-  const { page, source, view } = Route.useSearch()
-  const navigate = useNavigate({ from: '/pulse' })
-  const [board, setBoard] = useState<PulsePage>(() => emptyBoard(view))
-  const [coins, setCoins] = useState<CoinRow[]>([])
-  const [isAdmin] = useState(data.isAdmin)
-  const [signedIn] = useState(data.signedIn)
-  const [selectedId, setSelectedId] = useState<string | null>(null)
-  /** Keeps the open story on screen after it leaves the Watching shelf. */
-  const [opened, setOpened] = useState<NarrativeCard | null>(null)
-  const [matchMsg, setMatchMsg] = useState<string | null>(null)
-  const [loadError, setLoadError] = useState<string | null>(null)
-  const [loadingBoard, setLoadingBoard] = useState(true)
-  const [watchIds, setWatchIds] = useState<string[]>([])
-  const [cookieChoice, setCookieChoice] = useState<CookieChoice>('unknown')
-  const refresh = useServerFn(refreshIndexFn)
-  const reloadPulse = useServerFn(getPulseFn)
-  const loadWatched = useServerFn(getWatchedFn)
-  const reloadCoins = useServerFn(getCoinsFn)
-  const attachLaunch = useServerFn(attachNarrativeLaunchFn)
-  const [pending, start] = useTransition()
-  const [layout, setLayout] = useState<'feed' | 'board'>(() => {
-    if (typeof localStorage === 'undefined') return 'board'
-    const saved = localStorage.getItem(LAYOUT_KEY)
-    if (saved === 'feed' || saved === 'board') return saved
-    return 'board'
-  })
-  const [laneNarratives, setLaneNarratives] = useState<NarrativeCard[]>([])
-  const [lanesLoading, setLanesLoading] = useState(false)
+	const data = Route.useLoaderData();
+	const { page, source, view } = Route.useSearch();
+	const navigate = useNavigate({ from: "/pulse" });
+	const [board, setBoard] = useState<PulsePage>(() => emptyBoard(view));
+	const [coins, setCoins] = useState<CoinRow[]>([]);
+	const [isAdmin] = useState(data.isAdmin);
+	const [signedIn] = useState(data.signedIn);
+	const [selectedId, setSelectedId] = useState<string | null>(null);
+	/** Keeps the open story on screen after it leaves the Watching shelf. */
+	const [opened, setOpened] = useState<NarrativeCard | null>(null);
+	const [matchMsg, setMatchMsg] = useState<string | null>(null);
+	const [loadError, setLoadError] = useState<string | null>(null);
+	const [loadingBoard, setLoadingBoard] = useState(true);
+	const [watchIds, setWatchIds] = useState<string[]>([]);
+	const [cookieChoice, setCookieChoice] = useState<CookieChoice>("unknown");
+	const refresh = useServerFn(refreshIndexFn);
+	const reloadPulse = useServerFn(getPulseFn);
+	const loadWatched = useServerFn(getWatchedFn);
+	const reloadCoins = useServerFn(getCoinsFn);
+	const attachLaunch = useServerFn(attachNarrativeLaunchFn);
+	const syncWatches = useServerFn(syncWatchesFn);
+	const [pending, start] = useTransition();
+	const [layout, setLayout] = useState<"feed" | "board">(() => {
+		if (typeof localStorage === "undefined") return "board";
+		const saved = localStorage.getItem(LAYOUT_KEY);
+		if (saved === "feed" || saved === "board") return saved;
+		return "board";
+	});
+	const [laneNarratives, setLaneNarratives] = useState<NarrativeCard[]>([]);
+	const [lanesLoading, setLanesLoading] = useState(false);
 
-  async function reloadAll(opts?: {
-    page?: number
-    source?: SourceFilter
-    view?: PulseView
-  }) {
-    const nextView = opts?.view ?? view
-    if (nextView === 'watching') {
-      const narratives = watchIds.length
-        ? await loadWatched({ data: { ids: watchIds } })
-        : []
-      setBoard((prev) => ({
-        ...prev,
-        narratives,
-        total: narratives.length,
-        page: 1,
-        pageSize: PAGE_SIZE,
-        view: 'watching',
-      }))
-      setLoadError(null)
-      return
-    }
-    const next = await reloadPulse({
-      data: {
-        page: opts?.page ?? page,
-        pageSize: PAGE_SIZE,
-        source: opts?.source ?? source,
-        view: nextView,
-      },
-    })
-    setBoard(next)
-    setLoadError(null)
-    if (signedIn) {
-      try {
-        setCoins(await reloadCoins())
-      } catch {
-        /* coins are optional; the board still stands */
-      }
-    }
-    return next
-  }
+	async function reloadAll(opts?: {
+		page?: number;
+		source?: SourceFilter;
+		view?: PulseView;
+	}) {
+		const nextView = opts?.view ?? view;
+		if (nextView === "watching") {
+			const narratives = watchIds.length
+				? await loadWatched({ data: { ids: watchIds } })
+				: [];
+			setBoard((prev) => ({
+				...prev,
+				narratives,
+				total: narratives.length,
+				page: 1,
+				pageSize: PAGE_SIZE,
+				view: "watching",
+			}));
+			setLoadError(null);
+			return;
+		}
+		const next = await reloadPulse({
+			data: {
+				page: opts?.page ?? page,
+				pageSize: PAGE_SIZE,
+				source: opts?.source ?? source,
+				view: nextView,
+			},
+		});
+		setBoard(next);
+		setLoadError(null);
+		if (signedIn) {
+			try {
+				setCoins(await reloadCoins());
+			} catch {
+				/* coins are optional; the board still stands */
+			}
+		}
+		return next;
+	}
 
-  async function reloadLanes(nextSource?: SourceFilter) {
-    const src = nextSource ?? source
-    if (view === 'watching') return
-    const [latest, updated] = await Promise.all([
-      reloadPulse({
-        data: { page: 1, pageSize: PAGE_SIZE, source: src, view: 'latest' },
-      }),
-      reloadPulse({
-        data: { page: 1, pageSize: PAGE_SIZE, source: src, view: 'updated' },
-      }),
-    ])
-    setLaneNarratives(mergeNarratives(latest.narratives, updated.narratives))
-  }
+	async function reloadLanes(nextSource?: SourceFilter) {
+		const src = nextSource ?? source;
+		if (view === "watching") return;
+		const [latest, updated] = await Promise.all([
+			reloadPulse({
+				data: { page: 1, pageSize: PAGE_SIZE, source: src, view: "latest" },
+			}),
+			reloadPulse({
+				data: { page: 1, pageSize: PAGE_SIZE, source: src, view: "updated" },
+			}),
+		]);
+		setLaneNarratives(mergeNarratives(latest.narratives, updated.narratives));
+	}
 
-  const narratives = board.narratives
-  const counts: PulseSourceCounts = board.counts
-  const viewCounts: PulseViewCounts = board.viewCounts
-  const totalPages = Math.max(1, Math.ceil(board.total / board.pageSize))
-  const canPrev = page > 1
-  const canNext = page < totalPages
+	const narratives = board.narratives;
+	const counts: PulseSourceCounts = board.counts;
+	const viewCounts: PulseViewCounts = board.viewCounts;
+	const totalPages = Math.max(1, Math.ceil(board.total / board.pageSize));
+	const canPrev = page > 1;
+	const canNext = page < totalPages;
 
-  const selected =
-    narratives.find((n) => n.id === selectedId) ??
-    (opened?.id === selectedId ? opened : null)
+	const selected =
+		narratives.find((n) => n.id === selectedId) ??
+		(opened?.id === selectedId ? opened : null);
 
-  useEffect(() => {
-    let cancelled = false
-    setLoadingBoard(true)
-    setLoadError(null)
-    reloadAll()
-      .catch((e) => {
-        if (cancelled) return
-        console.error('[pulse] board load failed', e)
-        setLoadError('Pulse is busy on Cloudflare. Wait a moment and try again.')
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingBoard(false)
-      })
-    return () => {
-      cancelled = true
-    }
-    // reloadAll closes over the current search params and watch list.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, source, view, view === 'watching' ? watchIds.join(',') : ''])
+	useEffect(() => {
+		let cancelled = false;
+		setLoadingBoard(true);
+		setLoadError(null);
+		reloadAll()
+			.catch((e) => {
+				if (cancelled) return;
+				console.error("[pulse] board load failed", e);
+				setLoadError(
+					"Pulse is busy on Cloudflare. Wait a moment and try again.",
+				);
+			})
+			.finally(() => {
+				if (!cancelled) setLoadingBoard(false);
+			});
+		return () => {
+			cancelled = true;
+		};
+		// reloadAll closes over the current search params and watch list.
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [page, source, view, view === "watching" ? watchIds.join(",") : ""]);
 
-  useEffect(() => {
-    const choice = readCookieChoice()
-    setCookieChoice(choice)
-    if (choice === 'yes') setWatchIds(readWatchIds())
-    const onChoice = () => {
-      const next = readCookieChoice()
-      setCookieChoice(next)
-      if (next === 'yes') {
-        setWatchIds((ids) => {
-          writeWatchIds(ids)
-          return ids
-        })
-      }
-      if (next === 'no') setWatchIds([])
-    }
-    window.addEventListener(COOKIE_CHOICE_EVENT, onChoice)
-    return () => window.removeEventListener(COOKIE_CHOICE_EVENT, onChoice)
-  }, [])
+	useEffect(() => {
+		const choice = readCookieChoice();
+		setCookieChoice(choice);
+		if (choice === "yes") setWatchIds(readWatchIds());
+		const onChoice = () => {
+			const next = readCookieChoice();
+			setCookieChoice(next);
+			if (next === "yes") {
+				setWatchIds((ids) => {
+					writeWatchIds(ids);
+					return ids;
+				});
+			}
+			if (next === "no") setWatchIds([]);
+		};
+		window.addEventListener(COOKIE_CHOICE_EVENT, onChoice);
+		return () => window.removeEventListener(COOKIE_CHOICE_EVENT, onChoice);
+	}, []);
 
-  function toggleWatch(id: string) {
-    setWatchIds((prev) => {
-      const next = toggleWatchId(prev, id)
-      if (cookieChoice === 'yes' || readCookieChoice() === 'yes') {
-        writeWatchIds(next)
-      }
-      return next
-    })
-  }
+	useEffect(() => {
+		if (!signedIn || cookieChoice === "unknown") return;
+		const ids = cookieChoice === "yes" ? watchIds : [];
+		syncWatches({ data: { ids } }).catch(() => {
+			/* the cookie remains the local watch list */
+		});
+	}, [signedIn, cookieChoice, watchIds, syncWatches]);
 
-  useEffect(() => {
-    if (!signedIn || layout !== 'board' || view === 'watching') return
-    let cancelled = false
-    setLanesLoading(true)
-    reloadLanes()
-      .catch((e) => {
-        if (cancelled) return
-        console.error('[pulse] dashboard load failed', e)
-        setLoadError('Pulse is busy on Cloudflare. Wait a moment and try again.')
-      })
-      .finally(() => {
-        if (!cancelled) setLanesLoading(false)
-      })
-    return () => {
-      cancelled = true
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signedIn, layout, source, view])
+	function toggleWatch(id: string) {
+		setWatchIds((prev) => {
+			const next = toggleWatchId(prev, id);
+			if (cookieChoice === "yes" || readCookieChoice() === "yes") {
+				writeWatchIds(next);
+			}
+			return next;
+		});
+	}
 
-  useEffect(() => {
-    const id = window.setInterval(() => {
-      if (document.visibilityState === 'hidden') return
-      reloadAll().catch(() => {
-        /* cron keeps ingesting; the next reload can pick it up */
-      })
-      if (signedIn && layout === 'board' && view !== 'watching') {
-        reloadLanes().catch(() => {
-          /* next tick */
-        })
-      }
-    }, BOARD_RELOAD_MS)
-    return () => window.clearInterval(id)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, source, view, signedIn, layout])
+	useEffect(() => {
+		if (!signedIn || layout !== "board" || view === "watching") return;
+		let cancelled = false;
+		setLanesLoading(true);
+		reloadLanes()
+			.catch((e) => {
+				if (cancelled) return;
+				console.error("[pulse] dashboard load failed", e);
+				setLoadError(
+					"Pulse is busy on Cloudflare. Wait a moment and try again.",
+				);
+			})
+			.finally(() => {
+				if (!cancelled) setLanesLoading(false);
+			});
+		return () => {
+			cancelled = true;
+		};
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [signedIn, layout, source, view]);
 
-  useEffect(() => {
-    if (!selectedId) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSelectedId(null)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [selectedId])
+	useEffect(() => {
+		const id = window.setInterval(() => {
+			if (document.visibilityState === "hidden") return;
+			reloadAll().catch(() => {
+				/* cron keeps ingesting; the next reload can pick it up */
+			});
+			if (signedIn && layout === "board" && view !== "watching") {
+				reloadLanes().catch(() => {
+					/* next tick */
+				});
+			}
+		}, BOARD_RELOAD_MS);
+		return () => window.clearInterval(id);
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [page, source, view, signedIn, layout]);
 
-  function setView(next: PulseView) {
-    navigate({
-      search: (prev) => ({ ...prev, view: next, page: 1 }),
-    })
-  }
+	useEffect(() => {
+		if (!selectedId) return;
+		const onKey = (e: KeyboardEvent) => {
+			if (e.key === "Escape") setSelectedId(null);
+		};
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
+	}, [selectedId]);
 
-  function setSource(next: SourceFilter) {
-    navigate({
-      search: (prev) => ({ ...prev, source: next, page: 1 }),
-    })
-  }
+	function setView(next: PulseView) {
+		navigate({
+			search: (prev) => ({ ...prev, view: next, page: 1 }),
+		});
+	}
 
-  function setPage(next: number) {
-    navigate({
-      search: (prev) => ({ ...prev, page: next }),
-    })
-    window.scrollTo({ top: 0, behavior: 'smooth' })
-  }
+	function setSource(next: SourceFilter) {
+		navigate({
+			search: (prev) => ({ ...prev, source: next, page: 1 }),
+		});
+	}
 
-  function onRefresh() {
-    if (!isAdmin) return
-    start(async () => {
-      try {
-        await refresh()
-        await reloadAll()
-        if (layout === 'board') await reloadLanes()
-      } catch (e) {
-        console.error('[pulse] refresh failed', e)
-      }
-    })
-  }
+	function setPage(next: number) {
+		navigate({
+			search: (prev) => ({ ...prev, page: next }),
+		});
+		window.scrollTo({ top: 0, behavior: "smooth" });
+	}
 
-  function onDropLaunch(narrativeId: string, launchId: string) {
-    setMatchMsg(null)
-    start(async () => {
-      try {
-        const next = await attachLaunch({
-          data: { narrativeId, launchId },
-        })
-        setBoard((prev) => ({
-          ...prev,
-          narratives: prev.narratives.map((n) =>
-            n.id === next.id ? next : n,
-          ),
-        }))
-        setLaneNarratives((prev) =>
-          prev.map((n) => (n.id === next.id ? next : n)),
-        )
-        setCoins(await reloadCoins())
-        setMatchMsg('Matched')
-      } catch (e) {
-        setMatchMsg(e instanceof Error ? e.message : String(e))
-      }
-    })
-  }
+	function onRefresh() {
+		if (!isAdmin) return;
+		start(async () => {
+			try {
+				await refresh();
+				await reloadAll();
+				if (layout === "board") await reloadLanes();
+			} catch (e) {
+				console.error("[pulse] refresh failed", e);
+			}
+		});
+	}
 
-  return (
-    <AppShell
-      onRefresh={isAdmin ? onRefresh : undefined}
-      refreshing={pending}
-    >
-      <main
-        className="mx-auto w-full max-w-7xl px-4 pb-10 pt-0 md:px-6 md:pb-14"
-      >
-        <AdminCoinRail
-          coins={coins}
-          onCoinsChange={setCoins}
-          readOnly={!isAdmin}
-        />
-        <h1 className="max-w-4xl text-4xl leading-[1.08] font-bold tracking-tight text-foreground md:text-6xl">
-          Pulse
-        </h1>
+	function onDropLaunch(narrativeId: string, launchId: string) {
+		setMatchMsg(null);
+		start(async () => {
+			try {
+				const next = await attachLaunch({
+					data: { narrativeId, launchId },
+				});
+				setBoard((prev) => ({
+					...prev,
+					narratives: prev.narratives.map((n) => (n.id === next.id ? next : n)),
+				}));
+				setLaneNarratives((prev) =>
+					prev.map((n) => (n.id === next.id ? next : n)),
+				);
+				setCoins(await reloadCoins());
+				setMatchMsg("Matched");
+			} catch (e) {
+				setMatchMsg(e instanceof Error ? e.message : String(e));
+			}
+		});
+	}
 
-        <div className="mt-4 mb-3 flex flex-wrap items-center gap-2">
-          {layout === 'feed' ? (
-            (
-            [
-              {
-                id: 'latest' as const,
-                label: 'Latest',
-                hint: 'New stories in the last 24h',
-                count: viewCounts.latest,
-                active: 'border-brand/40 bg-brand/15 text-brand',
-              },
-              {
-                id: 'updated' as const,
-                label: 'Updated',
-                hint: 'Older stories refreshed in the last 24h',
-                count: viewCounts.updated,
-                active: 'border-signal/40 bg-signal/15 text-signal',
-              },
-              {
-                id: 'highest' as const,
-                label: 'Highest',
-                hint: 'Highest R₀ among stories first seen in 24h',
-                count: viewCounts.highest,
-                active: 'border-cool/40 bg-cool/15 text-cool',
-              },
-              {
-                id: 'archived' as const,
-                label: 'Archived',
-                hint: 'Not new and not updated in 24h',
-                count: viewCounts.archived,
-                active: 'border-white/25 bg-white/10 text-foreground',
-              },
-              {
-                id: 'watching' as const,
-                label: 'Watching',
-                hint: 'Stories you heart. Saved in a cookie on this browser.',
-                count: watchIds.length,
-                active: 'border-[#c45368]/50 bg-[#c45368]/15 text-[#f6b7b4]',
-              },
-            ] as const
-          ).map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              title={t.hint}
-              onClick={() => setView(t.id)}
-              className={cn(
-                'rounded-full border px-3.5 py-1.5 text-xs font-bold tracking-wide transition-colors',
-                view === t.id
-                  ? t.active
-                  : 'border-white/10 bg-black/25 text-muted-foreground hover:border-white/20 hover:text-foreground',
-              )}
-            >
-              {t.label}
-              <span className="ml-1.5 opacity-70">{t.count}</span>
-            </button>
-          ))
-          ) : null}
-          {matchMsg ? (
-            <p className="text-xs text-muted-foreground">{matchMsg}</p>
-          ) : null}
-        </div>
+	return (
+		<AppShell onRefresh={isAdmin ? onRefresh : undefined} refreshing={pending}>
+			<main className="mx-auto w-full max-w-7xl px-4 pb-10 pt-0 md:px-6 md:pb-14">
+				<AdminCoinRail
+					coins={coins}
+					onCoinsChange={setCoins}
+					readOnly={!isAdmin}
+				/>
+				<h1 className="max-w-4xl text-4xl leading-[1.08] font-bold tracking-tight text-foreground md:text-6xl">
+					Pulse
+				</h1>
 
-        <div className="mb-4 flex flex-wrap items-center gap-2">
-          {(
-            [
-              {
-                id: 'all' as const,
-                label: 'All',
-                count: counts.all,
-                active: 'border-brand/40 bg-brand/15 text-brand',
-              },
-              {
-                id: 'news' as const,
-                label: 'News',
-                count: counts.news,
-                active: 'border-cool/40 bg-cool/15 text-cool',
-              },
-              {
-                id: 'reddit' as const,
-                label: 'Reddit',
-                count: counts.reddit,
-                active: 'border-[#ff7a59]/40 bg-[#ff7a59]/15 text-[#ff7a59]',
-              },
-              {
-                id: 'x' as const,
-                label: 'X',
-                count: counts.x,
-                active: 'border-cool/40 bg-cool/15 text-cool',
-              },
-              {
-                id: 'youtube' as const,
-                label: 'YouTube',
-                count: counts.youtube,
-                active: 'border-[#ff4d4d]/40 bg-[#ff4d4d]/15 text-[#ff4d4d]',
-              },
-            ] as const
-          ).map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setSource(t.id)}
-              className={cn(
-                'inline-flex items-center rounded-full border px-3 py-1 text-[11px] font-bold tracking-wide transition-colors',
-                source === t.id
-                  ? t.active
-                  : 'border-white/10 bg-black/25 text-muted-foreground hover:border-white/20 hover:text-foreground',
-              )}
-            >
-              {t.id !== 'all' ? (
-                <SourceMark source={t.id} className="mr-1.5 h-4 w-4" />
-              ) : null}
-              {t.label}
-              <span className="ml-1.5 opacity-70">{t.count}</span>
-            </button>
-          ))}
-          {signedIn ? (
-            <button
-              type="button"
-              aria-pressed={layout === 'board'}
-              aria-label="Multi-column narrative dashboard"
-              title="Multi-column narrative dashboard"
-              onClick={() => {
-                const next = layout === 'board' ? 'feed' : 'board'
-                setLayout(next)
-                localStorage.setItem(LAYOUT_KEY, next)
-              }}
-              className={cn(
-                'ml-auto inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition-colors',
-                layout === 'board'
-                  ? 'border-brand/40 bg-brand/15 text-brand'
-                  : 'border-white/10 bg-black/25 text-muted-foreground hover:border-white/20 hover:text-foreground',
-              )}
-            >
-              <Columns3 className="h-4 w-4" />
-            </button>
-          ) : null}
-        </div>
+				<div className="mt-4 mb-3 flex flex-wrap items-center gap-2">
+					{layout === "feed"
+						? (
+								[
+									{
+										id: "latest" as const,
+										label: "Latest",
+										hint: "New stories in the last 24h",
+										count: viewCounts.latest,
+										active: "border-brand/40 bg-brand/15 text-brand",
+									},
+									{
+										id: "updated" as const,
+										label: "Updated",
+										hint: "Older stories refreshed in the last 24h",
+										count: viewCounts.updated,
+										active: "border-signal/40 bg-signal/15 text-signal",
+									},
+									{
+										id: "highest" as const,
+										label: "Highest",
+										hint: "Highest R₀ among stories first seen in 24h",
+										count: viewCounts.highest,
+										active: "border-cool/40 bg-cool/15 text-cool",
+									},
+									{
+										id: "archived" as const,
+										label: "Archived",
+										hint: "Not new and not updated in 24h",
+										count: viewCounts.archived,
+										active: "border-white/25 bg-white/10 text-foreground",
+									},
+									{
+										id: "watching" as const,
+										label: "Watching",
+										hint: "Stories you heart. Saved in a cookie on this browser.",
+										count: watchIds.length,
+										active:
+											"border-[#c45368]/50 bg-[#c45368]/15 text-[#f6b7b4]",
+									},
+								] as const
+							).map((t) => (
+								<button
+									key={t.id}
+									type="button"
+									title={t.hint}
+									onClick={() => setView(t.id)}
+									className={cn(
+										"rounded-full border px-3.5 py-1.5 text-xs font-bold tracking-wide transition-colors",
+										view === t.id
+											? t.active
+											: "border-white/10 bg-black/25 text-muted-foreground hover:border-white/20 hover:text-foreground",
+									)}
+								>
+									{t.label}
+									<span className="ml-1.5 opacity-70">{t.count}</span>
+								</button>
+							))
+						: null}
+					{matchMsg ? (
+						<p className="text-xs text-muted-foreground">{matchMsg}</p>
+					) : null}
+				</div>
 
-        {loadError ? (
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-black/30 px-4 py-3 text-sm text-muted-foreground">
-            <p>{loadError}</p>
-            <button
-              type="button"
-              className="btn-amber"
-              onClick={() => {
-                setLoadingBoard(true)
-                setLoadError(null)
-                reloadAll()
-                  .catch(() =>
-                    setLoadError(
-                      'Pulse is busy on Cloudflare. Wait a moment and try again.',
-                    ),
-                  )
-                  .finally(() => setLoadingBoard(false))
-              }}
-            >
-              Try again
-            </button>
-          </div>
-        ) : null}
+				<div className="mb-4 flex flex-wrap items-center gap-2">
+					{(
+						[
+							{
+								id: "all" as const,
+								label: "All",
+								count: counts.all,
+								active: "border-brand/40 bg-brand/15 text-brand",
+							},
+							{
+								id: "news" as const,
+								label: "News",
+								count: counts.news,
+								active: "border-cool/40 bg-cool/15 text-cool",
+							},
+							{
+								id: "reddit" as const,
+								label: "Reddit",
+								count: counts.reddit,
+								active: "border-[#ff7a59]/40 bg-[#ff7a59]/15 text-[#ff7a59]",
+							},
+							{
+								id: "x" as const,
+								label: "x.com",
+								count: counts.x,
+								active: "border-cool/40 bg-cool/15 text-cool",
+							},
+							{
+								id: "youtube" as const,
+								label: "YouTube",
+								count: counts.youtube,
+								active: "border-[#ff4d4d]/40 bg-[#ff4d4d]/15 text-[#ff4d4d]",
+							},
+						] as const
+					).map((t) => (
+						<button
+							key={t.id}
+							type="button"
+							onClick={() => setSource(t.id)}
+							className={cn(
+								"inline-flex items-center rounded-full border px-3 py-1 text-[11px] font-bold tracking-wide transition-colors",
+								source === t.id
+									? t.active
+									: "border-white/10 bg-black/25 text-muted-foreground hover:border-white/20 hover:text-foreground",
+							)}
+						>
+							{t.id !== "all" ? (
+								<SourceMark source={t.id} className="mr-1.5 h-4 w-4" />
+							) : null}
+							{t.label}
+							<span className="ml-1.5 opacity-70">{t.count}</span>
+						</button>
+					))}
+					{signedIn ? (
+						<button
+							type="button"
+							aria-pressed={layout === "board"}
+							aria-label="Multi-column narrative dashboard"
+							title="Multi-column narrative dashboard"
+							onClick={() => {
+								const next = layout === "board" ? "feed" : "board";
+								setLayout(next);
+								localStorage.setItem(LAYOUT_KEY, next);
+							}}
+							className={cn(
+								"ml-auto inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition-colors",
+								layout === "board"
+									? "border-brand/40 bg-brand/15 text-brand"
+									: "border-white/10 bg-black/25 text-muted-foreground hover:border-white/20 hover:text-foreground",
+							)}
+						>
+							<Columns3 className="h-4 w-4" />
+						</button>
+					) : null}
+				</div>
 
-        {signedIn && layout === 'board' ? (
-          <NarrativeBoard
-            narratives={view === 'watching' ? narratives : laneNarratives}
-            loading={lanesLoading || (view === 'watching' && loadingBoard)}
-            onOpen={(n) => {
-              setSelectedId(n.id)
-              setOpened(n)
-            }}
-            onDropLaunch={
-              isAdmin
-                ? (narrativeId, launchId) => onDropLaunch(narrativeId, launchId)
-                : undefined
-            }
-          />
-        ) : (
-        <>
-        <div className="flex flex-col gap-3">
-          {loadingBoard && narratives.length === 0 ? (
-            <div className="panel p-6 text-sm text-muted-foreground">
-              Loading stories…
-            </div>
-          ) : narratives.length === 0 ? (
-            <div className="panel p-6 text-sm text-muted-foreground">
-              {board.total === 0
-                ? view === 'watching'
-                  ? 'No stories on your watch list yet. Heart one to keep it here.'
-                  : view === 'archived'
-                  ? 'No archived lore. Stories that stay Early past 24 hours, or go quiet for 24 hours, land here.'
-                  : view === 'updated'
-                    ? 'No older stories refreshed in the last 24h.'
-                    : view === 'highest'
-                      ? 'No stories first seen in the last 24h to rank by R₀.'
-                    : source === 'all'
-                      ? 'No lore yet. Refresh to pull Google News, YouTube, and X (when keys are set).'
-                      : source === 'news'
-                        ? 'No live News stories. Refresh to pull Google News RSS.'
-                        : source === 'x'
-                          ? 'No live X stories. Set X_BEARER_TOKEN (Basic+ with Recent Search) and Refresh.'
-                          : source === 'youtube'
-                            ? 'No live YouTube stories. Set YOUTUBE_API_KEY and Refresh.'
-                            : 'No live Reddit stories yet.'
-                : 'No stories on this page.'}
-            </div>
-          ) : (
-            narratives.map((n) => (
-              <FeedCard
-                key={n.id}
-                narrative={n}
-                watched={watchIds.includes(n.id)}
-                onToggleWatch={() => toggleWatch(n.id)}
-                onOpen={() => {
-                  setSelectedId(n.id)
-                  setOpened(n)
-                }}
-                onDropLaunch={
-                  isAdmin
-                    ? (launchId) => onDropLaunch(n.id, launchId)
-                    : undefined
-                }
-              />
-            ))
-          )}
-        </div>
+				{loadError ? (
+					<div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-black/30 px-4 py-3 text-sm text-muted-foreground">
+						<p>{loadError}</p>
+						<button
+							type="button"
+							className="btn-amber"
+							onClick={() => {
+								setLoadingBoard(true);
+								setLoadError(null);
+								reloadAll()
+									.catch(() =>
+										setLoadError(
+											"Pulse is busy on Cloudflare. Wait a moment and try again.",
+										),
+									)
+									.finally(() => setLoadingBoard(false));
+							}}
+						>
+							Try again
+						</button>
+					</div>
+				) : null}
 
-        {board.total > board.pageSize ? (
-          <div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-white/8 pt-5">
-            <p className="text-xs text-muted-foreground">
-              Page {page} of {totalPages} · {PAGE_SIZE} per page
-            </p>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={!canPrev || pending}
-                onClick={() => setPage(page - 1)}
-                className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-black/30 px-3 py-1.5 text-xs font-semibold text-foreground transition-colors hover:border-white/20 disabled:opacity-40"
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-                Prev
-              </button>
-              <button
-                type="button"
-                disabled={!canNext || pending}
-                onClick={() => setPage(page + 1)}
-                className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-black/30 px-3 py-1.5 text-xs font-semibold text-foreground transition-colors hover:border-white/20 disabled:opacity-40"
-              >
-                Next
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-        ) : null}
-        </>
-        )}
-      </main>
+				{signedIn && layout === "board" ? (
+					<NarrativeBoard
+						narratives={view === "watching" ? narratives : laneNarratives}
+						loading={lanesLoading || (view === "watching" && loadingBoard)}
+						onOpen={(n) => {
+							setSelectedId(n.id);
+							setOpened(n);
+						}}
+						onDropLaunch={
+							isAdmin
+								? (narrativeId, launchId) => onDropLaunch(narrativeId, launchId)
+								: undefined
+						}
+					/>
+				) : (
+					<>
+						<div className="flex flex-col gap-3">
+							{loadingBoard && narratives.length === 0 ? (
+								<div className="panel p-6 text-sm text-muted-foreground">
+									Loading stories…
+								</div>
+							) : narratives.length === 0 ? (
+								<div className="panel p-6 text-sm text-muted-foreground">
+									{board.total === 0
+										? view === "watching"
+											? "No stories on your watch list yet. Heart one to keep it here."
+											: view === "archived"
+												? "No archived lore. Stories that stay Early past 24 hours, or go quiet for 24 hours, land here."
+												: view === "updated"
+													? "No older stories refreshed in the last 24h."
+													: view === "highest"
+														? "No stories first seen in the last 24h to rank by R₀."
+														: source === "all"
+															? "No lore yet. Refresh to pull Google News, YouTube, and X (when keys are set)."
+															: source === "news"
+																? "No live News stories. Refresh to pull Google News RSS."
+																: source === "x"
+																	? "No live X stories. Set X_BEARER_TOKEN (Basic+ with Recent Search) and Refresh."
+																	: source === "youtube"
+																		? "No live YouTube stories. Set YOUTUBE_API_KEY and Refresh."
+																		: "No live Reddit stories yet."
+										: "No stories on this page."}
+								</div>
+							) : (
+								narratives.map((n) => (
+									<FeedCard
+										key={n.id}
+										narrative={n}
+										watched={watchIds.includes(n.id)}
+										onToggleWatch={() => toggleWatch(n.id)}
+										onOpen={() => {
+											setSelectedId(n.id);
+											setOpened(n);
+										}}
+										onDropLaunch={
+											isAdmin
+												? (launchId) => onDropLaunch(n.id, launchId)
+												: undefined
+										}
+									/>
+								))
+							)}
+						</div>
 
-      {selected ? (
-        <NarrativeDetail
-          narrative={selected}
-          isAdmin={isAdmin}
-          view={view}
-          watched={watchIds.includes(selected.id)}
-          onToggleWatch={() => toggleWatch(selected.id)}
-          onClose={() => setSelectedId(null)}
-          onNarrativeChange={(next: NarrativeCard) => {
-            setOpened(next)
-            setBoard((prev) => ({
-              ...prev,
-              narratives: prev.narratives.map((n) =>
-                n.id === next.id ? next : n,
-              ),
-            }))
-            setLaneNarratives((prev) =>
-              prev.map((n) => (n.id === next.id ? next : n)),
-            )
-            if (signedIn) {
-              start(async () => {
-                try {
-                  setCoins(await reloadCoins())
-                } catch {
-                  /* ignore */
-                }
-              })
-            }
-          }}
-        />
-      ) : null}
-    </AppShell>
-  )
+						{board.total > board.pageSize ? (
+							<div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-white/8 pt-5">
+								<p className="text-xs text-muted-foreground">
+									Page {page} of {totalPages} · {PAGE_SIZE} per page
+								</p>
+								<div className="flex items-center gap-2">
+									<button
+										type="button"
+										disabled={!canPrev || pending}
+										onClick={() => setPage(page - 1)}
+										className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-black/30 px-3 py-1.5 text-xs font-semibold text-foreground transition-colors hover:border-white/20 disabled:opacity-40"
+									>
+										<ChevronLeft className="h-3.5 w-3.5" />
+										Prev
+									</button>
+									<button
+										type="button"
+										disabled={!canNext || pending}
+										onClick={() => setPage(page + 1)}
+										className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-black/30 px-3 py-1.5 text-xs font-semibold text-foreground transition-colors hover:border-white/20 disabled:opacity-40"
+									>
+										Next
+										<ChevronRight className="h-3.5 w-3.5" />
+									</button>
+								</div>
+							</div>
+						) : null}
+					</>
+				)}
+			</main>
+
+			{selected ? (
+				<NarrativeDetail
+					narrative={selected}
+					isAdmin={isAdmin}
+					view={view}
+					watched={watchIds.includes(selected.id)}
+					onToggleWatch={() => toggleWatch(selected.id)}
+					onClose={() => setSelectedId(null)}
+					onNarrativeChange={(next: NarrativeCard) => {
+						setOpened(next);
+						setBoard((prev) => ({
+							...prev,
+							narratives: prev.narratives.map((n) =>
+								n.id === next.id ? next : n,
+							),
+						}));
+						setLaneNarratives((prev) =>
+							prev.map((n) => (n.id === next.id ? next : n)),
+						);
+						if (signedIn) {
+							start(async () => {
+								try {
+									setCoins(await reloadCoins());
+								} catch {
+									/* ignore */
+								}
+							});
+						}
+					}}
+				/>
+			) : null}
+		</AppShell>
+	);
 }
