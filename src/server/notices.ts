@@ -11,8 +11,10 @@ const readSchema = z.object({
 });
 
 const prefsSchema = z.object({
-	watches: z.boolean(),
-	launches: z.boolean(),
+	near: z.boolean(),
+	forming: z.boolean(),
+	outbreak: z.boolean(),
+	reach: z.boolean(),
 	messages: z.boolean(),
 });
 

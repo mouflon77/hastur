@@ -246,9 +246,7 @@ function SettingsPage() {
 									<li>YouTube · every 10m, on the posts run</li>
 									<li>Coins · every 2m</li>
 									<li>Scores · every 10m, six stalest live stories</li>
-									<li>
-										Notices · end of the score and coin runs. No extra cron.
-									</li>
+									<li>Notices · end of the score run. No extra cron.</li>
 									<li>X · once an hour on the posts run. Grok is off.</li>
 								</ul>
 								<p className="text-[11px] text-muted-foreground">

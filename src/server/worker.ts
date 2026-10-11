@@ -11,10 +11,7 @@ import handler from "@tanstack/react-start/server-entry";
 import { setDbOverride } from "#/data/db";
 import { runAgent } from "#/modules/agents";
 import { type AgentId, GROK_ENABLED } from "#/modules/agents/types";
-import {
-	deliverLaunchNotices,
-	deliverScoreNotices,
-} from "#/server/notices.server";
+import { deliverScoreNotices } from "#/server/notices.server";
 
 type WorkerEnv = Env & {
 	DB?: D1Database;
@@ -128,14 +125,6 @@ export default {
 					if (sent) console.log("[cron:notices] stories", sent);
 				} catch (e) {
 					console.error("[cron:notices] stories failed", e);
-				}
-			}
-			if (controller.cron === COINS_CRON) {
-				try {
-					const sent = await deliverLaunchNotices();
-					if (sent) console.log("[cron:notices] launches", sent);
-				} catch (e) {
-					console.error("[cron:notices] launches failed", e);
 				}
 			}
 		})();

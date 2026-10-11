@@ -86,6 +86,12 @@ async function applyHandleAndShareSchema(db: HasturDb): Promise<void> {
        revoked_by TEXT NOT NULL
      )`,
 	);
+	await ensureColumn(
+		db,
+		"signals",
+		"impression_count",
+		`ALTER TABLE signals ADD COLUMN impression_count INTEGER`,
+	);
 	if (!changed && !shareChanged) return;
 	await dbRun(
 		db,

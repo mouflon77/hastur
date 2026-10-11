@@ -2,14 +2,11 @@ import { useServerFn } from "@tanstack/react-start";
 import { Bell } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { cn } from "#/lib/cn";
-import type { InboxNotice, NoticePrefs } from "#/lib/notices";
+import type { InboxNotice } from "#/lib/notices";
 import {
-	deletePushSubscriptionFn,
 	listNoticesFn,
 	markAllNoticesReadFn,
 	markNoticeReadFn,
-	saveNoticePrefsFn,
-	savePushSubscriptionFn,
 } from "#/server/notices";
 
 function useDesktop() {
@@ -22,15 +19,6 @@ function useDesktop() {
 		return () => media.removeEventListener("change", apply);
 	}, []);
 	return desktop;
-}
-
-function keyBytes(value: string): Uint8Array {
-	const pad = value.length % 4 === 0 ? "" : "=".repeat(4 - (value.length % 4));
-	const b64 = value.replace(/-/g, "+").replace(/_/g, "/") + pad;
-	const bin = atob(b64);
-	const out = new Uint8Array(bin.length);
-	for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-	return out;
 }
 
 function age(iso: string): string {
@@ -49,30 +37,15 @@ export function NotificationBell() {
 	const [open, setOpen] = useState(false);
 	const [notices, setNotices] = useState<InboxNotice[]>([]);
 	const [unread, setUnread] = useState(0);
-	const [prefs, setPrefs] = useState<NoticePrefs>({
-		watches: true,
-		launches: true,
-		messages: true,
-	});
-	const [push, setPush] = useState(false);
-	const [vapid, setVapid] = useState<string | null>(null);
-	const [hint, setHint] = useState<string | null>(null);
-	const [busy, setBusy] = useState(false);
 	const root = useRef<HTMLDivElement>(null);
 	const load = useServerFn(listNoticesFn);
 	const markOne = useServerFn(markNoticeReadFn);
 	const markAll = useServerFn(markAllNoticesReadFn);
-	const savePrefs = useServerFn(saveNoticePrefsFn);
-	const saveSub = useServerFn(savePushSubscriptionFn);
-	const dropSub = useServerFn(deletePushSubscriptionFn);
 
 	async function refresh() {
 		const next = await load();
 		setNotices(next.notices);
 		setUnread(next.unread);
-		setPrefs(next.prefs);
-		setPush(next.push);
-		setVapid(next.vapidPublicKey);
 	}
 
 	useEffect(() => {
@@ -83,9 +56,6 @@ export function NotificationBell() {
 				if (cancelled) return;
 				setNotices(next.notices);
 				setUnread(next.unread);
-				setPrefs(next.prefs);
-				setPush(next.push);
-				setVapid(next.vapidPublicKey);
 			})
 			.catch(() => {
 				/* inbox stays empty until the next open */
@@ -110,93 +80,6 @@ export function NotificationBell() {
 			document.removeEventListener("keydown", onKey);
 		};
 	}, [open]);
-
-	async function turnOn() {
-		setHint(null);
-		if (!desktop) return;
-		if (!vapid) {
-			setHint(
-				"Browser push is not configured on this server yet. The inbox still works.",
-			);
-			return;
-		}
-		if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
-			setHint("This browser cannot receive push notifications.");
-			return;
-		}
-		setBusy(true);
-		try {
-			const registration = await navigator.serviceWorker.register("/sw.js");
-			const permission = await Notification.requestPermission();
-			if (permission !== "granted") {
-				setHint(
-					"Browser permission was not granted. You can allow it in the site settings.",
-				);
-				return;
-			}
-			const existing = await registration.pushManager.getSubscription();
-			const subscription =
-				existing ??
-				(await registration.pushManager.subscribe({
-					userVisibleOnly: true,
-					applicationServerKey: keyBytes(vapid) as BufferSource,
-				}));
-			const json = subscription.toJSON();
-			if (!json.endpoint || !json.keys?.p256dh || !json.keys.auth) {
-				setHint("The browser did not return a push subscription.");
-				return;
-			}
-			await saveSub({
-				data: {
-					endpoint: json.endpoint,
-					p256dh: json.keys.p256dh,
-					auth: json.keys.auth,
-				},
-			});
-			await savePrefs({ data: prefs });
-			setPush(true);
-		} catch (error) {
-			setHint(
-				error instanceof Error
-					? error.message
-					: "Could not turn on notifications.",
-			);
-		} finally {
-			setBusy(false);
-		}
-	}
-
-	async function turnOff() {
-		setBusy(true);
-		setHint(null);
-		try {
-			const registration =
-				await navigator.serviceWorker.getRegistration("/sw.js");
-			const subscription = await registration?.pushManager.getSubscription();
-			const endpoint = subscription?.endpoint;
-			await subscription?.unsubscribe();
-			if (endpoint) await dropSub({ data: { endpoint } });
-			setPush(false);
-		} catch (error) {
-			setHint(
-				error instanceof Error
-					? error.message
-					: "Could not turn off notifications.",
-			);
-		} finally {
-			setBusy(false);
-		}
-	}
-
-	async function togglePref(key: keyof NoticePrefs) {
-		const next = { ...prefs, [key]: !prefs[key] };
-		setPrefs(next);
-		try {
-			await savePrefs({ data: next });
-		} catch {
-			setPrefs(prefs);
-		}
-	}
 
 	if (!desktop) return null;
 
@@ -242,55 +125,8 @@ export function NotificationBell() {
 						) : null}
 					</div>
 					<p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-						Watched stories, new launches, and messages from hastur. Browser
-						alerts stay off until you turn them on.
+						Alert choices are on your profile. A story notice opens that story.
 					</p>
-					{push ? (
-						<button
-							type="button"
-							className="mt-3 text-[11px] font-semibold text-muted-foreground hover:text-foreground"
-							disabled={busy}
-							onClick={turnOff}
-						>
-							Browser alerts are on
-						</button>
-					) : (
-						<button
-							type="button"
-							className="btn-amber mt-3 text-[11px] tracking-wide"
-							disabled={busy}
-							onClick={turnOn}
-						>
-							{busy ? "Turning on…" : "Turn on"}
-						</button>
-					)}
-					{hint ? (
-						<p className="mt-2 text-[11px] text-rose-200">{hint}</p>
-					) : null}
-					<div className="mt-3 flex flex-wrap gap-1.5">
-						{(
-							[
-								["watches", "Stories"],
-								["launches", "Launches"],
-								["messages", "Messages"],
-							] as const
-						).map(([key, label]) => (
-							<button
-								key={key}
-								type="button"
-								aria-pressed={prefs[key]}
-								onClick={() => togglePref(key)}
-								className={cn(
-									"rounded-full border px-2.5 py-1 text-[10px] font-bold tracking-wide",
-									prefs[key]
-										? "border-brand/40 bg-brand/15 text-brand"
-										: "border-white/10 text-muted-foreground",
-								)}
-							>
-								{label}
-							</button>
-						))}
-					</div>
 					<ul className="mt-3 max-h-72 space-y-1 overflow-y-auto">
 						{notices.length === 0 ? (
 							<li className="py-3 text-xs text-muted-foreground">

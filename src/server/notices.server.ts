@@ -9,16 +9,14 @@ import {
 	nowIso,
 } from "#/data/db";
 import {
-	asTrend,
 	cleanWatchIds,
 	type InboxNotice,
-	launchCopy,
+	milestoneCopy,
 	type NoticeKind,
 	type NoticePrefs,
 	type NoticeTrend,
-	noticeKinds,
-	outbreakCopy,
-	trendCopy,
+	narrativeMilestones,
+	X_IMPRESSION_ALERT,
 } from "#/lib/notices";
 import {
 	buildMentionSeries,
@@ -94,11 +92,60 @@ async function applyNotificationSchema(db: HasturDb): Promise<void> {
      )`,
 	];
 	for (const sql of statements) await dbRun(db, sql);
+	await ensureColumn(
+		db,
+		"narrative_notice_state",
+		"r0",
+		`ALTER TABLE narrative_notice_state ADD COLUMN r0 REAL`,
+	);
+	await ensureColumn(
+		db,
+		"narrative_notice_state",
+		"x_alerted",
+		`ALTER TABLE narrative_notice_state ADD COLUMN x_alerted INTEGER NOT NULL DEFAULT 0`,
+	);
+	await ensureColumn(
+		db,
+		"signals",
+		"impression_count",
+		`ALTER TABLE signals ADD COLUMN impression_count INTEGER`,
+	);
+	for (const column of ["near", "forming", "outbreak", "reach"] as const) {
+		const added = await ensureColumn(
+			db,
+			"notification_prefs",
+			column,
+			`ALTER TABLE notification_prefs ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 1`,
+		);
+		if (added) {
+			await dbRun(db, `UPDATE notification_prefs SET ${column} = watches`);
+		}
+	}
+}
+
+async function ensureColumn(
+	db: HasturDb,
+	table: string,
+	column: string,
+	ddl: string,
+): Promise<boolean> {
+	const cols = await dbAll<{ name: string }>(db, `PRAGMA table_info(${table})`);
+	if (cols.some((col) => col.name === column)) return false;
+	try {
+		await dbRun(db, ddl);
+		return true;
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		if (/duplicate column/i.test(message)) return false;
+		throw error;
+	}
 }
 
 const DEFAULT_PREFS: NoticePrefs = {
-	watches: true,
-	launches: true,
+	near: true,
+	forming: true,
+	outbreak: true,
+	reach: true,
 	messages: true,
 };
 
@@ -106,20 +153,30 @@ function flag(value: unknown): boolean {
 	return value === true || value === 1 || value === "1";
 }
 
+type PrefFlags = {
+	near: number;
+	forming: number;
+	outbreak: number;
+	reach: number;
+	messages: number;
+};
+
 async function readPrefs(db: HasturDb, email: string): Promise<NoticePrefs> {
-	const row = await dbFirst<{
-		watches: number;
-		launches: number;
-		messages: number;
-	}>(
+	const row = await dbFirst<PrefFlags>(
 		db,
-		`SELECT watches, launches, messages FROM notification_prefs WHERE email = ?`,
+		`SELECT near, forming, outbreak, reach, messages FROM notification_prefs WHERE email = ?`,
 		[email],
 	);
 	if (!row) return DEFAULT_PREFS;
+	return prefsFromRow(row);
+}
+
+function prefsFromRow(row: PrefFlags): NoticePrefs {
 	return {
-		watches: flag(row.watches),
-		launches: flag(row.launches),
+		near: flag(row.near),
+		forming: flag(row.forming),
+		outbreak: flag(row.outbreak),
+		reach: flag(row.reach),
 		messages: flag(row.messages),
 	};
 }
@@ -173,7 +230,10 @@ export async function inboxForEmail(email: string): Promise<{
 		notices: rows.map((row) => ({
 			id: row.id,
 			kind: (row.kind === "trend" ||
+			row.kind === "near" ||
+			row.kind === "forming" ||
 			row.kind === "outbreak" ||
+			row.kind === "reach" ||
 			row.kind === "launch" ||
 			row.kind === "admin"
 				? row.kind
@@ -220,19 +280,28 @@ export async function saveNoticePrefs(
 	const db = await getDb();
 	if (!db) return;
 	await ensureNotificationSchema(db);
+	const storyOn =
+		prefs.near || prefs.forming || prefs.outbreak || prefs.reach ? 1 : 0;
 	await dbRun(
 		db,
-		`INSERT INTO notification_prefs (email, watches, launches, messages)
-     VALUES (?, ?, ?, ?)
+		`INSERT INTO notification_prefs
+       (email, watches, messages, near, forming, outbreak, reach)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(email) DO UPDATE SET
        watches = excluded.watches,
-       launches = excluded.launches,
-       messages = excluded.messages`,
+       messages = excluded.messages,
+       near = excluded.near,
+       forming = excluded.forming,
+       outbreak = excluded.outbreak,
+       reach = excluded.reach`,
 		[
 			email,
-			prefs.watches ? 1 : 0,
-			prefs.launches ? 1 : 0,
+			storyOn,
 			prefs.messages ? 1 : 0,
+			prefs.near ? 1 : 0,
+			prefs.forming ? 1 : 0,
+			prefs.outbreak ? 1 : 0,
+			prefs.reach ? 1 : 0,
 		],
 	);
 }
@@ -386,16 +455,20 @@ async function writeState(
 	narrativeId: string,
 	trend: NoticeTrend,
 	band: string | null,
+	r0: number | null,
+	xAlerted: boolean,
 ) {
 	await dbRun(
 		db,
-		`INSERT INTO narrative_notice_state (narrative_id, trend, band, updated_at)
-     VALUES (?, ?, ?, ?)
+		`INSERT INTO narrative_notice_state (narrative_id, trend, band, r0, x_alerted, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT(narrative_id) DO UPDATE SET
        trend = excluded.trend,
        band = excluded.band,
+       r0 = excluded.r0,
+       x_alerted = excluded.x_alerted,
        updated_at = excluded.updated_at`,
-		[narrativeId, trend, band, nowIso()],
+		[narrativeId, trend, band, r0, xAlerted ? 1 : 0, nowIso()],
 	);
 }
 
@@ -407,28 +480,25 @@ type Draft = {
 	href: string | null;
 };
 
-function draftAllowed(
-	kind: NoticeKind,
-	pref: { watches: number; launches: number; messages: number } | undefined,
-): boolean {
+function draftAllowed(kind: NoticeKind, pref: PrefFlags | undefined): boolean {
+	if (kind === "launch" || kind === "trend") return false;
 	if (!pref) return true;
-	if (kind === "launch") return flag(pref.launches);
 	if (kind === "admin") return flag(pref.messages);
-	return flag(pref.watches);
+	if (kind === "near") return flag(pref.near);
+	if (kind === "forming") return flag(pref.forming);
+	if (kind === "outbreak") return flag(pref.outbreak);
+	if (kind === "reach") return flag(pref.reach);
+	return false;
 }
 
 async function insertDrafts(db: HasturDb, drafts: Draft[]): Promise<number> {
 	if (!drafts.length) return 0;
 	const emails = [...new Set(drafts.map((draft) => draft.email))];
-	const prefs = await dbAllInChunks<{
-		email: string;
-		watches: number;
-		launches: number;
-		messages: number;
-	}>(
+	const prefs = await dbAllInChunks<PrefFlags & { email: string }>(
 		db,
 		(inSql) =>
-			`SELECT email, watches, launches, messages FROM notification_prefs WHERE email IN ${inSql}`,
+			`SELECT email, near, forming, outbreak, reach, messages
+       FROM notification_prefs WHERE email IN ${inSql}`,
 		emails,
 	);
 	const prefByEmail = new Map(
@@ -523,127 +593,143 @@ export async function syncWatches(email: string, ids: string[]): Promise<void> {
 	for (const id of missing) {
 		const story = current.get(id);
 		if (!story) continue;
-		await writeState(db, id, story.trend, story.band);
+		await writeState(db, id, story.trend, story.band, null, false);
 	}
 }
 
-/** Tail of the score cron. Watched stories only. */
+async function storyAudience(db: HasturDb): Promise<string[]> {
+	const rows = await dbAll<{ email: string }>(
+		db,
+		`SELECT email FROM notification_prefs
+     WHERE near = 1 OR forming = 1 OR outbreak = 1 OR reach = 1
+     UNION
+     SELECT s.email FROM push_subscriptions s
+     LEFT JOIN notification_prefs p ON p.email = s.email
+     WHERE p.email IS NULL`,
+	);
+	return [...new Set(rows.map((row) => row.email))];
+}
+
+/** Tail of the score cron. Narrative milestones only, each linked to its story. */
 export async function deliverScoreNotices(): Promise<number> {
 	const db = await getDb();
 	if (!db) return 0;
 	await ensureNotificationSchema(db);
-	const watched = await dbAll<{ narrative_id: string }>(
+	const recent = await dbAll<{
+		id: string;
+		title: string | null;
+		share_code: string | null;
+		r0: number | null;
+		sentiment_band: string | null;
+	}>(
 		db,
-		`SELECT w.narrative_id
-     FROM notification_watches w
-     LEFT JOIN narrative_notice_state s ON s.narrative_id = w.narrative_id
-     GROUP BY w.narrative_id
-     ORDER BY MIN(COALESCE(s.updated_at, '')) ASC
-     LIMIT 80`,
+		`SELECT id, title, share_code, r0, sentiment_band
+     FROM narratives
+     WHERE r0 IS NOT NULL
+     ORDER BY updated_at DESC
+     LIMIT 40`,
 	);
-	const ids = watched.map((row) => row.narrative_id);
+	const loud = await dbAll<{ narrative_id: string; impressions: number }>(
+		db,
+		`SELECT ns.narrative_id, SUM(s.impression_count) AS impressions
+     FROM narrative_signals ns
+     JOIN signals s ON s.id = ns.signal_id AND s.source = 'x'
+     WHERE s.impression_count IS NOT NULL
+     GROUP BY ns.narrative_id
+     HAVING SUM(s.impression_count) >= ?
+     LIMIT 20`,
+		[X_IMPRESSION_ALERT],
+	);
+	const ids = [
+		...new Set([
+			...recent.map((row) => row.id),
+			...loud.map((row) => row.narrative_id),
+		]),
+	];
 	if (!ids.length) return 0;
+	const extra = loud
+		.map((row) => row.narrative_id)
+		.filter((id) => !recent.some((story) => story.id === id));
+	const extraRows = extra.length
+		? await dbAllInChunks<{
+				id: string;
+				title: string | null;
+				share_code: string | null;
+				r0: number | null;
+				sentiment_band: string | null;
+			}>(
+				db,
+				(inSql) =>
+					`SELECT id, title, share_code, r0, sentiment_band FROM narratives WHERE id IN ${inSql}`,
+				extra,
+			)
+		: [];
+	const stories = new Map(
+		[...recent, ...extraRows].map((row) => [row.id, row]),
+	);
+	const impressions = new Map(
+		loud.map((row) => [row.narrative_id, Number(row.impressions) || 0]),
+	);
 	const previousRows = await dbAllInChunks<{
 		narrative_id: string;
-		trend: string;
 		band: string | null;
+		r0: number | null;
+		x_alerted: number | null;
 	}>(
 		db,
 		(inSql) =>
-			`SELECT narrative_id, trend, band FROM narrative_notice_state WHERE narrative_id IN ${inSql}`,
+			`SELECT narrative_id, band, r0, x_alerted FROM narrative_notice_state WHERE narrative_id IN ${inSql}`,
 		ids,
 	);
 	const previous = new Map(previousRows.map((row) => [row.narrative_id, row]));
-	const current = await currentStories(db, ids);
+	const audience = await storyAudience(db);
 	const drafts: Draft[] = [];
 	for (const id of ids) {
-		const next = current.get(id);
-		if (!next) continue;
+		const story = stories.get(id);
+		if (!story) continue;
+		const xImpressions = impressions.get(id) ?? 0;
 		const prev = previous.get(id);
-		const kinds = noticeKinds({
-			previous: prev ? { trend: asTrend(prev.trend), band: prev.band } : null,
-			next: { trend: next.trend, band: next.band },
+		const previousState = prev
+			? {
+					r0: prev.r0 == null ? null : Number(prev.r0),
+					band: prev.band,
+					xAlerted: flag(prev.x_alerted),
+				}
+			: null;
+		const kinds = narrativeMilestones({
+			previous: previousState,
+			next: {
+				r0: story.r0 == null ? null : Number(story.r0),
+				band: story.sentiment_band,
+			},
+			xImpressions,
 		});
-		await writeState(db, id, next.trend, next.band);
-		if (!kinds.length) continue;
-		const watchers = await dbAll<{ email: string }>(
+		const xAlerted =
+			flag(prev?.x_alerted) || xImpressions >= X_IMPRESSION_ALERT;
+		await writeState(
 			db,
-			`SELECT email FROM notification_watches WHERE narrative_id = ?`,
-			[id],
+			id,
+			"flat",
+			story.sentiment_band,
+			story.r0 == null ? null : Number(story.r0),
+			xAlerted,
 		);
+		if (!kinds.length || !audience.length) continue;
+		const href = story.share_code ? `/s/${story.share_code}` : "/pulse";
+		const title = story.title || "A story";
 		for (const kind of kinds) {
-			const copy =
-				kind === "outbreak"
-					? outbreakCopy(next.title)
-					: trendCopy(next.title, next.trend);
-			for (const watcher of watchers) {
+			const copy = milestoneCopy(kind, title);
+			for (const email of audience) {
 				drafts.push({
-					email: watcher.email,
+					email,
 					kind,
 					title: copy.title,
 					body: copy.body,
-					href: next.href,
+					href,
 				});
 			}
 		}
 	}
-	await insertDrafts(db, drafts);
-	return drafts.length;
-}
-
-/** Tail of the coin cron. The first run only records launches already on the rail. */
-export async function deliverLaunchNotices(): Promise<number> {
-	const db = await getDb();
-	if (!db) return 0;
-	await ensureNotificationSchema(db);
-	const seen = await dbFirst<{ n: number }>(
-		db,
-		`SELECT COUNT(*) AS n FROM launch_notices`,
-	);
-	if (!seen || Number(seen.n) === 0) {
-		await dbRun(
-			db,
-			`INSERT INTO launch_notices (launch_id, noticed_at)
-       SELECT id, ? FROM launches`,
-			[nowIso()],
-		);
-		return 0;
-	}
-	const fresh = await dbAll<{
-		id: string;
-		symbol: string | null;
-		name: string | null;
-	}>(
-		db,
-		`SELECT id, symbol, name FROM launches
-     WHERE id NOT IN (SELECT launch_id FROM launch_notices)
-     ORDER BY launched_at DESC
-     LIMIT 20`,
-	);
-	if (!fresh.length) return 0;
-	const noticedAt = nowIso();
-	for (const launch of fresh) {
-		await dbRun(
-			db,
-			`INSERT OR IGNORE INTO launch_notices (launch_id, noticed_at) VALUES (?, ?)`,
-			[launch.id, noticedAt],
-		);
-	}
-	const names = fresh.map(
-		(launch) => launch.symbol || launch.name || "A token",
-	);
-	const copy = launchCopy(names);
-	const people = await dbAll<{ email: string }>(
-		db,
-		`SELECT email FROM notification_prefs WHERE launches = 1`,
-	);
-	const drafts: Draft[] = people.map((person) => ({
-		email: person.email,
-		kind: "launch",
-		title: copy.title,
-		body: copy.body,
-		href: "/pulse",
-	}));
 	await insertDrafts(db, drafts);
 	return drafts.length;
 }
