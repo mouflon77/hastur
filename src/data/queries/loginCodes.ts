@@ -10,7 +10,6 @@ const HOUR_MS = 60 * 60 * 1000
 const MIN_GAP_MS = 60 * 1000
 const MAX_PER_HOUR = 5
 const MAX_ATTEMPTS = 5
-const TTL_MS = 10 * 60 * 1000
 
 export type LoginCodeRow = {
   id: string
@@ -60,34 +59,48 @@ export async function loginCodeSendBlocked(email: string): Promise<boolean> {
 export async function insertLoginCode(
   email: string,
   codeHash: string,
-): Promise<void> {
+): Promise<string> {
   const normalized = normalizeEmail(email)
   const db = await getDb()
   const row: LoginCodeRow = {
     id: newId(),
     email: normalized,
     code_hash: codeHash,
-    expires_at: new Date(Date.now() + TTL_MS).toISOString(),
+    expires_at: new Date(Date.now() + 10 * 365 * 24 * HOUR_MS).toISOString(),
     attempts: 0,
     created_at: nowIso(),
   }
   if (!db) {
     memoryInsertLoginCode(row)
-    return
+    return row.id
   }
-  await dbRun(db, `DELETE FROM login_codes WHERE email = ?`, [normalized])
   await dbRun(
     db,
     `INSERT INTO login_codes (id, email, code_hash, expires_at, attempts, created_at)
      VALUES (?, ?, ?, ?, 0, ?)`,
     [row.id, row.email, row.code_hash, row.expires_at, row.created_at],
   )
+  return row.id
 }
 
 export async function latestLoginCode(
   email: string,
 ): Promise<LoginCodeRow | null> {
   return (await codesFor(email))[0] ?? null
+}
+
+/** Every unused code for this email, newest first. Older ones stay valid. */
+export async function loginCodesFor(email: string): Promise<LoginCodeRow[]> {
+  return codesFor(email)
+}
+
+export async function deleteLoginCode(id: string): Promise<void> {
+  const db = await getDb()
+  if (!db) {
+    memoryUpdateLoginCode(id, { remove: true })
+    return
+  }
+  await dbRun(db, `DELETE FROM login_codes WHERE id = ?`, [id])
 }
 
 export async function bumpLoginCodeAttempt(id: string): Promise<number> {

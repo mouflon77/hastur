@@ -39,10 +39,10 @@ import {
 } from "#/data/queries/invites";
 import {
 	bumpLoginCodeAttempt,
-	deleteLoginCodes,
+	deleteLoginCode,
 	insertLoginCode,
 	LOGIN_CODE_MAX_ATTEMPTS,
-	latestLoginCode,
+	loginCodesFor,
 	loginCodeSendBlocked,
 } from "#/data/queries/loginCodes";
 import {
@@ -356,12 +356,15 @@ export async function requestLoginCode(
 	}
 	if (await loginCodeSendBlocked(normalized)) return { ok: true };
 	const code = randomLoginCode();
-	await insertLoginCode(normalized, await hashLoginCode(normalized, code));
+	const codeId = await insertLoginCode(
+		normalized,
+		await hashLoginCode(normalized, code),
+	);
 	try {
 		const { sendLoginCodeEmail } = await import("#/server/resend.server");
 		await sendLoginCodeEmail(normalized, code, inviteCode);
 	} catch (err) {
-		await deleteLoginCodes(normalized);
+		await deleteLoginCode(codeId);
 		throw err;
 	}
 	return { ok: true };
@@ -374,32 +377,28 @@ export async function verifyLoginCode(input: {
 }): Promise<AdminSession> {
 	const normalized = normalizeEmail(input.email);
 	const code = input.code.replace(/\s/g, "");
-	const row = await latestLoginCode(normalized);
-	const fail = (): never => {
-		throw new Error("That code is wrong or expired");
-	};
-	if (!row) fail();
-	if (
-		Date.parse(row!.expires_at) < Date.now() ||
-		row!.attempts >= LOGIN_CODE_MAX_ATTEMPTS
-	) {
-		await deleteLoginCodes(normalized);
-		fail();
-	}
-	const attempts = await bumpLoginCodeAttempt(row!.id);
-	const expected = row!.code_hash;
+	const rows = await loginCodesFor(normalized);
+	if (!rows.length) throw new Error("That code is wrong");
 	const actual = await hashLoginCode(normalized, code);
-	if (!hashesMatch(expected, actual)) {
-		if (attempts >= LOGIN_CODE_MAX_ATTEMPTS) await deleteLoginCodes(normalized);
-		fail();
+	const match = rows.find(
+		(row) =>
+			row.attempts < LOGIN_CODE_MAX_ATTEMPTS &&
+			hashesMatch(row.code_hash, actual),
+	);
+	if (!match) {
+		const newest = rows[0]!;
+		const attempts = await bumpLoginCodeAttempt(newest.id);
+		if (attempts >= LOGIN_CODE_MAX_ATTEMPTS) await deleteLoginCode(newest.id);
+		throw new Error("That code is wrong");
 	}
+	const used = match;
 	let role = await accessRole(normalized);
 	if (!role) {
 		await claimInviteCode(input.inviteCode ?? "", normalized);
 		await addMember(normalized, "signup");
 		role = "member";
 	}
-	await deleteLoginCodes(normalized);
+	await deleteLoginCode(used.id);
 	if (role === "member") {
 		const member = await findMemberByEmail(normalized);
 		const name = isAcceptableHandle(member?.name, normalized)
@@ -419,7 +418,7 @@ export async function verifyLoginCode(input: {
 		return session;
 	}
 	const admin = await findAdminByEmail(normalized);
-	if (!admin) fail();
+	if (!admin) throw new Error("That code is wrong");
 	const session = await applyOnboarding(sessionFromAdmin(admin!));
 	await issueAdminSession(session);
 	return session;

@@ -183,7 +183,7 @@ export function ProfileAuth({
           ) : null}
           {sent ? (
             <p className="text-xs text-muted-foreground">
-              The code expires in 10 minutes and works once.
+              The code works once.
             </p>
           ) : null}
           {error ? <p className="text-xs text-red-400">{error}</p> : null}

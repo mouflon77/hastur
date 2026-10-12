@@ -1614,7 +1614,6 @@ export function memoryListLoginCodes(email: string) {
 }
 
 export function memoryInsertLoginCode(row: (typeof store.loginCodes)[number]) {
-	store.loginCodes = store.loginCodes.filter((c) => c.email !== row.email);
 	store.loginCodes.unshift({ ...row });
 }
 

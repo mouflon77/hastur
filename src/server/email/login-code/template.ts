@@ -46,7 +46,7 @@ export function renderLoginCodeEmail(input: LoginCodeEmail): {
 		eyebrow: "Sign-in code",
 		heading: "Your code is ready",
 		ledeHtml:
-			"Select the numbers below to copy them. The space in the middle does not matter. This code expires in 10 minutes and works once.",
+			"Select the numbers below to copy them. The space in the middle does not matter. This code works once.",
 		mainHtml: `<table role="presentation" width="100%" cellpadding="0" cellspacing="0">
                 <tr>
                   <td align="center" style="background:#090a0f;border:2px solid #fbca37;border-radius:16px;padding:22px 12px 18px;">

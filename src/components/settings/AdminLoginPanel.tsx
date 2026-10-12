@@ -22,8 +22,7 @@ export function AdminLoginPanel({
       <div>
         <h2 className="text-lg font-semibold tracking-tight">Sign in</h2>
         <p className="mt-1.5 text-sm text-muted-foreground">
-          Allowlisted emails only. We email a one-time code. It expires in 10
-          minutes and works once.
+          Allowlisted emails only. We email a one-time code. It works once.
         </p>
       </div>
       <form

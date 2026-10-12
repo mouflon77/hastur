@@ -1,0 +1,25 @@
+{
+  "detailStatus": 200,
+  "detailKeys": [
+    "object",
+    "id",
+    "to",
+    "from",
+    "created_at",
+    "subject",
+    "bcc",
+    "cc",
+    "reply_to",
+    "last_event",
+    "scheduled_at",
+    "message_id",
+    "html",
+    "text"
+  ],
+  "htmlLength": 5364,
+  "textLength": 570,
+  "hasUrlCode": true,
+  "hasWordCode": true,
+  "toIsArray": true,
+  "created": "2026-10-12 19:34:16.934000+00"
+}
