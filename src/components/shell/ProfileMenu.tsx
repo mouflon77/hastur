@@ -28,6 +28,7 @@ const DEFAULT_PREFS: NoticePrefs = {
 	outbreak: true,
 	reach: true,
 	messages: true,
+	mail: false,
 };
 
 function useDesktop() {
@@ -271,6 +272,20 @@ export function ProfileMenu({
 								</li>
 							))}
 						</ul>
+						<label className="mt-3 flex items-start gap-2 border-t border-white/10 pt-3 text-[12px] text-foreground">
+							<input
+								type="checkbox"
+								className="mt-0.5 accent-brand"
+								checked={prefs.mail}
+								onChange={() => togglePref("mail")}
+							/>
+							<span>
+								Email
+								<span className="mt-0.5 block text-[11px] text-muted-foreground">
+									Crucial messages and announcements from hastur.
+								</span>
+							</span>
+						</label>
 					</div>
 					<button
 						type="button"

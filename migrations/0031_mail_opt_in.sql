@@ -1,0 +1,1 @@
+ALTER TABLE notification_prefs ADD COLUMN mail INTEGER NOT NULL DEFAULT 0;

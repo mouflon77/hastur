@@ -14,6 +14,8 @@ export type NoticePrefs = {
 	outbreak: boolean;
 	reach: boolean;
 	messages: boolean;
+	/** Opt in for crucial messages and announcements by email. */
+	mail: boolean;
 };
 
 export type InboxNotice = {

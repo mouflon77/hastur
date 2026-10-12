@@ -6,6 +6,11 @@ export type AnalyticsPeriod = (typeof ANALYTICS_PERIODS)[number]
 export type StoryLane = 'early' | 'forming' | 'outbreak'
 export type OutbreakSource = 'x' | 'youtube' | 'reddit' | 'news'
 
+export type LaneCoinSplit = {
+  coin: number
+  none: number
+}
+
 export type TokenAnalytics = {
   period: AnalyticsPeriod
   tracked: number
@@ -17,6 +22,8 @@ export type TokenAnalytics = {
   dustByLane: Record<StoryLane, number>
   /** When lane-at-dust recording started. Null until that table exists. */
   dustTrackedSince: string | null
+  /** Stories in each column, split by whether a coin is connected. */
+  storiesByLane: Record<StoryLane, LaneCoinSplit>
 }
 
 export type DustLaneEvent = {
@@ -70,6 +77,20 @@ export function laneFromBands(bands: Iterable<string | null | undefined>): Story
   if (set.has('outbreak')) return 'outbreak'
   if (set.has('endemic')) return 'forming'
   return 'early'
+}
+
+export function storyLane(band: string | null | undefined): StoryLane {
+  if (band === 'outbreak') return 'outbreak'
+  if (band === 'endemic') return 'forming'
+  return 'early'
+}
+
+export function emptyStorySplit(): Record<StoryLane, LaneCoinSplit> {
+  return {
+    early: { coin: 0, none: 0 },
+    forming: { coin: 0, none: 0 },
+    outbreak: { coin: 0, none: 0 },
+  }
 }
 
 function medianHours(values: number[]): number | null {
@@ -161,5 +182,6 @@ export function aggregateTokenAnalytics(
     },
     dustByLane,
     dustTrackedSince,
+    storiesByLane: emptyStorySplit(),
   }
 }

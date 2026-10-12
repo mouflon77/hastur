@@ -1,6 +1,6 @@
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
-import { ChevronLeft, ChevronRight, Columns3 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Columns3, Eye } from "lucide-react";
 import { useEffect, useState, useTransition } from "react";
 import { z } from "zod";
 import { FeedCard } from "#/components/feed/FeedCard";
@@ -340,7 +340,12 @@ function PulsePageView() {
 
 	function setSource(next: SourceFilter) {
 		navigate({
-			search: (prev) => ({ ...prev, source: next, page: 1 }),
+			search: (prev) => ({
+				...prev,
+				source: next,
+				view: prev.view === "watching" ? "latest" : prev.view,
+				page: 1,
+			}),
 		});
 	}
 
@@ -430,14 +435,6 @@ function PulsePageView() {
 										count: viewCounts.archived,
 										active: "border-white/25 bg-white/10 text-foreground",
 									},
-									{
-										id: "watching" as const,
-										label: "Watching",
-										hint: "Stories you heart. Saved in a cookie on this browser.",
-										count: watchIds.length,
-										active:
-											"border-[#c45368]/50 bg-[#c45368]/15 text-[#f6b7b4]",
-									},
 								] as const
 							).map((t) => (
 								<button
@@ -515,6 +512,22 @@ function PulsePageView() {
 							<span className="ml-1.5 opacity-70">{t.count}</span>
 						</button>
 					))}
+					<button
+						type="button"
+						title="Stories you heart. Saved in a cookie on this browser."
+						aria-pressed={view === "watching"}
+						onClick={() => setView(view === "watching" ? "latest" : "watching")}
+						className={cn(
+							"inline-flex items-center rounded-full border px-3 py-1 text-[11px] font-bold tracking-wide transition-colors",
+							view === "watching"
+								? "border-[#c45368]/50 bg-[#c45368]/15 text-[#f6b7b4]"
+								: "border-white/10 bg-black/25 text-muted-foreground hover:border-white/20 hover:text-foreground",
+						)}
+					>
+						<Eye className="mr-1.5 h-4 w-4" />
+						Watched
+						<span className="ml-1.5 opacity-70">{watchIds.length}</span>
+					</button>
 					{signedIn ? (
 						<button
 							type="button"

@@ -286,16 +286,9 @@ export function AdminCoinRail({
       >
         <div className="mx-auto w-full max-w-7xl px-4 py-2.5 md:px-6">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <p className="text-[11px] font-semibold tracking-wide text-foreground">
-                Launches
-              </p>
-                <p className="text-[10px] text-muted-foreground">
-                {readOnly
-                  ? 'Stays pinned while you scroll'
-                  : 'Stays pinned while you scroll · drag a token onto a narrative'}
-              </p>
-            </div>
+            <p className="shrink-0 text-[11px] font-semibold tracking-wide text-foreground">
+              Launches
+            </p>
             {readOnly ? null : (
             <form
               onSubmit={onAdd}

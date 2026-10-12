@@ -16,6 +16,7 @@ const prefsSchema = z.object({
 	outbreak: z.boolean(),
 	reach: z.boolean(),
 	messages: z.boolean(),
+	mail: z.boolean(),
 });
 
 const subscriptionSchema = z.object({
@@ -27,6 +28,7 @@ const subscriptionSchema = z.object({
 const broadcastSchema = z.object({
 	title: z.string().trim().min(1).max(80),
 	body: z.string().trim().min(1).max(280),
+	email: z.boolean().optional().default(false),
 });
 
 export const listNoticesFn = createServerFn({ method: "GET" }).handler(
@@ -106,8 +108,13 @@ export const sendBroadcastFn = createServerFn({ method: "POST" })
 		const { requireAdminSession } = await import("#/server/auth.server");
 		const { broadcastNotice } = await import("#/server/notices.server");
 		const session = await requireAdminSession();
-		const sent = await broadcastNotice(session.email, data.title, data.body);
-		return { sent };
+		const sent = await broadcastNotice(
+			session.email,
+			data.title,
+			data.body,
+			data.email,
+		);
+		return sent;
 	});
 
 export type { InboxNotice };

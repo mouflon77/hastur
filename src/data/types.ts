@@ -191,4 +191,7 @@ export type RawLaunch = {
 	uri?: string | null;
 	launched_at: string;
 	lifecycle_stage?: LifecycleStage;
+	/** Spot price from the pair we indexed, when the feed includes one. */
+	price_usd?: number | null;
+	mcap_usd?: number | null;
 };

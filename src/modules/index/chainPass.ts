@@ -26,6 +26,10 @@ export async function runChainPass(opts?: {
 }): Promise<ChainPassResult> {
   try {
     await hydrateMatchContext()
+    // Price story coins before launch ingest. Ingest also calls DexScreener, and
+    // a second call from this worker often comes back empty, which left outbreak
+    // tokens with no stored price.
+    const life = await runLifecyclePass(opts?.light ? { maxTicks: 4 } : undefined)
     const [pump, pons] = await Promise.all([
       fetchPumpfunLaunches(opts?.light ? 8 : 40).catch((e) => {
         console.error('[chain] pumpfun failed', e)
@@ -45,7 +49,6 @@ export async function runChainPass(opts?: {
           console.error('[chain] relink failed', e)
           return 0
         })
-    const life = await runLifecyclePass(opts?.light ? { maxTicks: 4 } : undefined)
 
     return {
       pumpfun: pump.length,

@@ -17,7 +17,13 @@ import { displayBadges } from "#/lib/reddit";
 import { newShareCode } from "#/lib/shareCode";
 import { storyCopyKey } from "#/lib/storyLinks";
 import { loginWeekStart } from "#/lib/terms";
-import { laneFromBands } from "#/lib/tokenAnalytics";
+import {
+	emptyStorySplit,
+	laneFromBands,
+	storyLane,
+	type LaneCoinSplit,
+	type StoryLane,
+} from "#/lib/tokenAnalytics";
 import { preferLaunchMeta } from "#/modules/chain/enrich";
 import { DEFAULT_MATCH_PROMPT } from "#/modules/index/matchBrief";
 
@@ -438,11 +444,21 @@ export function memoryUpsertLaunches(raw: RawLaunch[]): Launch[] {
 				l.venue === r.venue &&
 				l.address.toLowerCase() === r.address.toLowerCase(),
 		);
+		const price = Number(r.price_usd);
+		const open = Number.isFinite(price) && price > 0 ? price : null;
 		if (existing) {
 			const meta = preferLaunchMeta(r, existing);
 			existing.name = meta.name;
 			existing.symbol = meta.symbol;
 			existing.uri = r.uri ?? null;
+			if (
+				open != null &&
+				(existing.first_price_usd == null || existing.first_price_usd <= 0)
+			) {
+				existing.first_price_usd = open;
+				existing.ath_usd = open;
+				existing.ath_at = new Date().toISOString();
+			}
 			out.push(existing);
 		} else {
 			const row: Launch = {
@@ -458,10 +474,10 @@ export function memoryUpsertLaunches(raw: RawLaunch[]): Launch[] {
 				lifecycle_stage: r.lifecycle_stage ?? "launched",
 				launched_at: r.launched_at,
 				graduated_at: null,
-				ath_usd: null,
-				ath_at: null,
+				ath_usd: open,
+				ath_at: open != null ? new Date().toISOString() : null,
 				dust_at: null,
-				first_price_usd: null,
+				first_price_usd: open,
 				final_price_usd: null,
 				final_mcap_usd: null,
 				total_supply: null,
@@ -650,6 +666,21 @@ export function memoryListFeed(): FeedItem[] {
 
 export function memoryListLaunches(): Launch[] {
 	return [...store.launches];
+}
+
+/** Strongest story band on each linked coin. Outbreak outranks the quieter bands. */
+export function memoryLaunchStoryBands(): Map<string, string> {
+	const rank: Record<string, number> = { outbreak: 3, endemic: 2, controlled: 1 };
+	const bands = new Map<string, string>();
+	for (const link of store.narrativeLaunches) {
+		const band = store.narratives.find(
+			(narrative) => narrative.id === link.narrative_id,
+		)?.sentiment_band;
+		if (!band || rank[band] == null) continue;
+		const prev = bands.get(link.launch_id);
+		if (!prev || rank[band] > (rank[prev] ?? 0)) bands.set(link.launch_id, band);
+	}
+	return bands;
 }
 
 export function memoryUpdateLaunch(
@@ -1607,13 +1638,15 @@ export function memoryRecordDustLane(
 	dustedAt: string,
 ) {
 	if (store.dustLanes.some((row) => row.launch_id === launchId)) return;
-	const bands = store.narrativeLaunches
-		.filter((link) => link.launch_id === launchId)
-		.map(
-			(link) =>
-				store.narratives.find((item) => item.id === link.narrative_id)
-					?.sentiment_band,
-		);
+	const links = store.narrativeLaunches.filter(
+		(link) => link.launch_id === launchId,
+	);
+	if (!links.length) return;
+	const bands = links.map(
+		(link) =>
+			store.narratives.find((item) => item.id === link.narrative_id)
+				?.sentiment_band,
+	);
 	store.dustLanes.push({
 		launch_id: launchId,
 		dusted_at: dustedAt,
@@ -1634,15 +1667,41 @@ export function memoryDustLaneRows(cutoff: string | null): {
 	return {
 		since,
 		events: store.dustLanes
-			.filter(
-				(row) => row.dusted_at >= since && (!cutoff || row.dusted_at >= cutoff),
-			)
+			.filter((row) => {
+				if (row.dusted_at < since) return false;
+				if (cutoff && row.dusted_at < cutoff) return false;
+				const launch = store.launches.find((item) => item.id === row.launch_id);
+				const ath = launch?.ath_usd ?? 0;
+				const finalPrice = launch?.final_price_usd ?? 0;
+				if (!(ath > 0) || !(finalPrice > 0)) return false;
+				const linked = store.narrativeLaunches.some(
+					(link) => link.launch_id === row.launch_id,
+				);
+				if (!linked) return false;
+				const drop = ((ath - finalPrice) / ath) * 100;
+				return drop >= store.settings.dust_drawdown_pct;
+			})
 			.map((row) => ({
 				dusted_at: row.dusted_at,
 				launched_at: row.launched_at,
 				lane: row.lane,
 			})),
 	};
+}
+
+export function memoryStoryCoinSplit(
+	cutoff: string | null,
+): Record<StoryLane, LaneCoinSplit> {
+	const split = emptyStorySplit();
+	const linked = new Set(
+		store.narrativeLaunches.map((link) => link.narrative_id),
+	);
+	for (const narrative of store.narratives) {
+		if (cutoff && narrative.updated_at < cutoff) continue;
+		const lane = storyLane(narrative.sentiment_band);
+		split[lane][linked.has(narrative.id) ? "coin" : "none"] += 1;
+	}
+	return split;
 }
 
 export function memoryTokenAnalyticsRows(cutoff: string | null): {
@@ -1660,8 +1719,15 @@ export function memoryTokenAnalyticsRows(cutoff: string | null): {
 		url: string | null;
 	}>;
 } {
+	const linkedIds = new Set(
+		store.narrativeLaunches.map((link) => link.launch_id),
+	);
 	const launches = store.launches
-		.filter((launch) => !cutoff || launch.launched_at >= cutoff)
+		.filter(
+			(launch) =>
+				linkedIds.has(launch.id) &&
+				(!cutoff || launch.launched_at >= cutoff),
+		)
 		.map((launch) => ({
 			id: launch.id,
 			lifecycle_stage: launch.lifecycle_stage,

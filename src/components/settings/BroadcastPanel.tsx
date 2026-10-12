@@ -5,6 +5,7 @@ import { sendBroadcastFn } from "#/server/notices";
 export function BroadcastPanel() {
 	const [title, setTitle] = useState("");
 	const [body, setBody] = useState("");
+	const [alsoEmail, setAlsoEmail] = useState(false);
 	const [status, setStatus] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [pending, setPending] = useState(false);
@@ -18,13 +19,20 @@ export function BroadcastPanel() {
 				setError(null);
 				setStatus(null);
 				setPending(true);
-				send({ data: { title, body } })
+				send({ data: { title, body, email: alsoEmail } })
 					.then((result) => {
 						setTitle("");
 						setBody("");
-						setStatus(
-							`Sent to ${result.sent} ${result.sent === 1 ? "person" : "people"}.`,
-						);
+						setAlsoEmail(false);
+						const people = `${result.sent} ${result.sent === 1 ? "person" : "people"}`;
+						const mailed =
+							result.emailed > 0
+								? ` Emailed ${result.emailed}.`
+								: alsoEmail
+									? " No emails sent — nobody has opted in."
+									: "";
+						setStatus(`Sent to ${people}.${mailed}`);
+						setError(result.emailError);
 					})
 					.catch((reason: unknown) => {
 						setError(
@@ -54,6 +62,21 @@ export function BroadcastPanel() {
 					onChange={(event) => setBody(event.target.value)}
 					className="mt-1 w-full resize-none rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm font-normal outline-none focus:border-brand"
 				/>
+			</label>
+			<label className="flex items-start gap-2 text-[12px] text-foreground">
+				<input
+					type="checkbox"
+					className="mt-0.5 accent-brand"
+					checked={alsoEmail}
+					onChange={(event) => setAlsoEmail(event.target.checked)}
+				/>
+				<span>
+					Also send as an email
+					<span className="mt-0.5 block text-[11px] text-muted-foreground">
+						Uses the hastur message template. Email goes only to people who opted
+						in under their profile.
+					</span>
+				</span>
 			</label>
 			<button
 				type="submit"

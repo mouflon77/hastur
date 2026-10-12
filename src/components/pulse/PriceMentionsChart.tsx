@@ -63,6 +63,18 @@ function axisTitle(scale: TimeScale) {
   return 'Time (days since first sight)'
 }
 
+function mergePricePoints(
+  primary: OverlayPoint[],
+  fallback: OverlayPoint[],
+): OverlayPoint[] {
+  const byTime = new Map<number, OverlayPoint>()
+  for (const point of [...fallback, ...primary]) {
+    if (point.price_usd == null || point.price_usd <= 0) continue
+    byTime.set(point.t, point)
+  }
+  return [...byTime.values()].sort((a, b) => a.t - b.t)
+}
+
 /** Impressions now vs ~1 hour earlier on the series. */
 export function impressionsHourDelta(points: OverlayPoint[]): {
   now: number
@@ -434,7 +446,12 @@ export function PriceMentionsChart({
       ? [{ t: point.t, mentions: 0, price_usd: point.price_usd }]
       : [],
   )
-  const pricePoints = geckoPoints.length > 0 ? geckoPoints : tickPoints
+  // A full candle series is the chart. One candle, or none, falls back to the
+  // prices the coin run stored, so the line still appears.
+  const pricePoints =
+    geckoPoints.length >= 2
+      ? geckoPoints
+      : mergePricePoints(geckoPoints, tickPoints)
   const fdvUsd = overlay.launch?.final_fdv_usd ?? market?.fdvUsd ?? null
   const mcapUsd = market?.mcapUsd ?? null
   const marketLoading = mint != null && market == null

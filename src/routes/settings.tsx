@@ -277,7 +277,7 @@ function SettingsPage() {
 								<>
 									<SettingsSection
 										title="Messages"
-										hint="A general notice for every member and admin. Browser push goes only to people who turned it on."
+										hint="A notice for every member and admin who left Messages on. Browser push goes only to people who turned it on. The email goes only to people who opted in."
 									>
 										<BroadcastPanel />
 									</SettingsSection>

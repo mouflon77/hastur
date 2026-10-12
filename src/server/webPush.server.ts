@@ -197,7 +197,10 @@ export async function sendWebPush(
 ): Promise<"sent" | "gone" | "skipped" | "failed"> {
 	const publicKey = process.env.VAPID_PUBLIC_KEY;
 	const privateKey = process.env.VAPID_PRIVATE_KEY;
-	if (!publicKey || !privateKey) return "skipped";
+	if (!publicKey || !privateKey) {
+		console.error("[push] skipped");
+		return "skipped";
+	}
 	try {
 		const jwt = await vapidJwt(subscription.endpoint, publicKey, privateKey);
 		const body = await encryptPayload(subscription, message);
@@ -213,13 +216,11 @@ export async function sendWebPush(
 		});
 		if (response.status === 404 || response.status === 410) return "gone";
 		if (!response.ok) {
-			console.error(
-				"[push] rejected",
-				response.status,
-				subscription.endpoint.slice(0, 48),
-			);
+			const detail = (await response.text()).slice(0, 180);
+			console.error("[push] rejected", response.status, detail);
 			return "failed";
 		}
+		console.log("[push] sent", response.status);
 		return "sent";
 	} catch (error) {
 		console.error("[push] failed", error);

@@ -5,7 +5,7 @@
  * with its own CPU budget:
  *   * /5  posts (news every time, one RSS feed; YouTube every other run; X once an hour; Grok off)
  *   * /2  coins
- *   3,13,… scores
+ *   every 10m scores, and the coin run scores again on the 10-minute marks
  */
 import handler from "@tanstack/react-start/server-entry";
 import { setDbOverride } from "#/data/db";
@@ -44,7 +44,7 @@ const ENV_KEYS = [
 
 const POSTS_CRON = "*/5 * * * *";
 const COINS_CRON = "*/2 * * * *";
-const SCORES_CRON = "3,13,23,33,43,53 * * * *";
+const SCORES_CRON = "*/10 * * * *";
 
 /**
  * Posts trigger, every 5 minutes.
@@ -61,9 +61,22 @@ export function agentsForPosts(nowMs = Date.now()): AgentId[] {
 }
 
 export function agentsForCron(cron: string, nowMs = Date.now()): AgentId[] {
-	if (cron === COINS_CRON) return ["chain"];
-	if (cron === SCORES_CRON) return ["score"];
+	if (cron === COINS_CRON) {
+		// The dedicated score trigger stopped firing. Score on the coin run
+		// every 10 minutes so Early → Forming → Outbreak still gets recorded.
+		const minute = new Date(nowMs).getUTCMinutes();
+		if (minute % 10 === 0) return ["chain", "score"];
+		return ["chain"];
+	}
 	if (cron === POSTS_CRON) return agentsForPosts(nowMs);
+	if (
+		cron === SCORES_CRON ||
+		cron.startsWith("*/10") ||
+		cron.startsWith("1-59/10") ||
+		cron.startsWith("1,11,21")
+	) {
+		return ["score"];
+	}
 	return agentsForPosts(nowMs);
 }
 
@@ -119,7 +132,7 @@ export default {
 					throw e;
 				}
 			}
-			if (controller.cron === SCORES_CRON) {
+			if (agents.includes("score")) {
 				try {
 					const sent = await deliverScoreNotices();
 					if (sent) console.log("[cron:notices] stories", sent);

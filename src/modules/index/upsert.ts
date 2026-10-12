@@ -39,6 +39,7 @@ import {
 	uniqueStories,
 } from "#/lib/storyLinks";
 import { enrichLaunchMetadata, preferLaunchMeta } from "#/modules/chain/enrich";
+import { isStubPrice } from "#/modules/chain/prices";
 import { annotateSocials, fillLaunchStories } from "#/modules/chain/tokenLore";
 import {
 	linkedStatus,
@@ -213,6 +214,19 @@ export async function upsertSignals(raw: RawSignal[]): Promise<Signal[]> {
 	return out;
 }
 
+function openingQuote(
+	raw: RawLaunch,
+): { price: number; mcap: number | null } | null {
+	const price = Number(raw.price_usd);
+	if (!Number.isFinite(price) || price <= 0) return null;
+	if (isStubPrice(raw.address, price)) return null;
+	const mcap = Number(raw.mcap_usd);
+	return {
+		price,
+		mcap: Number.isFinite(mcap) && mcap > 0 ? mcap : null,
+	};
+}
+
 export async function upsertLaunches(raw: RawLaunch[]): Promise<Launch[]> {
 	const enriched = (await enrichLaunchMetadata(raw)) as RawLaunch[];
 	const db = await getDb();
@@ -225,16 +239,37 @@ export async function upsertLaunches(raw: RawLaunch[]): Promise<Launch[]> {
 			`SELECT * FROM launches WHERE venue = ? AND address = ?`,
 			[r.venue, r.address],
 		);
+		const quote = openingQuote(r);
 		if (existing) {
 			const meta = preferLaunchMeta(r, {
 				name: String(existing.name ?? ""),
 				symbol: String(existing.symbol ?? ""),
 				address: r.address,
 			});
+			const needsOpen =
+				quote != null &&
+				(existing.first_price_usd == null ||
+					Number(existing.first_price_usd) <= 0);
 			await dbRun(
 				db,
-				`UPDATE launches SET name = ?, symbol = ?, uri = ?, chain = ? WHERE id = ?`,
-				[meta.name, meta.symbol, r.uri ?? null, r.chain, existing.id],
+				needsOpen
+					? `UPDATE launches
+             SET name = ?, symbol = ?, uri = ?, chain = ?,
+                 first_price_usd = ?, ath_usd = ?, ath_at = ?
+             WHERE id = ?`
+					: `UPDATE launches SET name = ?, symbol = ?, uri = ?, chain = ? WHERE id = ?`,
+				needsOpen
+					? [
+							meta.name,
+							meta.symbol,
+							r.uri ?? null,
+							r.chain,
+							quote.price,
+							quote.price,
+							nowIso(),
+							existing.id,
+						]
+					: [meta.name, meta.symbol, r.uri ?? null, r.chain, existing.id],
 			);
 			out.push(
 				mapLaunch({
@@ -243,17 +278,26 @@ export async function upsertLaunches(raw: RawLaunch[]): Promise<Launch[]> {
 					symbol: meta.symbol,
 					uri: r.uri ?? null,
 					chain: r.chain,
+					...(needsOpen
+						? {
+								first_price_usd: quote.price,
+								ath_usd: quote.price,
+								ath_at: nowIso(),
+							}
+						: {}),
 				}),
 			);
 		} else {
 			const id = newId();
 			const created_at = nowIso();
 			const stage = r.lifecycle_stage ?? "launched";
+			const openedAt = quote ? created_at : null;
 			await dbRun(
 				db,
 				`INSERT INTO launches
-          (id, venue, chain, address, name, symbol, uri, lifecycle_stage, launched_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (id, venue, chain, address, name, symbol, uri, lifecycle_stage, launched_at, created_at,
+           first_price_usd, ath_usd, ath_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				[
 					id,
 					r.venue,
@@ -265,6 +309,9 @@ export async function upsertLaunches(raw: RawLaunch[]): Promise<Launch[]> {
 					stage,
 					r.launched_at,
 					created_at,
+					quote?.price ?? null,
+					quote?.price ?? null,
+					openedAt,
 				],
 			);
 			out.push({
@@ -280,10 +327,10 @@ export async function upsertLaunches(raw: RawLaunch[]): Promise<Launch[]> {
 				lifecycle_stage: stage,
 				launched_at: r.launched_at,
 				graduated_at: null,
-				ath_usd: null,
-				ath_at: null,
+				ath_usd: quote?.price ?? null,
+				ath_at: openedAt,
 				dust_at: null,
-				first_price_usd: null,
+				first_price_usd: quote?.price ?? null,
 				final_price_usd: null,
 				final_mcap_usd: null,
 				total_supply: null,

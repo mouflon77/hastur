@@ -16,6 +16,7 @@ import {
 	type NoticePrefs,
 	type NoticeTrend,
 	narrativeMilestones,
+	NEAR_R0,
 	X_IMPRESSION_ALERT,
 } from "#/lib/notices";
 import {
@@ -110,6 +111,12 @@ async function applyNotificationSchema(db: HasturDb): Promise<void> {
 		"impression_count",
 		`ALTER TABLE signals ADD COLUMN impression_count INTEGER`,
 	);
+	await ensureColumn(
+		db,
+		"notification_prefs",
+		"mail",
+		`ALTER TABLE notification_prefs ADD COLUMN mail INTEGER NOT NULL DEFAULT 0`,
+	);
 	for (const column of ["near", "forming", "outbreak", "reach"] as const) {
 		const added = await ensureColumn(
 			db,
@@ -147,6 +154,7 @@ const DEFAULT_PREFS: NoticePrefs = {
 	outbreak: true,
 	reach: true,
 	messages: true,
+	mail: false,
 };
 
 function flag(value: unknown): boolean {
@@ -159,12 +167,13 @@ type PrefFlags = {
 	outbreak: number;
 	reach: number;
 	messages: number;
+	mail: number;
 };
 
 async function readPrefs(db: HasturDb, email: string): Promise<NoticePrefs> {
 	const row = await dbFirst<PrefFlags>(
 		db,
-		`SELECT near, forming, outbreak, reach, messages FROM notification_prefs WHERE email = ?`,
+		`SELECT near, forming, outbreak, reach, messages, mail FROM notification_prefs WHERE email = ?`,
 		[email],
 	);
 	if (!row) return DEFAULT_PREFS;
@@ -178,6 +187,7 @@ function prefsFromRow(row: PrefFlags): NoticePrefs {
 		outbreak: flag(row.outbreak),
 		reach: flag(row.reach),
 		messages: flag(row.messages),
+		mail: flag(row.mail),
 	};
 }
 
@@ -285,15 +295,16 @@ export async function saveNoticePrefs(
 	await dbRun(
 		db,
 		`INSERT INTO notification_prefs
-       (email, watches, messages, near, forming, outbreak, reach)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
+       (email, watches, messages, near, forming, outbreak, reach, mail)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(email) DO UPDATE SET
        watches = excluded.watches,
        messages = excluded.messages,
        near = excluded.near,
        forming = excluded.forming,
        outbreak = excluded.outbreak,
-       reach = excluded.reach`,
+       reach = excluded.reach,
+       mail = excluded.mail`,
 		[
 			email,
 			storyOn,
@@ -302,6 +313,7 @@ export async function saveNoticePrefs(
 			prefs.forming ? 1 : 0,
 			prefs.outbreak ? 1 : 0,
 			prefs.reach ? 1 : 0,
+			prefs.mail ? 1 : 0,
 		],
 	);
 }
@@ -491,8 +503,11 @@ function draftAllowed(kind: NoticeKind, pref: PrefFlags | undefined): boolean {
 	return false;
 }
 
-async function insertDrafts(db: HasturDb, drafts: Draft[]): Promise<number> {
-	if (!drafts.length) return 0;
+async function insertDrafts(
+	db: HasturDb,
+	drafts: Draft[],
+): Promise<{ count: number; emails: string[] }> {
+	if (!drafts.length) return { count: 0, emails: [] };
 	const emails = [...new Set(drafts.map((draft) => draft.email))];
 	const prefs = await dbAllInChunks<PrefFlags & { email: string }>(
 		db,
@@ -507,7 +522,7 @@ async function insertDrafts(db: HasturDb, drafts: Draft[]): Promise<number> {
 	const kept = drafts.filter((draft) =>
 		draftAllowed(draft.kind, prefByEmail.get(draft.email.toLowerCase())),
 	);
-	if (!kept.length) return 0;
+	if (!kept.length) return { count: 0, emails: [] };
 	const created = nowIso();
 	for (let i = 0; i < kept.length; i += 40) {
 		const chunk = kept.slice(i, i + 40);
@@ -562,7 +577,10 @@ async function insertDrafts(db: HasturDb, drafts: Draft[]): Promise<number> {
 			}
 		}
 	}
-	return kept.length;
+	return {
+		count: kept.length,
+		emails: [...new Set(kept.map((draft) => draft.email))],
+	};
 }
 
 /** Seed current direction so a new watch is not announced as a change. */
@@ -640,16 +658,34 @@ export async function deliverScoreNotices(): Promise<number> {
      LIMIT 20`,
 		[X_IMPRESSION_ALERT],
 	);
+	const moved = await dbAll<{ id: string }>(
+		db,
+		`SELECT n.id
+     FROM narratives n
+     JOIN narrative_notice_state s ON s.narrative_id = n.id
+     WHERE n.r0 IS NOT NULL
+       AND (
+         IFNULL(s.band, '') != IFNULL(n.sentiment_band, '')
+         OR (s.r0 < ? AND n.r0 >= ? AND n.r0 < 1)
+       )
+     ORDER BY n.updated_at DESC
+     LIMIT 30`,
+		[NEAR_R0, NEAR_R0],
+	);
 	const ids = [
 		...new Set([
 			...recent.map((row) => row.id),
 			...loud.map((row) => row.narrative_id),
+			...moved.map((row) => row.id),
 		]),
 	];
 	if (!ids.length) return 0;
-	const extra = loud
-		.map((row) => row.narrative_id)
-		.filter((id) => !recent.some((story) => story.id === id));
+	const extra = [
+		...new Set([
+			...loud.map((row) => row.narrative_id),
+			...moved.map((row) => row.id),
+		]),
+	].filter((id) => !recent.some((story) => story.id === id));
 	const extraRows = extra.length
 		? await dbAllInChunks<{
 				id: string;
@@ -730,17 +766,18 @@ export async function deliverScoreNotices(): Promise<number> {
 			}
 		}
 	}
-	await insertDrafts(db, drafts);
-	return drafts.length;
+	const inserted = await insertDrafts(db, drafts);
+	return inserted.count;
 }
 
 export async function broadcastNotice(
 	createdBy: string,
 	title: string,
 	body: string,
-): Promise<number> {
+	alsoEmail: boolean,
+): Promise<{ sent: number; emailed: number; emailError: string | null }> {
 	const db = await getDb();
-	if (!db) return 0;
+	if (!db) return { sent: 0, emailed: 0, emailError: null };
 	await ensureNotificationSchema(db);
 	const id = newId();
 	await dbRun(
@@ -761,6 +798,36 @@ export async function broadcastNotice(
 		body,
 		href: "/pulse",
 	}));
-	await insertDrafts(db, drafts);
-	return drafts.length;
+	const inserted = await insertDrafts(db, drafts);
+	if (!alsoEmail) {
+		return { sent: inserted.count, emailed: 0, emailError: null };
+	}
+	const optedIn = await dbAll<{ email: string }>(
+		db,
+		`SELECT email FROM notification_prefs
+     WHERE mail = 1
+       AND (
+         email IN (SELECT email FROM members)
+         OR email IN (SELECT email FROM admins)
+       )`,
+	);
+	if (!optedIn.length) {
+		return { sent: inserted.count, emailed: 0, emailError: null };
+	}
+	try {
+		const { sendMessageEmails } = await import("#/server/resend.server");
+		const emailed = await sendMessageEmails(
+			optedIn.map((row) => row.email),
+			title,
+			body,
+		);
+		return { sent: inserted.count, emailed, emailError: null };
+	} catch (error) {
+		return {
+			sent: inserted.count,
+			emailed: 0,
+			emailError:
+				error instanceof Error ? error.message : "Could not send the email",
+		};
+	}
 }
