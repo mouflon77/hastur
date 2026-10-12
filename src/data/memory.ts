@@ -1619,10 +1619,14 @@ export function memoryInsertLoginCode(row: (typeof store.loginCodes)[number]) {
 
 export function memoryUpdateLoginCode(
 	idOrEmail: string,
-	patch: { bump?: boolean; clearEmail?: boolean },
+	patch: { bump?: boolean; clearEmail?: boolean; remove?: boolean },
 ): number {
 	if (patch.clearEmail) {
 		store.loginCodes = store.loginCodes.filter((c) => c.email !== idOrEmail);
+		return 0;
+	}
+	if (patch.remove) {
+		store.loginCodes = store.loginCodes.filter((c) => c.id !== idOrEmail);
 		return 0;
 	}
 	const row = store.loginCodes.find((c) => c.id === idOrEmail);
