@@ -18,6 +18,7 @@ import {
 	fetchCoinGeckoOhlcv,
 	fetchCoinGeckoTokenInfo,
 	fetchCoinGeckoTopHolders,
+	fetchCoinGeckoTopPoolAddresses,
 	fetchTopSolanaMemes,
 	type CoinGeckoListedMeme,
 } from "#/modules/chain/coingeckoEnrich";
@@ -217,14 +218,17 @@ async function fillLeadMarketGaps(rows: OutbreakDeskRow[]): Promise<void> {
 
 async function attachLeadSparklines(
 	rows: OutbreakDeskRow[],
+	opts?: { maxLeads?: number; poolFallback?: boolean },
 ): Promise<void> {
-	const leads = deskLeads(rows);
+	const maxLeads = opts?.maxLeads ?? 12;
+	const poolFallback = opts?.poolFallback ?? true;
+	const leads = deskLeads(rows).slice(0, maxLeads);
 	// Low concurrency + pool fallback: all-parallel blanked mid-board rows.
 	await mapLimited(leads, OHLCV_CONCURRENCY, async (coin) => {
 		try {
 			coin.candles = await fetchCoinGeckoOhlcv(coin.address, {
 				limit: OHLCV_CANDLES,
-				poolFallback: true,
+				poolFallback,
 			});
 		} catch (error) {
 			console.warn(
@@ -237,16 +241,31 @@ async function attachLeadSparklines(
 }
 
 /** CoinGecko top holders for each Outbreak lead (Holders + coins expand). */
-async function attachLeadHolders(rows: OutbreakDeskRow[]): Promise<void> {
-	const leads = deskLeads(rows);
+async function attachLeadHolders(
+	rows: OutbreakDeskRow[],
+	opts?: { maxLeads?: number; matchPools?: boolean },
+): Promise<void> {
+	const maxLeads = opts?.maxLeads ?? 12;
+	const matchPools = opts?.matchPools !== false;
+	const leads = deskLeads(rows).slice(0, maxLeads);
 	await mapLimited(leads, OHLCV_CONCURRENCY, async (coin) => {
 		try {
-			const holders = await fetchCoinGeckoTopHolders(coin.address, 10);
+			const poolAddresses = matchPools
+				? await fetchCoinGeckoTopPoolAddresses(coin.address, 5).catch(
+						() => [] as string[],
+					)
+				: [];
+			const holders = await fetchCoinGeckoTopHolders(coin.address, 15, {
+				poolAddresses,
+			});
 			coin.holders = holders;
-			if (holders.length && coin.top10Share == null) {
-				coin.top10Share = holders
-					.slice(0, 10)
-					.reduce((sum, h) => sum + h.percentage, 0);
+			// Wallet concentration only — LP vaults are shown separately in the pie.
+			const walletShare = holders
+				.filter((h) => h.kind !== "lp")
+				.slice(0, 10)
+				.reduce((sum, h) => sum + h.percentage, 0);
+			if (holders.length) {
+				coin.top10Share = walletShare;
 			}
 		} catch (error) {
 			console.warn(
@@ -522,7 +541,11 @@ async function matchMemesToNarratives(
 	return matched;
 }
 
-async function computeDesk(): Promise<OutbreakDeskResponse> {
+async function computeDesk(opts?: {
+	/** HTTP path: fewer CG calls so free-tier Workers stay under Error 1102. */
+	light?: boolean;
+}): Promise<OutbreakDeskResponse> {
+	const light = opts?.light === true;
 	const [outbreaks, listed] = await Promise.all([
 		listOutbreakCards(),
 		fetchTopSolanaMemes(MEME_LIMIT),
@@ -549,9 +572,17 @@ async function computeDesk(): Promise<OutbreakDeskResponse> {
 	}
 
 	const rows = buildRows(outbreaks, prices);
-	await fillLeadMarketGaps(rows);
-	await attachLeadHolders(rows);
-	await attachLeadSparklines(rows);
+	if (!light) await fillLeadMarketGaps(rows);
+	const enrichCap = light ? 6 : 12;
+	await attachLeadHolders(rows, {
+		maxLeads: enrichCap,
+		// Label-based LP on light path; full pool match on cron/heavy.
+		matchPools: !light,
+	});
+	await attachLeadSparklines(rows, {
+		maxLeads: enrichCap,
+		poolFallback: !light,
+	});
 	// Desk keeps only CoinGecko's current top 30 — drop anything outside the list.
 	const matchedMemes = (await matchMemesToNarratives(memes)).slice(
 		0,
@@ -567,8 +598,23 @@ async function computeDesk(): Promise<OutbreakDeskResponse> {
 	};
 }
 
+function parseSnapshotPayload(raw: string): OutbreakDeskResponse | null {
+	try {
+		const parsed = JSON.parse(raw) as OutbreakDeskResponse;
+		if (!Array.isArray(parsed.memes)) parsed.memes = [];
+		for (const meme of parsed.memes) {
+			if (!meme.traction) meme.traction = emptyTraction();
+		}
+		if (!Array.isArray(parsed.rows)) parsed.rows = [];
+		return parsed;
+	} catch {
+		return null;
+	}
+}
+
 async function readSnapshot(
 	db: NonNullable<Awaited<ReturnType<typeof getDb>>>,
+	opts?: { allowStale?: boolean },
 ): Promise<OutbreakDeskResponse | null> {
 	const row = await dbFirst<{ payload_json: string; computed_at: string }>(
 		db,
@@ -576,18 +622,11 @@ async function readSnapshot(
 		[SNAPSHOT_ID],
 	);
 	if (!row) return null;
-	const age = Date.now() - Date.parse(row.computed_at);
-	if (!Number.isFinite(age) || age > SNAPSHOT_TTL_MS) return null;
-	try {
-		const parsed = JSON.parse(row.payload_json) as OutbreakDeskResponse;
-		if (!Array.isArray(parsed.memes)) parsed.memes = [];
-		for (const meme of parsed.memes) {
-			if (!meme.traction) meme.traction = emptyTraction();
-		}
-		return parsed;
-	} catch {
-		return null;
+	if (!opts?.allowStale) {
+		const age = Date.now() - Date.parse(row.computed_at);
+		if (!Number.isFinite(age) || age > SNAPSHOT_TTL_MS) return null;
 	}
+	return parseSnapshotPayload(row.payload_json);
 }
 
 async function writeSnapshot(
@@ -609,24 +648,37 @@ export async function getOutbreakDesk(opts?: {
 	forceRefresh?: boolean;
 }): Promise<OutbreakDeskResponse> {
 	const db = await getDb();
+	let stale: OutbreakDeskResponse | null = null;
 	if (db) {
 		await ensureHandleAndShareSchema(db);
 		if (!opts?.forceRefresh) {
 			const cached = await readSnapshot(db);
 			if (cached) return cached;
 		}
+		// Keep last good board if a rebuild trips Cloudflare Error 1102.
+		stale = await readSnapshot(db, { allowStale: true });
 	}
 
-	const payload = await computeDesk();
-	if (db) {
-		try {
-			await writeSnapshot(db, payload);
-		} catch (error) {
-			console.warn(
-				"[desk] snapshot write failed",
-				error instanceof Error ? error.message : error,
-			);
+	try {
+		// Interactive loads stay light; cron/admin forceRefresh does the heavy pass.
+		const payload = await computeDesk({ light: !opts?.forceRefresh });
+		if (db) {
+			try {
+				await writeSnapshot(db, payload);
+			} catch (error) {
+				console.warn(
+					"[desk] snapshot write failed",
+					error instanceof Error ? error.message : error,
+				);
+			}
 		}
+		return payload;
+	} catch (error) {
+		console.warn(
+			"[desk] compute failed",
+			error instanceof Error ? error.message : error,
+		);
+		if (stale) return stale;
+		throw error;
 	}
-	return payload;
 }

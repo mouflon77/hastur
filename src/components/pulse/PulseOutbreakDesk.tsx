@@ -6,9 +6,11 @@ import type { NarrativeCard } from "#/data/types";
 import { cn } from "#/lib/cn";
 import {
 	buildHolderPie,
+	buildLpVsHoldersPie,
 	moneyUsd,
 	pctLabel,
 	priceUsdFine,
+	type HolderPieSlice,
 	type OutbreakDeskCoin,
 	type OutbreakDeskMeme,
 	type OutbreakDeskResponse,
@@ -32,34 +34,44 @@ const SHARE_COLORS = [
 const HOLDER_COLORS = [
 	"#f87171",
 	"#fb923c",
-	"#fbbf24",
 	"#a3e635",
 	"#34d399",
 	"#22d3ee",
 	"#60a5fa",
 	"#a78bfa",
 	"#f472b6",
+	"#fb923c",
 ] as const;
 const HOLDER_OTHERS_COLOR = "#6b7280";
+const HOLDER_LP_COLOR = "#fbbf24";
+const HOLDER_CUMUL_COLOR = "#60a5fa";
 
-function HolderPie({ coin }: { coin: OutbreakDeskCoin }) {
-	const slices = buildHolderPie(coin.holders, 0.01);
-	if (!slices.length) {
-		return (
-			<p className="mt-2 text-[11px] text-muted-foreground">
-				No holder breakdown yet.
-			</p>
-		);
-	}
+function sliceColor(
+	slice: { key: string; kind?: string },
+	walletIndex: number,
+	mode: "lp" | "wallets",
+): string {
+	if (slice.kind === "lp" || slice.key === "lp") return HOLDER_LP_COLOR;
+	if (slice.key === "holders") return HOLDER_CUMUL_COLOR;
+	if (slice.kind === "others" || slice.key === "others")
+		return HOLDER_OTHERS_COLOR;
+	if (mode === "lp") return HOLDER_CUMUL_COLOR;
+	return HOLDER_COLORS[walletIndex % HOLDER_COLORS.length]!;
+}
 
-	const size = 120;
+function piePaths(slices: HolderPieSlice[], mode: "lp" | "wallets") {
+	const size = 112;
 	const cx = size / 2;
 	const cy = size / 2;
-	const r = 48;
+	const r = 44;
 	let angle = -Math.PI / 2;
+	let walletColorIdx = 0;
 	const paths: Array<{ d: string; color: string; key: string }> = [];
-	for (let i = 0; i < slices.length; i++) {
-		const slice = slices[i]!;
+	for (const slice of slices) {
+		const colorIdx =
+			slice.kind === "wallet" && slice.key !== "holders"
+				? walletColorIdx++
+				: walletColorIdx;
 		const sweep = Math.min(slice.share, 1) * Math.PI * 2;
 		const end = angle + sweep;
 		const large = sweep > Math.PI ? 1 : 0;
@@ -67,10 +79,7 @@ function HolderPie({ coin }: { coin: OutbreakDeskCoin }) {
 		const y1 = cy + r * Math.sin(angle);
 		const x2 = cx + r * Math.cos(end);
 		const y2 = cy + r * Math.sin(end);
-		const color =
-			slice.key === "others"
-				? HOLDER_OTHERS_COLOR
-				: HOLDER_COLORS[i % HOLDER_COLORS.length]!;
+		const color = sliceColor(slice, colorIdx, mode);
 		if (slice.share >= 0.999) {
 			paths.push({
 				key: slice.key,
@@ -86,52 +95,131 @@ function HolderPie({ coin }: { coin: OutbreakDeskCoin }) {
 		}
 		angle = end;
 	}
+	return { size, paths };
+}
+
+function MiniPieChart({
+	title,
+	slices,
+	mode,
+	ariaLabel,
+	footer,
+}: {
+	title: string;
+	slices: HolderPieSlice[];
+	mode: "lp" | "wallets";
+	ariaLabel: string;
+	footer?: string;
+}) {
+	if (!slices.length) return null;
+	const { size, paths } = piePaths(slices, mode);
+	return (
+		<div className="min-w-0 flex-1 basis-[12rem]">
+			<p className="mb-2 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+				{title}
+			</p>
+			<div className="flex flex-wrap items-start gap-3">
+				<svg
+					viewBox={`0 0 ${size} ${size}`}
+					className="h-[6.5rem] w-[6.5rem] shrink-0"
+					aria-label={ariaLabel}
+				>
+					{paths.map((p) => (
+						<path
+							key={p.key}
+							d={p.d}
+							fill={p.color}
+							stroke="#0a0a0a"
+							strokeWidth="1"
+						/>
+					))}
+				</svg>
+				<ul className="min-w-0 flex-1 space-y-1">
+					{slices.map((slice, i) => {
+						const colorIdx = slices
+							.slice(0, i)
+							.filter((s) => s.kind === "wallet" && s.key !== "holders")
+							.length;
+						return (
+							<li
+								key={slice.key}
+								className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground"
+							>
+								<span className="flex min-w-0 items-center gap-1.5">
+									<span
+										className="h-2 w-2 shrink-0 rounded-sm"
+										style={{
+											backgroundColor: sliceColor(slice, colorIdx, mode),
+										}}
+									/>
+									<span
+										className={
+											slice.kind === "lp"
+												? "truncate font-semibold text-amber-200/90"
+												: "truncate font-mono"
+										}
+									>
+										{slice.kind === "others"
+											? "Others (<1% + rest)"
+											: slice.label}
+									</span>
+								</span>
+								<span className="num shrink-0 text-foreground">
+									{pctLabel(slice.share)}
+								</span>
+							</li>
+						);
+					})}
+					{footer ? (
+						<li className="pt-1 text-[10px] text-muted-foreground">{footer}</li>
+					) : null}
+				</ul>
+			</div>
+		</div>
+	);
+}
+
+function HolderPie({ coin }: { coin: OutbreakDeskCoin }) {
+	const lpSlices = buildLpVsHoldersPie(coin.holders);
+	const walletSlices = buildHolderPie(coin.holders, 0.01);
+	if (!lpSlices.length && !walletSlices.length) {
+		return (
+			<p className="mt-2 text-[11px] text-muted-foreground">
+				No holder breakdown yet.
+			</p>
+		);
+	}
+
+	const lpSlice = lpSlices.find((s) => s.kind === "lp");
+	const overviewFooter = [
+		coin.holdersCount != null
+			? `${coin.holdersCount.toLocaleString()} holders`
+			: null,
+		lpSlice ? `LP ${pctLabel(lpSlice.share)}` : null,
+	]
+		.filter(Boolean)
+		.join(" · ");
+	const walletsFooter =
+		coin.top10Share != null
+			? `Top wallets ${pctLabel(coin.top10Share)} of supply`
+			: "Share of non-LP supply";
 
 	return (
-		<div className="mt-3 flex flex-wrap items-center gap-4">
-			<svg
-				viewBox={`0 0 ${size} ${size}`}
-				className="h-[7.5rem] w-[7.5rem] shrink-0"
-				aria-label={`Holder share for $${coin.symbol}`}
-			>
-				{paths.map((p) => (
-					<path key={p.key} d={p.d} fill={p.color} stroke="#0a0a0a" strokeWidth="1" />
-				))}
-			</svg>
-			<ul className="min-w-0 flex-1 space-y-1">
-				{slices.map((slice, i) => (
-					<li
-						key={slice.key}
-						className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground"
-					>
-						<span className="flex min-w-0 items-center gap-1.5">
-							<span
-								className="h-2 w-2 shrink-0 rounded-sm"
-								style={{
-									backgroundColor:
-										slice.key === "others"
-											? HOLDER_OTHERS_COLOR
-											: HOLDER_COLORS[i % HOLDER_COLORS.length],
-								}}
-							/>
-							<span className="truncate font-mono">
-								{slice.key === "others" ? "Others (<1% + rest)" : slice.label}
-							</span>
-						</span>
-						<span className="num shrink-0 text-foreground">
-							{pctLabel(slice.share)}
-						</span>
-					</li>
-				))}
-				{coin.holdersCount != null ? (
-					<li className="pt-1 text-[10px] text-muted-foreground">
-						{coin.holdersCount.toLocaleString()} holders
-						{coin.top10Share != null
-							? ` · top 10 ${pctLabel(coin.top10Share)}`
-							: ""}
-					</li>
-				) : null}
-			</ul>
+		<div className="mt-3 flex flex-wrap gap-6">
+			<MiniPieChart
+				title="LP vs holders"
+				slices={lpSlices}
+				mode="lp"
+				ariaLabel={`LP vs holders for $${coin.symbol}`}
+				footer={overviewFooter || undefined}
+			/>
+			<MiniPieChart
+				title="Holders"
+				slices={walletSlices}
+				mode="wallets"
+				ariaLabel={`Holder concentration for $${coin.symbol}`}
+				footer={walletsFooter}
+			/>
 		</div>
 	);
 }

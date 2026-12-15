@@ -1344,7 +1344,8 @@ function PulsePageView() {
 									onClick={() => {
 										setOutbreakDeskLoading(true);
 										setLoadError(null);
-										reloadOutbreakDesk({ forceRefresh: true })
+										// Soft reload first — forceRefresh can trip Worker CPU limits.
+										reloadOutbreakDesk()
 											.catch(() =>
 												setLoadError(
 													"Pulse is busy on Cloudflare. Wait a moment and try again.",
@@ -1362,7 +1363,8 @@ function PulsePageView() {
 							loading={outbreakDeskLoading}
 							onRefresh={() => {
 								setOutbreakDeskLoading(true);
-								reloadOutbreakDesk({ forceRefresh: true })
+								setLoadError(null);
+								reloadOutbreakDesk()
 									.catch(() =>
 										setLoadError(
 											"Pulse is busy on Cloudflare. Wait a moment and try again.",

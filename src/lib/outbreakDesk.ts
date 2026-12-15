@@ -23,6 +23,8 @@ export type OutbreakDeskCoin = {
 		address: string;
 		percentage: number;
 		label: string | null;
+		/** Pool / AMM vault vs ordinary wallet. */
+		kind?: "wallet" | "lp";
 	}>;
 	candles: Array<{
 		t: number;
@@ -134,31 +136,121 @@ export type HolderPieSlice = {
 	key: string;
 	label: string;
 	share: number;
+	kind: "wallet" | "lp" | "others";
 };
 
+const LP_LABEL_RE =
+	/\b(lp|pool|vault|amm|raydium|meteora|orca|pumpswap|pump\.fun|lifinity|phoenix|openbook|serum|fluxbeam|invariant)\b/i;
+
+function holderKind(
+	h: OutbreakDeskCoin["holders"][number],
+): "wallet" | "lp" {
+	if (h.kind === "lp" || h.kind === "wallet") return h.kind;
+	if (h.label && LP_LABEL_RE.test(h.label)) return "lp";
+	return "wallet";
+}
+
+/** Clamp + coerce a holder weight to a 0–1 fraction of supply. */
+function asFraction(pct: number): number {
+	if (!Number.isFinite(pct) || pct <= 0) return 0;
+	// CG top_holders uses 0–100 strings ("31.0041"); tolerate 0–1 too.
+	const frac = pct > 1 ? pct / 100 : pct;
+	return Math.min(1, Math.max(0, frac));
+}
+
+function splitHolders(holders: OutbreakDeskCoin["holders"]) {
+	const lp = holders.filter((h) => holderKind(h) === "lp");
+	const wallets = holders.filter((h) => holderKind(h) === "wallet");
+	const lpWeight = lp.reduce((sum, h) => sum + asFraction(h.percentage), 0);
+	const walletWeight = wallets.reduce(
+		(sum, h) => sum + asFraction(h.percentage),
+		0,
+	);
+	return { lp, wallets, lpWeight, walletWeight };
+}
+
+/** Force pie slices to sum to exactly 1 (100%). */
+function normalizeSlices(slices: HolderPieSlice[]): HolderPieSlice[] {
+	const total = slices.reduce((sum, s) => sum + s.share, 0);
+	if (total <= 0) return [];
+	return slices.map((s) => ({ ...s, share: s.share / total }));
+}
+
+/** Two-slice overview: LP / pools vs all other holders (sums to 100%). */
+export function buildLpVsHoldersPie(
+	holders: OutbreakDeskCoin["holders"],
+): HolderPieSlice[] {
+	if (!holders.length) return [];
+	const { lp, lpWeight, walletWeight } = splitHolders(holders);
+	const slices: HolderPieSlice[] = [];
+	if (lpWeight > 0) {
+		const lpLabel =
+			lp.length === 1 && lp[0]?.label
+				? `LP · ${lp[0].label}`
+				: `LP / pools${lp.length > 1 ? ` (${lp.length})` : ""}`;
+		slices.push({
+			key: "lp",
+			label: lpLabel,
+			share: lpWeight,
+			kind: "lp",
+		});
+	}
+	// Prefer known wallet weight; if LP dominates the list, still show remainder
+	// of supply as holders when wallet rows are thin.
+	const holdersWeight =
+		walletWeight > 0
+			? walletWeight
+			: Math.max(0, 1 - Math.min(1, lpWeight));
+	if (holdersWeight > 0) {
+		slices.push({
+			key: "holders",
+			label: "Holders",
+			share: holdersWeight,
+			kind: "wallet",
+		});
+	}
+	return normalizeSlices(slices);
+}
+
 /**
- * Pie slices from CoinGecko top holders: keep wallets ≥ minShare labeled;
- * fold smaller wallets + residual supply into grey "Others".
+ * Wallet concentration only (LP excluded).
+ * Slice weights come from wallet % of supply, then normalized to 100%.
  */
 export function buildHolderPie(
 	holders: OutbreakDeskCoin["holders"],
 	minShare = 0.01,
 ): HolderPieSlice[] {
 	if (!holders.length) return [];
-	const major = holders.filter((h) => h.percentage >= minShare);
-	const minorSum = holders
-		.filter((h) => h.percentage < minShare)
-		.reduce((sum, h) => sum + h.percentage, 0);
-	const majorSum = major.reduce((sum, h) => sum + h.percentage, 0);
-	const residual = Math.max(0, 1 - majorSum - minorSum);
-	const others = minorSum + residual;
-	const slices: HolderPieSlice[] = major.map((h, i) => ({
-		key: h.address || `h-${i}`,
-		label: h.label ?? `${h.address.slice(0, 4)}…${h.address.slice(-4)}`,
-		share: h.percentage,
+	const { wallets } = splitHolders(holders);
+	if (!wallets.length) return [];
+
+	const weighted = wallets.map((h, i) => ({
+		h,
+		i,
+		frac: asFraction(h.percentage),
 	}));
-	if (others >= 0.005) {
-		slices.push({ key: "others", label: "Others", share: others });
+	const major = weighted.filter((w) => w.frac >= minShare);
+	const minorSum = weighted
+		.filter((w) => w.frac < minShare)
+		.reduce((sum, w) => sum + w.frac, 0);
+
+	const slices: HolderPieSlice[] = [];
+	for (const { h, i, frac } of major) {
+		if (frac <= 0) continue;
+		slices.push({
+			key: h.address || `h-${i}`,
+			label: h.label ?? `${h.address.slice(0, 4)}…${h.address.slice(-4)}`,
+			share: frac,
+			kind: "wallet",
+		});
 	}
-	return slices;
+	if (minorSum > 0) {
+		slices.push({
+			key: "others",
+			label: "Others",
+			share: minorSum,
+			kind: "others",
+		});
+	}
+	return normalizeSlices(slices);
 }

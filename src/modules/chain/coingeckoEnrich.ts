@@ -30,7 +30,23 @@ export type CoinGeckoHolder = {
 	address: string;
 	percentage: number;
 	label: string | null;
+	/** Pool / AMM vault vs ordinary wallet (from CG label or pool match). */
+	kind: "wallet" | "lp";
 };
+
+/** CoinGecko often tags pool vaults as "LP", "Raydium", etc. */
+const LP_LABEL_RE =
+	/\b(lp|pool|vault|amm|raydium|meteora|orca|pumpswap|pump\.fun|lifinity|phoenix|openbook|serum|fluxbeam|invariant)\b/i;
+
+export function classifyHolderKind(
+	label: string | null | undefined,
+	address: string,
+	poolAddresses?: Set<string> | null,
+): "wallet" | "lp" {
+	if (poolAddresses?.has(address)) return "lp";
+	if (label && LP_LABEL_RE.test(label)) return "lp";
+	return "wallet";
+}
 
 export type CoinGeckoCandle = {
 	t: number;
@@ -81,9 +97,10 @@ function asNum(v: unknown): number | null {
 
 function asShare(v: unknown): number | null {
 	const n = asNum(v);
-	if (n == null) return null;
-	// CoinGecko sometimes returns 0–100, sometimes 0–1.
-	return n > 1 ? n / 100 : n;
+	if (n == null || n < 0) return null;
+	// CoinGecko top_holders uses 0–100 ("31.0041"); some fields are already 0–1.
+	const frac = n > 1 ? n / 100 : n;
+	return Math.min(1, frac);
 }
 
 /** Token metadata + holder concentration + mint/freeze authorities. */
@@ -138,10 +155,23 @@ export async function fetchCoinGeckoTokenInfo(
 	};
 }
 
-/** Top holders by balance. Solana max is 40; Desk uses 10. */
+/** Top pool addresses for a mint (largest reserve first). */
+export async function fetchCoinGeckoTopPoolAddresses(
+	mint: string,
+	limit = 5,
+): Promise<string[]> {
+	if (!isLikelyRealMint(mint, "solana")) return [];
+	const key = await withKey();
+	if (!key) return [];
+	const rows = await listTopPools(mint, key);
+	return rows.slice(0, limit).map((r) => r.address);
+}
+
+/** Top holders by balance. Solana max is 40; Desk uses 15 so LP can be split out. */
 export async function fetchCoinGeckoTopHolders(
 	mint: string,
-	holders = 10,
+	holders = 15,
+	opts?: { poolAddresses?: string[] },
 ): Promise<CoinGeckoHolder[]> {
 	if (!isLikelyRealMint(mint, "solana")) return [];
 	const key = await withKey();
@@ -151,24 +181,53 @@ export async function fetchCoinGeckoTopHolders(
 		key,
 	);
 	if (!res.ok) return [];
+	// Current CG shape: data.attributes.holders[]
+	// Legacy (unused): data[] with per-row attributes — still accepted.
 	const json = res.json as {
-		data?: Array<{
-			attributes?: {
-				address?: string;
-				percentage?: string | number;
-				label?: string | null;
-			};
-		}>;
+		data?:
+			| {
+					attributes?: {
+						holders?: Array<{
+							address?: string;
+							percentage?: string | number;
+							label?: string | null;
+						}>;
+					};
+			  }
+			| Array<{
+					attributes?: {
+						address?: string;
+						percentage?: string | number;
+						label?: string | null;
+					};
+			  }>;
 	};
+	const rawRows: Array<{
+		address?: string;
+		percentage?: string | number;
+		label?: string | null;
+	}> = Array.isArray(json.data)
+		? (json.data ?? []).map((row) => ({
+				address: row.attributes?.address,
+				percentage: row.attributes?.percentage,
+				label: row.attributes?.label ?? null,
+			}))
+		: (json.data?.attributes?.holders ?? []);
+
+	const poolSet = new Set(
+		(opts?.poolAddresses ?? []).map((a) => a.trim()).filter(Boolean),
+	);
 	const out: CoinGeckoHolder[] = [];
-	for (const row of json.data ?? []) {
-		const address = row.attributes?.address;
-		const pct = asShare(row.attributes?.percentage);
+	for (const row of rawRows) {
+		const address = row.address;
+		const pct = asShare(row.percentage);
 		if (!address || pct == null) continue;
+		const label = row.label ?? null;
 		out.push({
 			address,
 			percentage: pct,
-			label: row.attributes?.label ?? null,
+			label,
+			kind: classifyHolderKind(label, address, poolSet),
 		});
 	}
 	return out;
@@ -210,15 +269,15 @@ export async function fetchCoinGeckoOhlcv(
 	return parseOhlcv(poolRes.json);
 }
 
-async function topPoolAddress(
+async function listTopPools(
 	mint: string,
 	key: string,
-): Promise<string | null> {
+): Promise<Array<{ address: string; usd: number }>> {
 	const res = await cgGet(
 		`/onchain/networks/solana/tokens/${mint}/pools?page=1`,
 		key,
 	);
-	if (!res.ok) return null;
+	if (!res.ok) return [];
 	const json = res.json as {
 		data?: Array<{
 			attributes?: {
@@ -227,14 +286,25 @@ async function topPoolAddress(
 			};
 		}>;
 	};
-	let best: { address: string; usd: number } | null = null;
+	const rows: Array<{ address: string; usd: number }> = [];
 	for (const pool of json.data ?? []) {
 		const address = pool.attributes?.address;
 		if (!address) continue;
-		const usd = Number(pool.attributes?.reserve_in_usd ?? 0);
-		if (!best || usd > best.usd) best = { address, usd };
+		rows.push({
+			address,
+			usd: Number(pool.attributes?.reserve_in_usd ?? 0) || 0,
+		});
 	}
-	return best?.address ?? null;
+	rows.sort((a, b) => b.usd - a.usd);
+	return rows;
+}
+
+async function topPoolAddress(
+	mint: string,
+	key: string,
+): Promise<string | null> {
+	const rows = await listTopPools(mint, key);
+	return rows[0]?.address ?? null;
 }
 
 function parseOhlcv(json: unknown): CoinGeckoCandle[] {
