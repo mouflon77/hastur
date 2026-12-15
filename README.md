@@ -1,8 +1,10 @@
-# hastur — Pulse + Feed
+# hastur — Pulse + Outbreak Desk
 
-Attention intelligence for viral topics, with related **pump.fun** (Solana) and **Pons** (Robinhood Chain) launches via Alchemy. Indexed in **Cloudflare D1**. Hosted on Cloudflare Workers.
+Attention intelligence for viral topics and memecoins, with related **pump.fun** (Solana) and **Pons** (Robinhood Chain) launches via Alchemy. Indexed in **Cloudflare D1**. Hosted on Cloudflare Workers.
 
-Surfaces: **Pulse**, **Feed**, **Settings**, **Match Lab**. No login, wallets, or trading.
+Surfaces: **Pulse**, **Outbreak Desk** (CoinGecko top-30 + traction), **Account** (wallet holdings / PnL), **Settings** / admin (including Treasury). Members sign in; Desk buy/sell routes through Jupiter with a platform fee into Hastur fee ATAs.
+
+See [SECURITY.md](./SECURITY.md) before making this repository public.
 
 ## Stack
 
@@ -97,7 +99,13 @@ npx wrangler secret put RAPIDAPI_KEY
 npx wrangler secret put SUPER_ADMIN_EMAIL
 npx wrangler secret put ADMIN_PASSWORD
 # npx wrangler secret put ADMIN_SESSION_SECRET
+npx wrangler secret put JUPITER_API_KEY
+npx wrangler secret put COINGECKO_API_KEY
+npx wrangler secret put RESEND_API_KEY
+# npx wrangler secret put VAPID_PRIVATE_KEY
 ```
+
+Desk fee ATAs + treasury **owner pubkey** go in `wrangler.toml` `[vars]` (public). Never store the treasury seed in git or Worker secrets.
 
 ### 5. Deploy
 

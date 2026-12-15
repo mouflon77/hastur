@@ -3,11 +3,38 @@ node_modules
 dist
 dist-ssr
 *.local
+
+# Secrets & local env — never commit
 .env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+
+# Solana / crypto key material
+*.pem
+*.p12
+id.json
+**/id.json
+*keypair*
+*-keypair.json
+hastur-treasury*
+
+# Build / framework caches
 .nitro
 .tanstack
 .wrangler
 .output
 .vinxi
 __unconfig*
+
+# Editor / agent local state
+.cursor/
+!.cursor/plans/
+.vscode/*.log
 todos.json
+
+# OS / misc
+Thumbs.db
+*.log
+npm-debug.log*
