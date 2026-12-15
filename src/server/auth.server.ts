@@ -100,13 +100,29 @@ async function passwordMatches(input: string): Promise<boolean> {
 /** Super, admin, or advisor. Advisors stay out of requireAdminSession. */
 export async function requireStaffSession(): Promise<AdminSession> {
 	const session = await readAdminSession();
-	if (!session || session.role === "member") throw new Error("Unauthorized");
+	if (!session) throw new Error("Unauthorized");
 	const admin = await findAdminByEmail(session.email);
 	if (!admin) {
+		if (session.role === "member") throw new Error("Unauthorized");
 		clearAdminSession();
 		throw new Error("Unauthorized");
 	}
-	return sessionFromAdmin(admin);
+	const hash = await passwordHashForEmail(admin.email);
+	const next = await applyOnboarding(
+		sessionFromAdmin({
+			...admin,
+			has_password: Boolean(hash?.startsWith("pbkdf2:")),
+		}),
+	);
+	// Cookie can still say member/advisor after a promotion — refresh it.
+	if (
+		session.role !== next.role ||
+		session.name !== next.name ||
+		JSON.stringify(session.permissions) !== JSON.stringify(next.permissions)
+	) {
+		await issueAdminSession(next);
+	}
+	return next;
 }
 
 export async function requireAdminSession(): Promise<AdminSession> {
@@ -135,34 +151,42 @@ export async function requireSuperSession(): Promise<AdminSession> {
 export async function getAdminSession(): Promise<AdminSession | null> {
 	const session = await readAdminSession();
 	if (!session) return null;
-	if (session.role === "member") {
-		const member = await findMemberByEmail(session.email);
-		if (!member) {
-			clearAdminSession();
-			return null;
-		}
-		const name = isAcceptableHandle(member.name, member.email)
-			? member.name
-			: null;
-		return applyOnboarding({
-			...session,
-			name,
-			handleRevoked: Boolean(member.handleRevoked) && !name,
-			termsCurrent: member.termsVersion === TERMS_VERSION,
-		});
-	}
 	const admin = await findAdminByEmail(session.email);
-	if (!admin) {
+	if (admin) {
+		const hash = await passwordHashForEmail(admin.email);
+		const next = await applyOnboarding(
+			sessionFromAdmin({
+				...admin,
+				has_password: Boolean(hash?.startsWith("pbkdf2:")),
+			}),
+		);
+		if (
+			session.role !== next.role ||
+			session.name !== next.name ||
+			JSON.stringify(session.permissions) !== JSON.stringify(next.permissions)
+		) {
+			await issueAdminSession(next);
+		}
+		return next;
+	}
+	if (session.role !== "member") {
 		clearAdminSession();
 		return null;
 	}
-	const hash = await passwordHashForEmail(admin.email);
-	return applyOnboarding(
-		sessionFromAdmin({
-			...admin,
-			has_password: Boolean(hash?.startsWith("pbkdf2:")),
-		}),
-	);
+	const member = await findMemberByEmail(session.email);
+	if (!member) {
+		clearAdminSession();
+		return null;
+	}
+	const name = isAcceptableHandle(member.name, member.email)
+		? member.name
+		: null;
+	return applyOnboarding({
+		...session,
+		name,
+		handleRevoked: Boolean(member.handleRevoked) && !name,
+		termsCurrent: member.termsVersion === TERMS_VERSION,
+	});
 }
 
 export async function acceptCurrentTerms(): Promise<AdminSession> {

@@ -16,6 +16,11 @@ const AGENTS: Array<{ id: AgentId; label: string; blurb: string }> = [
     blurb: 'One RSS feed each run, rotating the list. Cron: every 5m',
   },
   {
+    id: 'reddit',
+    label: 'Reddit',
+    blurb: 'Rotates enabled Reddit RSS feeds. Cron: every 10m',
+  },
+  {
     id: 'youtube',
     label: 'YouTube',
     blurb: 'mostPopular chart → narratives. Cron: every 10m',
@@ -107,9 +112,10 @@ export function AgentsPanel({
               </div>
               {last ? (
                 <p className="mt-2 text-[11px] text-muted-foreground">
-                  Last · fetched {last.fetched} · saved {last.saved}
+                  Last ({formatWhen(last.started_at)}) · fetched {last.fetched} · saved {last.saved}
                   {' · narratives '}
                   {last.narratives}
+                  {last.detail?.feed ? ` · ${String(last.detail.feed).slice(0, 48)}` : ''}
                   {last.error ? ` · ${last.error.slice(0, 120)}` : ''}
                 </p>
               ) : (

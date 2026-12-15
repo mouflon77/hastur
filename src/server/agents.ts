@@ -59,7 +59,17 @@ export const listAgentRunsPageFn = createServerFn({ method: 'GET' })
         page: z.number().int().min(1).optional(),
         pageSize: z.number().int().min(1).max(50).optional(),
         agent: z
-          .enum(['', 'news', 'youtube', 'x', 'grok', 'chain', 'score', 'match'])
+          .enum([
+            '',
+            'news',
+            'reddit',
+            'youtube',
+            'x',
+            'grok',
+            'chain',
+            'score',
+            'match',
+          ])
           .optional(),
         when: z.string().max(80).optional(),
         tzOffsetMinutes: z.number().int().min(-840).max(840).optional(),
@@ -82,7 +92,15 @@ export const runAgentFn = createServerFn({ method: 'POST' })
   .validator((data: unknown) =>
     z
       .object({
-        agent: z.enum(['news', 'youtube', 'x', 'grok', 'chain', 'score']),
+        agent: z.enum([
+          'news',
+          'reddit',
+          'youtube',
+          'x',
+          'grok',
+          'chain',
+          'score',
+        ]),
       })
       .parse(data),
   )

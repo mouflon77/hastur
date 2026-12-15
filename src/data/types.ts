@@ -54,6 +54,12 @@ export type Launch = {
 	total_supply: number | null;
 	/** Latest price times total supply. */
 	final_fdv_usd: number | null;
+	/** Peak fully diluted value seen so far. */
+	ath_fdv_usd: number | null;
+	/** When ath_fdv_usd was last raised. */
+	ath_fdv_at: string | null;
+	/** Provider behind the last cron price: coingecko, dexscreener, geckoterminal, alchemy. */
+	price_source?: string | null;
 };
 
 export type Signal = {
@@ -87,6 +93,10 @@ export type Narrative = {
 	v_abn: number | null;
 	/** SIR reproduction number. */
 	r0: number | null;
+	/** Peak SIR reproduction number seen so far. */
+	r0_peak?: number | null;
+	/** When r0_peak was last raised. */
+	r0_peak_at?: string | null;
 	sentiment_band: SentimentBand | null;
 	/** 1 when the story bridges two sources in the last hour. */
 	bridge: boolean;
@@ -107,10 +117,21 @@ export type NarrativeCard = Narrative & {
 	cover: NarrativeCover;
 	/** Latest impression bucket versus the one before it on the narrative chart. */
 	trend: NarrativeTrend;
+	/** Current R₀ versus the last notice snapshot. */
+	r0_trend?: NarrativeTrend;
 };
 
 export type CoinRow = Launch & {
-	narratives: Array<{ id: string; title: string; score: number }>;
+	narratives: Array<{
+		id: string;
+		title: string;
+		score: number;
+		stage?: NarrativeStage;
+		sentiment_band?: SentimentBand | null;
+		archived?: boolean;
+		updated_at?: string;
+		pinned?: boolean;
+	}>;
 };
 
 export type FeedItem = Signal & {

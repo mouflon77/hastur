@@ -1,56 +1,24 @@
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
+import { useWallet } from "@solana/wallet-adapter-react";
 import { User } from "lucide-react";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { BetaTesterBadge } from "#/components/brand/Hastur";
+import {
+	CreateWalletLink,
+	WalletConnectButton,
+} from "#/components/wallet/WalletConnectButton";
 import type { AdminSession } from "#/data/adminTypes";
-import type { NoticePrefs } from "#/lib/notices";
+import { moneyUsd } from "#/lib/outbreakDesk";
 import { isAcceptableHandle } from "#/lib/profileName";
 import { logoutAdminFn } from "#/server/auth";
-import {
-	deletePushSubscriptionFn,
-	listNoticesFn,
-	saveNoticePrefsFn,
-	savePushSubscriptionFn,
-} from "#/server/notices";
+import { listDeskHoldingsFn } from "#/server/swap";
 
-const NOTICE_CHOICES = [
-	["near", "Early", "R₀ getting close to 1"],
-	["forming", "Forming", "R₀ crossed 1"],
-	["outbreak", "Outbreak", "R₀ crossed 2"],
-	["reach", "X 50k", "Impressions on X"],
-	["messages", "Messages", "From hastur"],
-] as const;
-
-const DEFAULT_PREFS: NoticePrefs = {
-	near: true,
-	forming: true,
-	outbreak: true,
-	reach: true,
-	messages: true,
-	mail: false,
+type PreviewHolding = {
+	symbol: string;
+	uiAmount: number;
+	valueUsd: number | null;
 };
-
-function useDesktop() {
-	const [desktop, setDesktop] = useState(false);
-	useEffect(() => {
-		const media = window.matchMedia("(min-width: 768px)");
-		const apply = () => setDesktop(media.matches);
-		apply();
-		media.addEventListener("change", apply);
-		return () => media.removeEventListener("change", apply);
-	}, []);
-	return desktop;
-}
-
-function keyBytes(value: string): Uint8Array {
-	const pad = value.length % 4 === 0 ? "" : "=".repeat(4 - (value.length % 4));
-	const b64 = value.replace(/-/g, "+").replace(/_/g, "/") + pad;
-	const bin = atob(b64);
-	const out = new Uint8Array(bin.length);
-	for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-	return out;
-}
 
 export function ProfileMenu({
 	session,
@@ -59,40 +27,19 @@ export function ProfileMenu({
 	session: AdminSession;
 	onSession: (next: AdminSession | null) => void;
 }) {
-	const desktop = useDesktop();
 	const [open, setOpen] = useState(false);
-	const [prefs, setPrefs] = useState<NoticePrefs>(DEFAULT_PREFS);
-	const [push, setPush] = useState(false);
-	const [vapid, setVapid] = useState<string | null>(null);
-	const [hint, setHint] = useState<string | null>(null);
-	const [busy, setBusy] = useState(false);
 	const [pending, start] = useTransition();
 	const root = useRef<HTMLDivElement>(null);
-	const loadNotices = useServerFn(listNoticesFn);
-	const savePrefs = useServerFn(saveNoticePrefsFn);
-	const saveSub = useServerFn(savePushSubscriptionFn);
-	const dropSub = useServerFn(deletePushSubscriptionFn);
 	const logout = useServerFn(logoutAdminFn);
+	const loadHoldings = useServerFn(listDeskHoldingsFn);
 	const navigate = useNavigate();
+	const { publicKey, connected } = useWallet();
+	const [solUi, setSolUi] = useState<number | null>(null);
+	const [preview, setPreview] = useState<PreviewHolding[]>([]);
+	const [holdingsError, setHoldingsError] = useState<string | null>(null);
 	const handle = isAcceptableHandle(session.name, session.email)
 		? session.name
 		: null;
-
-	useEffect(() => {
-		if (!open) return;
-		let cancelled = false;
-		loadNotices()
-			.then((next) => {
-				if (cancelled) return;
-				setPrefs(next.prefs);
-				setPush(next.push);
-				setVapid(next.vapidPublicKey);
-			})
-			.catch(() => undefined);
-		return () => {
-			cancelled = true;
-		};
-	}, [open, loadNotices]);
 
 	useEffect(() => {
 		if (!open) return;
@@ -110,90 +57,34 @@ export function ProfileMenu({
 		};
 	}, [open]);
 
-	async function togglePref(key: keyof NoticePrefs) {
-		const next = { ...prefs, [key]: !prefs[key] };
-		setPrefs(next);
-		try {
-			await savePrefs({ data: next });
-		} catch {
-			setPrefs(prefs);
-		}
-	}
-
-	async function turnOn() {
-		setHint(null);
-		if (!desktop) return;
-		if (!vapid) {
-			setHint("Browser push is not configured on this server yet.");
+	useEffect(() => {
+		if (!open || !connected || !publicKey) {
+			setPreview([]);
+			setSolUi(null);
+			setHoldingsError(null);
 			return;
 		}
-		if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
-			setHint("This browser cannot receive push notifications.");
-			return;
-		}
-		setBusy(true);
-		try {
-			const registration = await navigator.serviceWorker.register("/sw.js");
-			const permission = await Notification.requestPermission();
-			if (permission !== "granted") {
-				setHint(
-					"Browser permission was not granted. You can allow it in the site settings.",
+		let cancelled = false;
+		loadHoldings({ data: { owner: publicKey.toBase58() } })
+			.then((res) => {
+				if (cancelled) return;
+				setSolUi(res.solUi);
+				setHoldingsError(res.error);
+				setPreview(
+					res.holdings.slice(0, 3).map((h) => ({
+						symbol: h.symbol,
+						uiAmount: h.uiAmount,
+						valueUsd: h.valueUsd,
+					})),
 				);
-				return;
-			}
-			const existing = await registration.pushManager.getSubscription();
-			const subscription =
-				existing ??
-				(await registration.pushManager.subscribe({
-					userVisibleOnly: true,
-					applicationServerKey: keyBytes(vapid) as BufferSource,
-				}));
-			const json = subscription.toJSON();
-			if (!json.endpoint || !json.keys?.p256dh || !json.keys.auth) {
-				setHint("The browser did not return a push subscription.");
-				return;
-			}
-			await saveSub({
-				data: {
-					endpoint: json.endpoint,
-					p256dh: json.keys.p256dh,
-					auth: json.keys.auth,
-				},
+			})
+			.catch(() => {
+				if (!cancelled) setHoldingsError("Could not load funds");
 			});
-			await savePrefs({ data: prefs });
-			setPush(true);
-		} catch (error) {
-			setHint(
-				error instanceof Error
-					? error.message
-					: "Could not turn on notifications.",
-			);
-		} finally {
-			setBusy(false);
-		}
-	}
-
-	async function turnOff() {
-		setBusy(true);
-		setHint(null);
-		try {
-			const registration =
-				await navigator.serviceWorker.getRegistration("/sw.js");
-			const subscription = await registration?.pushManager.getSubscription();
-			const endpoint = subscription?.endpoint;
-			await subscription?.unsubscribe();
-			if (endpoint) await dropSub({ data: { endpoint } });
-			setPush(false);
-		} catch (error) {
-			setHint(
-				error instanceof Error
-					? error.message
-					: "Could not turn off notifications.",
-			);
-		} finally {
-			setBusy(false);
-		}
-	}
+		return () => {
+			cancelled = true;
+		};
+	}, [open, connected, publicKey, loadHoldings]);
 
 	return (
 		<div className="relative" ref={root}>
@@ -207,7 +98,7 @@ export function ProfileMenu({
 				<User className="h-4 w-4" />
 			</button>
 			{open ? (
-				<div className="absolute right-0 z-50 mt-2 max-h-[min(32rem,calc(100vh-5rem))] w-80 overflow-y-auto rounded-2xl border border-white/10 bg-[#12131a] p-4 shadow-[0_16px_40px_rgba(0,0,0,0.45)]">
+				<div className="absolute right-0 z-50 mt-2 w-80 overflow-hidden rounded-2xl border border-white/10 bg-[#12131a] p-4 shadow-[0_16px_40px_rgba(0,0,0,0.45)]">
 					<p className="flex flex-wrap items-center gap-2">
 						<span className="truncate text-sm font-semibold">
 							{handle ?? "No handle yet"}
@@ -217,91 +108,91 @@ export function ProfileMenu({
 					<p className="mt-0.5 truncate text-xs text-muted-foreground">
 						{session.email}
 					</p>
-					{session.role === "member" ? (
-						<p className="mt-3 text-[11px] text-muted-foreground">
-							{handle
-								? "Your handle can only be changed by an admin."
-								: "Choose your handle on the sign-in screen. It can only be saved once."}
-						</p>
-					) : null}
-					<div className="mt-4 border-t border-white/10 pt-3">
+
+					<div className="mt-3 border-t border-white/10 pt-3">
 						<p className="text-[11px] font-bold tracking-wide text-muted-foreground uppercase">
-							Notifications
+							Wallet funds
 						</p>
-						{desktop ? (
-							push ? (
+						{!connected ? (
+							<div className="mt-2 flex flex-wrap items-center gap-2">
+								<WalletConnectButton compact />
+								<CreateWalletLink />
+							</div>
+						) : (
+							<div className="mt-2 space-y-1.5 text-[11px] text-muted-foreground">
+								<p className="text-foreground">
+									SOL{" "}
+									<span className="num font-semibold">
+										{solUi == null ? "…" : solUi.toFixed(4)}
+									</span>
+								</p>
+								{preview.length ? (
+									<ul className="space-y-1">
+										{preview.map((h) => (
+											<li
+												key={h.symbol}
+												className="flex justify-between gap-2"
+											>
+												<span className="truncate">${h.symbol}</span>
+												<span className="num shrink-0">
+													{h.uiAmount < 1
+														? h.uiAmount.toPrecision(3)
+														: h.uiAmount.toFixed(2)}
+													{h.valueUsd != null
+														? ` · ${moneyUsd(h.valueUsd)}`
+														: ""}
+												</span>
+											</li>
+										))}
+									</ul>
+								) : (
+									<p>No Desk top-30 holdings</p>
+								)}
+								{holdingsError ? (
+									<p className="text-rose-200/90">{holdingsError}</p>
+								) : null}
 								<button
 									type="button"
-									className="mt-2 text-[11px] font-semibold text-muted-foreground hover:text-foreground"
-									disabled={busy}
-									onClick={turnOff}
+									className="mt-1 text-[11px] font-semibold text-brand underline-offset-2 hover:underline"
+									onClick={() => {
+										setOpen(false);
+										void navigate({
+											to: "/account",
+											search: { tab: "account" },
+										});
+									}}
 								>
-									Browser alerts are on
+									More → Account
 								</button>
-							) : (
-								<button
-									type="button"
-									className="btn-amber mt-2 text-[11px] tracking-wide"
-									disabled={busy}
-									onClick={turnOn}
-								>
-									{busy ? "Turning on…" : "Turn on browser alerts"}
-								</button>
-							)
-						) : null}
-						{hint ? (
-							<p className="mt-2 text-[11px] text-rose-200">{hint}</p>
-						) : null}
-						<ul className="mt-3 space-y-2">
-							{NOTICE_CHOICES.map(([key, label, detail]) => (
-								<li key={key}>
-									<label className="flex items-start gap-2 text-[12px] text-foreground">
-										<input
-											type="checkbox"
-											className="mt-0.5 accent-brand"
-											checked={prefs[key]}
-											onChange={() => togglePref(key)}
-										/>
-										<span>
-											{label}
-											<span className="mt-0.5 block text-[11px] text-muted-foreground">
-												{detail}
-											</span>
-										</span>
-									</label>
-								</li>
-							))}
-						</ul>
-						<label className="mt-3 flex items-start gap-2 border-t border-white/10 pt-3 text-[12px] text-foreground">
-							<input
-								type="checkbox"
-								className="mt-0.5 accent-brand"
-								checked={prefs.mail}
-								onChange={() => togglePref("mail")}
-							/>
-							<span>
-								Email
-								<span className="mt-0.5 block text-[11px] text-muted-foreground">
-									Crucial messages and announcements from hastur.
-								</span>
-							</span>
-						</label>
+							</div>
+						)}
 					</div>
-					<button
-						type="button"
-						className="btn-glass mt-4 w-full text-xs"
-						disabled={pending}
-						onClick={() =>
-							start(async () => {
-								await logout();
-								onSession(null);
-								setOpen(false);
-								void navigate({ to: "/pulse" });
-							})
-						}
-					>
-						Sign out
-					</button>
+
+					<div className="mt-3 flex flex-col gap-2 border-t border-white/10 pt-3">
+						<Link
+							to="/account"
+							search={{ tab: "account" }}
+							className="text-[12px] font-semibold text-foreground hover:text-brand"
+							onClick={() => setOpen(false)}
+						>
+							Account settings
+						</Link>
+						<button
+							type="button"
+							className="btn-glass w-full text-xs"
+							disabled={pending}
+							onClick={() =>
+								start(async () => {
+									await logout();
+									onSession(null);
+									setOpen(false);
+									void navigate({ to: "/pulse" });
+								})
+							}
+						>
+							Sign out
+						</button>
+					</div>
 				</div>
 			) : null}
 		</div>

@@ -1,41 +1,48 @@
 {
-  "version": 1,
   "skills": {
     "agentic-gateway": {
-      "source": "alchemyplatform/skills",
-      "sourceType": "github",
+      "computedHash": "ddc17a471e10d35f462fbe84a9022535f123da3174597be23bee4f2970e02b24",
       "skillPath": "skills/agentic-gateway/SKILL.md",
-      "computedHash": "3dc63c09e9dba4977c7f9a03c4fc0ede2f2ccc308578fc6b7cc65d69907027b4"
+      "source": "alchemyplatform/skills",
+      "sourceType": "github"
     },
     "alchemy-api": {
-      "source": "alchemyplatform/skills",
-      "sourceType": "github",
+      "computedHash": "e24f88151b87da8e1c0e991af31f7d8fb8f73cd429913d270e2645738a79c08e",
       "skillPath": "skills/alchemy-api/SKILL.md",
-      "computedHash": "e092ce46467466a7ca2f8cdd18ec1605c9b323b00495f8374d3f0f12a6cfbad7"
+      "source": "alchemyplatform/skills",
+      "sourceType": "github"
     },
     "alchemy-cli": {
-      "source": "alchemyplatform/skills",
-      "sourceType": "github",
+      "computedHash": "4a841608175b0ef96cae5ff452001fc8be98ac0f742582a13fa193424886c977",
       "skillPath": "skills/alchemy-cli/SKILL.md",
-      "computedHash": "6e2096a92069a1213f26351078cb6ecd31cf07870904687dd7a5e9b2bc2df7c5"
+      "source": "alchemyplatform/skills",
+      "sourceType": "github"
     },
     "alchemy-mcp": {
-      "source": "alchemyplatform/skills",
-      "sourceType": "github",
+      "computedHash": "c5f58858635a3132b8c3ac70e0967e90dbebf6e089a907666ee5bee0ecf74cc0",
       "skillPath": "skills/alchemy-mcp/SKILL.md",
-      "computedHash": "c159c3f9954093ff09c82283979dc440cb91ca504ea394f4959562359bac29c5"
+      "source": "alchemyplatform/skills",
+      "sourceType": "github"
     },
     "allium": {
-      "source": "alchemyplatform/skills",
-      "sourceType": "github",
+      "computedHash": "5e2597de5a4393e70f8bcff21acfc671165636cb4b01f70c0ec599d485b92cbd",
       "skillPath": "skills/ecosystem/allium/SKILL.md",
-      "computedHash": "07885301d1fc518cdc2e636e1b86f3b7422dcda83fa20551663ab53a140a22d6"
+      "source": "alchemyplatform/skills",
+      "sourceType": "github"
     },
     "opensea": {
-      "source": "alchemyplatform/skills",
-      "sourceType": "github",
+      "computedHash": "2cec695a4c4c63480cd9a4a10e9f3158b1af67e71a8951bfce381c4d9556b1d5",
       "skillPath": "skills/ecosystem/opensea/SKILL.md",
-      "computedHash": "0adf58e9d931c6e8688f11db4bb0d075a10d593a5678c1bb557d6715012f3e2d"
+      "source": "alchemyplatform/skills",
+      "sourceType": "github"
+    },
+    "solana-dev": {
+      "commit": "a21c280e4e4175a496169fd8c63660da1ccf724d",
+      "computedHash": "7359a021d2488b94605c34aa014d5d24d7dc823bea755f0c6d85bfb0271c3cb2",
+      "skillPath": "skills/solana-dev/SKILL.md",
+      "source": "solana-foundation/solana-dev-skill",
+      "sourceType": "github"
     }
-  }
+  },
+  "version": 2
 }

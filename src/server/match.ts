@@ -2,11 +2,10 @@ import { createServerFn } from '@tanstack/react-start'
 import { z } from 'zod'
 import {
   addMatchExample,
+  analyzeMemecoin,
   deleteMatchExample,
   draftTeachLine,
   getMatchBrain,
-  listMatchLabOptions,
-  probeMatch,
   resolveTeachCoin,
   saveTeachBatch,
   updateMatchBrain,
@@ -27,13 +26,6 @@ export const getMatchBrainFn = createServerFn({ method: 'GET' }).handler(
   async () => {
     await requireAdmin()
     return getMatchBrain()
-  },
-)
-
-export const getMatchLabOptionsFn = createServerFn({ method: 'GET' }).handler(
-  async () => {
-    await requireAdmin()
-    return listMatchLabOptions()
   },
 )
 
@@ -136,19 +128,6 @@ export const deleteMatchExampleFn = createServerFn({ method: 'POST' })
     return { ok: true }
   })
 
-const probeSchema = z.object({
-  narrativeId: z.string().min(1).optional(),
-  loreText: z.string().max(4000).optional(),
-  coinHook: z.string().max(120).optional(),
-})
-
-export const probeMatchFn = createServerFn({ method: 'POST' })
-  .validator((data: unknown) => probeSchema.parse(data))
-  .handler(async ({ data }) => {
-    await requireAdmin()
-    return probeMatch(data)
-  })
-
 export const resolveTeachCoinFn = createServerFn({ method: 'POST' })
   .validator((data: unknown) =>
     z.object({ query: z.string().min(1).max(120) }).parse(data),
@@ -187,4 +166,17 @@ export const saveTeachBatchFn = createServerFn({ method: 'POST' })
   .handler(async ({ data }) => {
     await requireAdmin()
     return saveTeachBatch(data)
+  })
+
+export const analyzeMemecoinFn = createServerFn({ method: 'POST' })
+  .validator((data: unknown) =>
+    z
+      .object({
+        query: z.string().trim().min(1).max(120),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }) => {
+    await requireAdmin()
+    return analyzeMemecoin(data.query)
   })

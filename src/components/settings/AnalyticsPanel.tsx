@@ -72,6 +72,14 @@ function formatMark(iso: string): string {
 	}).format(date);
 }
 
+function formatUsd(usd: number | null): string {
+	if (usd == null || !Number.isFinite(usd) || usd <= 0) return "—";
+	if (usd >= 1_000_000_000) return `$${(usd / 1_000_000_000).toFixed(2)}B`;
+	if (usd >= 1_000_000) return `$${(usd / 1_000_000).toFixed(2)}M`;
+	if (usd >= 1_000) return `$${(usd / 1_000).toFixed(1)}K`;
+	return `$${Math.round(usd)}`;
+}
+
 function Donut({ slices, center }: { slices: Slice[]; center: string }) {
 	const drawn = slices.filter((slice) => slice.count > 0);
 	const total = drawn.reduce((sum, slice) => sum + slice.count, 0);
@@ -349,6 +357,32 @@ export function AnalyticsPanel() {
 							color={SOURCE_COLOR[source]}
 						/>
 					))}
+				</div>
+			</section>
+
+			<section className="space-y-3">
+				<h2 className="text-sm font-semibold">Time to ATH FDV</h2>
+				<p className="text-xs text-muted-foreground">
+					Peaks recorded in this window (forward-only from when ATH FDV
+					tracking started). Mean hours is launch → first/latest ATH FDV stamp.
+					Mean ATH is the average peak fully diluted value.
+					{period === "all"
+						? ""
+						: ` This view only counts peaks in the last ${PERIOD_LABEL[period]}.`}
+				</p>
+				<div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+					<Mini
+						label="Peaks sampled"
+						value={stats ? String(stats.athSample) : dash}
+					/>
+					<Mini
+						label="Mean time to ATH"
+						value={stats ? formatDuration(stats.athMeanHours) : dash}
+					/>
+					<Mini
+						label="Mean ATH FDV"
+						value={stats ? formatUsd(stats.athMeanFdvUsd) : dash}
+					/>
 				</div>
 			</section>
 

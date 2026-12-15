@@ -3,6 +3,12 @@ import { useServerFn } from "@tanstack/react-start";
 import { useState } from "react";
 import { z } from "zod";
 import { LegalPage } from "#/components/shell/LegalPage";
+import {
+	BUY_DISCLAIMER_FULL,
+	BUY_ELIGIBILITY_SUMMARY,
+	BUY_RESTRICTED_JURISDICTIONS_LIST,
+	BUY_TRADE_PRODUCT_RESTRICTIONS,
+} from "#/lib/buyDisclaimer";
 import { needsProfileHandle } from "#/lib/profileName";
 import { needsTerms } from "#/lib/terms";
 import { acceptTermsFn, getAdminSessionFn } from "#/server/auth";
@@ -43,7 +49,7 @@ function TermsRoute() {
 
 	return (
 		<LegalPage title="Terms">
-			<p>Last updated: 11 October 2026.</p>
+			<p>Last updated: 15 December 2026.</p>
 			<p>
 				By using hastur you agree to these terms. If you do not agree, do not
 				use the product. If these terms change, you need to accept the new
@@ -55,7 +61,10 @@ function TermsRoute() {
 				hastur is an early, invite-only beta. Features can change, break, or go
 				away without notice. Information on Pulse is for attention and research
 				context. It is not financial advice and not a recommendation to buy or
-				sell anything.
+				sell anything. Outbreak Desk may also let eligible users connect a
+				wallet and trade listed Solana memecoins through third-party routing
+				(for example Jupiter); those trades are governed by the Desk trading
+				section below.
 			</p>
 
 			<h2>Beta access</h2>
@@ -101,11 +110,59 @@ function TermsRoute() {
 				<Link to="/cookies">Cookie policy</Link>.
 			</p>
 
+			<h2>Restricted jurisdictions</h2>
+			<p>
+				{BUY_ELIGIBILITY_SUMMARY} The sanctions / export-control list below
+				matches the Restricted Jurisdictions used by FOMO (
+				<a href="https://fomo.family/terms" target="_blank" rel="noreferrer">
+					fomo.family/terms
+				</a>
+				). Hastur may also impose additional commercial or product restrictions
+				at any time.
+			</p>
+			<p>Restricted Jurisdictions include:</p>
+			<ul>
+				{BUY_RESTRICTED_JURISDICTIONS_LIST.map((place) => (
+					<li key={place}>{place}</li>
+				))}
+				<li>
+					any other territory where access is prohibited by applicable
+					sanctions or export-control laws
+				</li>
+			</ul>
+			<p>
+				A Restricted Person includes anyone whose access is prohibited by
+				applicable sanctions or export-control laws (including persons on a
+				blocking or restricted-party list, and entities owned 50% or more by
+				such persons). You must not use a VPN, proxy, false identity, or other
+				means to evade these restrictions.
+			</p>
+
+			<h2>Desk trading</h2>
+			<p>
+				Where Desk buy/sell is enabled, you may connect a non-custodial wallet
+				and submit swap instructions that are routed through third-party DEXs /
+				aggregators (including Jupiter). Hastur does not custody your assets,
+				does not operate those protocols, and does not guarantee quote,
+				execution, settlement, or reversal of confirmed Solana transactions.
+			</p>
+			<p>
+				Desk trading is also unavailable in product-restricted regions:{" "}
+				{BUY_TRADE_PRODUCT_RESTRICTIONS}. Availability of Pulse does not make
+				Desk trading available to you.
+			</p>
+			<p style={{ whiteSpace: "pre-line" }}>{BUY_DISCLAIMER_FULL}</p>
+			<p>
+				By connecting a wallet or confirming a Desk trade you accept the Desk
+				trading terms above, confirm you are eligible, and accept that on-chain
+				transactions are irreversible once confirmed.
+			</p>
+
 			<h2>Liability</h2>
 			<p>
 				The service is provided as is. To the fullest extent allowed by law, we
-				are not liable for losses from trading decisions, downtime, or reliance
-				on Pulse content.
+				are not liable for losses from trading decisions, Desk trades, third-party
+				DEX or wallet failures, downtime, or reliance on Pulse content.
 			</p>
 
 			<h2>Contact</h2>

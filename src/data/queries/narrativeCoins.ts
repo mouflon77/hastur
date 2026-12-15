@@ -114,12 +114,16 @@ export async function attachNarrativeLaunch(
   return n
 }
 
-/** Remove a launch link from a narrative. */
+/** Remove a launch link from a narrative. Optionally train a Match Lab negative. */
 export async function detachNarrativeLaunch(
   narrativeId: string,
   launchId: string,
+  opts?: { trainWrong?: boolean; createdBy?: string | null },
 ): Promise<NarrativeCard> {
   const db = await getDb()
+  const cardBefore = await getNarrativeCard(narrativeId)
+  const launch = cardBefore?.launches.find((row) => row.id === launchId) ?? null
+
   if (!db) {
     memoryUnpinNarrativeLaunch(narrativeId, launchId)
   } else {
@@ -128,6 +132,29 @@ export async function detachNarrativeLaunch(
       `DELETE FROM narrative_launches WHERE narrative_id = ? AND launch_id = ?`,
       [narrativeId, launchId],
     )
+  }
+
+  if (opts?.trainWrong && launch && cardBefore) {
+    try {
+      const { upsertMatchRule } = await import('#/data/queries/matchRules')
+      const phrase =
+        cardBefore.title.trim().slice(0, 160) ||
+        (cardBefore.thesis ?? '').trim().slice(0, 160) ||
+        'wrong auto-link'
+      await upsertMatchRule({
+        kind: 'negative',
+        phrase,
+        coin_symbol: launch.symbol,
+        coin_name: launch.name,
+        coin_address: launch.address,
+        rationale: 'Wrong auto-link — detached in Pulse',
+        created_by: opts.createdBy ?? null,
+      })
+      const { rematchNarrativesByIds } = await import('#/modules/index/upsert')
+      await rematchNarrativesByIds([narrativeId])
+    } catch (error) {
+      console.error('[match] train-on-detach failed', narrativeId, launchId, error)
+    }
   }
 
   const n = await getNarrativeCard(narrativeId)

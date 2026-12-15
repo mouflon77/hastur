@@ -117,6 +117,12 @@ async function applyNotificationSchema(db: HasturDb): Promise<void> {
 		"mail",
 		`ALTER TABLE notification_prefs ADD COLUMN mail INTEGER NOT NULL DEFAULT 0`,
 	);
+	await ensureColumn(
+		db,
+		"notification_watches",
+		"lane_at_watch",
+		`ALTER TABLE notification_watches ADD COLUMN lane_at_watch TEXT`,
+	);
 	for (const column of ["near", "forming", "outbreak", "reach"] as const) {
 		const added = await ensureColumn(
 			db,
@@ -583,36 +589,158 @@ async function insertDrafts(
 	};
 }
 
-/** Seed current direction so a new watch is not announced as a change. */
-export async function syncWatches(email: string, ids: string[]): Promise<void> {
+export type WatchLane = "early" | "forming" | "outbreak";
+
+export type WatchRow = {
+	id: string;
+	lane_at_watch: WatchLane;
+};
+
+function laneFromBand(band: string | null | undefined): WatchLane {
+	if (band === "outbreak") return "outbreak";
+	if (band === "endemic") return "forming";
+	return "early";
+}
+
+function asWatchLane(value: string | null | undefined): WatchLane {
+	if (value === "forming" || value === "outbreak") return value;
+	return "early";
+}
+
+/** Personal watch list for a signed-in account. */
+export async function listWatches(email: string): Promise<WatchRow[]> {
 	const db = await getDb();
-	if (!db) return;
+	if (!db) return [];
 	await ensureNotificationSchema(db);
-	const clean = cleanWatchIds(ids);
-	await dbRun(db, `DELETE FROM notification_watches WHERE email = ?`, [email]);
-	for (const id of clean) {
+	const rows = await dbAll<{ narrative_id: string; lane_at_watch: string | null }>(
+		db,
+		`SELECT narrative_id, lane_at_watch FROM notification_watches
+     WHERE email = ?
+     ORDER BY created_at DESC
+     LIMIT 40`,
+		[email],
+	);
+	return rows.map((row) => ({
+		id: row.narrative_id,
+		lane_at_watch: asWatchLane(row.lane_at_watch),
+	}));
+}
+
+/**
+ * Heart / unheart one story. Lane baseline is set only when adding.
+ * Returns the updated personal list.
+ */
+export async function toggleWatch(
+	email: string,
+	narrativeId: string,
+	laneHint?: WatchLane,
+): Promise<WatchRow[]> {
+	const db = await getDb();
+	if (!db) return [];
+	await ensureNotificationSchema(db);
+	const id = cleanWatchIds([narrativeId])[0];
+	if (!id) return listWatches(email);
+
+	const existing = await dbFirst<{ narrative_id: string }>(
+		db,
+		`SELECT narrative_id FROM notification_watches WHERE email = ? AND narrative_id = ?`,
+		[email, id],
+	);
+	if (existing) {
 		await dbRun(
 			db,
-			`INSERT OR IGNORE INTO notification_watches (email, narrative_id, created_at) VALUES (?, ?, ?)`,
-			[email, id, nowIso()],
+			`DELETE FROM notification_watches WHERE email = ? AND narrative_id = ?`,
+			[email, id],
 		);
+		return listWatches(email);
 	}
-	if (!clean.length) return;
+
+	let lane = laneHint ?? "early";
+	const current = await currentStories(db, [id]);
+	const story = current.get(id);
+	if (story) {
+		lane = laneFromBand(story.band);
+		const known = await dbFirst<{ narrative_id: string }>(
+			db,
+			`SELECT narrative_id FROM narrative_notice_state WHERE narrative_id = ?`,
+			[id],
+		);
+		if (!known) {
+			await writeState(db, id, story.trend, story.band, null, false);
+		}
+	}
+
+	const count = await dbFirst<{ n: number }>(
+		db,
+		`SELECT COUNT(*) AS n FROM notification_watches WHERE email = ?`,
+		[email],
+	);
+	if ((Number(count?.n) || 0) >= 40) {
+		throw new Error("Watch list is full (40 stories)");
+	}
+
+	await dbRun(
+		db,
+		`INSERT INTO notification_watches (email, narrative_id, created_at, lane_at_watch)
+     VALUES (?, ?, ?, ?)`,
+		[email, id, nowIso(), lane],
+	);
+	return listWatches(email);
+}
+
+/**
+ * One-time import from the browser cookie into the personal store.
+ * Existing rows keep their lane_at_watch. Missing notice state is seeded.
+ */
+export async function importWatches(
+	email: string,
+	ids: string[],
+): Promise<WatchRow[]> {
+	const db = await getDb();
+	if (!db) return [];
+	await ensureNotificationSchema(db);
+	const clean = cleanWatchIds(ids);
+	if (!clean.length) return listWatches(email);
+
+	const existing = await dbAll<{ narrative_id: string }>(
+		db,
+		`SELECT narrative_id FROM notification_watches WHERE email = ?`,
+		[email],
+	);
+	const have = new Set(existing.map((row) => row.narrative_id));
+	const room = Math.max(0, 40 - have.size);
+	const toAdd = clean.filter((id) => !have.has(id)).slice(0, room);
+	if (!toAdd.length) return listWatches(email);
+
+	const current = await currentStories(db, toAdd);
 	const known = await dbAllInChunks<{ narrative_id: string }>(
 		db,
 		(inSql) =>
 			`SELECT narrative_id FROM narrative_notice_state WHERE narrative_id IN ${inSql}`,
-		clean,
+		toAdd,
 	);
 	const knownIds = new Set(known.map((row) => row.narrative_id));
-	const missing = clean.filter((id) => !knownIds.has(id));
-	if (!missing.length) return;
-	const current = await currentStories(db, missing);
-	for (const id of missing) {
+
+	for (const id of toAdd) {
 		const story = current.get(id);
-		if (!story) continue;
-		await writeState(db, id, story.trend, story.band, null, false);
+		const lane = laneFromBand(story?.band ?? null);
+		await dbRun(
+			db,
+			`INSERT OR IGNORE INTO notification_watches
+         (email, narrative_id, created_at, lane_at_watch)
+       VALUES (?, ?, ?, ?)`,
+			[email, id, nowIso(), lane],
+		);
+		if (story && !knownIds.has(id)) {
+			await writeState(db, id, story.trend, story.band, null, false);
+		}
 	}
+	return listWatches(email);
+}
+
+/** @deprecated Prefer toggleWatch / importWatches. Kept for older clients. */
+export async function syncWatches(email: string, ids: string[]): Promise<void> {
+	await importWatches(email, ids);
 }
 
 async function storyAudience(db: HasturDb): Promise<string[]> {
@@ -802,25 +930,16 @@ export async function broadcastNotice(
 	if (!alsoEmail) {
 		return { sent: inserted.count, emailed: 0, emailError: null };
 	}
-	const optedIn = await dbAll<{ email: string }>(
-		db,
-		`SELECT email FROM notification_prefs
-     WHERE mail = 1
-       AND (
-         email IN (SELECT email FROM members)
-         OR email IN (SELECT email FROM admins)
-       )`,
-	);
-	if (!optedIn.length) {
+	// Beta: email every member/admin on the broadcast list (no profile opt-in).
+	const recipients = [
+		...new Set(people.map((person) => person.email.trim().toLowerCase())),
+	].filter(Boolean);
+	if (!recipients.length) {
 		return { sent: inserted.count, emailed: 0, emailError: null };
 	}
 	try {
 		const { sendMessageEmails } = await import("#/server/resend.server");
-		const emailed = await sendMessageEmails(
-			optedIn.map((row) => row.email),
-			title,
-			body,
-		);
+		const emailed = await sendMessageEmails(recipients, title, body);
 		return { sent: inserted.count, emailed, emailError: null };
 	} catch (error) {
 		return {

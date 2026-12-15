@@ -129,7 +129,7 @@ export type GeminiCoinCandidate = {
   story?: string | null
   /** status is the linked X post. profile is an account bio. */
   storyFrom?: 'status' | 'profile' | null
-  /** Cosine of this coin's story against the post. Already passed the 0.62 floor, or null when the post names the coin. */
+  /** Cosine of this coin's story against the post. Described coins already cleared 0.68. */
   cosine?: number | null
 }
 
@@ -148,6 +148,7 @@ export async function geminiPickMatches(input: {
   rulesBlock: string
   loreTitle: string
   loreThesis: string
+  loreBodies?: string[]
   coinHook: string | null
   examples: Array<{
     label: string
@@ -184,9 +185,15 @@ export async function geminiPickMatches(input: {
         `- ${c.address} | $${c.symbol} | ${c.name} | ${c.venue}${
           c.cosine != null ? ` | cosine=${c.cosine.toFixed(2)}` : ''
         }${c.storyFrom ? ` | storyFrom=${c.storyFrom}` : ''}${
-          c.story ? ` | story=${JSON.stringify(c.story.slice(0, 180))}` : ''
+          c.story ? ` | story=${JSON.stringify(c.story.slice(0, 600))}` : ''
         }`,
     )
+    .join('\n')
+  const bodiesBlock = (input.loreBodies ?? [])
+    .map((b) => b.trim())
+    .filter((b) => b.length > 0 && b !== input.loreTitle.trim())
+    .slice(0, 6)
+    .map((b) => `- ${b.slice(0, 320)}`)
     .join('\n')
 
   const prompt = `## Operator notes
@@ -202,6 +209,8 @@ ${exampleBlock || '(none yet)'}
 title: ${input.loreTitle}
 thesis: ${input.loreThesis}
 coin_hook: ${input.coinHook ?? '(none)'}
+posts:
+${bodiesBlock || '(title only)'}
 
 ## Candidate coins (ONLY pick from this list)
 ${coinBlock}
@@ -214,11 +223,11 @@ Return JSON only:
   ]
 }
 
-- These candidates already passed a cosine floor of 0.62, or the post names the coin. Do not add anyone else. Do not change cosine.
-- Return 0–3 matches. Empty matches[] when the coin is a different situation from the lore.
-- storyFrom=status means story= is the X post the coin links. A shared name is not a match. The situation in that post has to be this lore.
-- storyFrom=profile is only an account bio. A shared word like viral, news, or coin is not a match.
-- score >= 60 only when a trencher would agree this coin IS that story.
+- Candidates already cleared a cosine floor of 0.68 on their X/token story. Do not add anyone else. Do not change cosine.
+- Return 0–3 matches. Return {"matches": []} whenever no candidate coin was explicitly created for this exact event/story (most stories have 0 matches).
+- Compare each candidate's story= (the coin's X post or profile story) directly against the Lore title/thesis/posts. They MUST describe the EXACT SAME specific event or viral subject.
+- Reject (do not include) any coin that only shares a company name ($APPLE vs Apple Inc. news), a common English word ($JOB vs job articles, $BAN vs ban articles), or a person/country name ($TRUMP, $MUSK, $RUSSIA) when the coin's story= is about a different meme or topic.
+- score >= 75 only when a trencher reading both the Lore and the coin's X story= would agree this coin was launched specifically for this exact story.
 - address MUST be copied exactly from the candidate list.`
 
   const raw = await geminiGenerate(prompt, {
@@ -267,6 +276,72 @@ export type TeachDraftResult = {
   understanding: string
   /** Machine lines to append to the match brief (ALIAS / BLOCK). */
   directives: string[]
+}
+
+/**
+ * Draft a short admin broadcast (in-app notice + optional email) from notes.
+ */
+export async function geminiDraftBroadcast(input: {
+  notes: string
+  title?: string
+  body?: string
+}): Promise<{ title: string; body: string }> {
+  const notes = input.notes.trim()
+  if (!notes) throw new Error('Add a few notes for the AI to work from.')
+
+  const prompt = `You write product messages for Hastur (memecoin lore / pulse product).
+
+## Operator notes
+${notes}
+
+## Existing draft title (may be empty)
+${input.title?.trim() || '(none)'}
+
+## Existing draft body (may be empty)
+${input.body?.trim() || '(none)'}
+
+## Task
+Return JSON only:
+{
+  "title": "<short title>",
+  "body": "<message body>"
+}
+
+Rules:
+- Title: ≤100 characters. Clear, specific, no emoji spam.
+- Body: 1–4 short paragraphs or tight sentences. Plain text only. No markdown headings.
+- Keep the operator's facts and intent. Do not invent features, dates, or metrics.
+- Tone: direct, calm, product-native. No hype, no "we're excited to announce".
+- Body max ~1800 characters.`
+
+  const raw = await geminiGenerate(prompt, {
+    temperature: 0.4,
+    maxOutputTokens: 800,
+    json: true,
+  })
+
+  let parsed: { title?: unknown; body?: unknown }
+  try {
+    parsed = JSON.parse(raw) as { title?: unknown; body?: unknown }
+  } catch {
+    const m = raw.match(/\{[\s\S]*\}/)
+    if (!m) throw new Error('Gemini broadcast draft was not valid JSON')
+    parsed = JSON.parse(m[0]) as { title?: unknown; body?: unknown }
+  }
+
+  const title = String(parsed.title ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120)
+  const body = String(parsed.body ?? '')
+    .replace(/\r\n/g, '\n')
+    .trim()
+    .slice(0, 2000)
+
+  if (!title || !body) {
+    throw new Error('Gemini returned an empty title or message')
+  }
+  return { title, body }
 }
 
 /**
@@ -385,6 +460,138 @@ Rules:
   }
 
   return { understanding, directives: directives.slice(0, 6) }
+}
+
+export type GeminiMemecoinAnalysis = {
+  archetype: string
+  memeFitScore: number
+  verdict: string
+  strengths: string[]
+  weaknesses: string[]
+  narrativeConnection: string
+  suggestedPhrase: string
+  suggestedRationale: string
+}
+
+/**
+ * Analyze a memecoin's DNA (ticker, name, X story, FDV) and how it relates
+ * to any attached or candidate narrative in Hastur.
+ */
+export async function geminiAnalyzeMemecoin(input: {
+  symbol: string
+  name: string
+  address: string
+  venue: string
+  chain: string
+  storyText: string | null
+  fdvUsd: number | null
+  athFdvUsd: number | null
+  attachedNarratives: Array<{
+    id: string
+    title: string
+    thesis: string
+    r0: number | null
+    stage: string
+  }>
+  candidateNarratives: Array<{
+    id: string
+    title: string
+    thesis: string
+    r0: number | null
+    score: number
+  }>
+}): Promise<GeminiMemecoinAnalysis> {
+  const attachedBlock = input.attachedNarratives.length
+    ? input.attachedNarratives
+        .map(
+          (n) =>
+            `- [ATTACHED] "${n.title}" | stage=${n.stage} | R0=${n.r0 != null ? n.r0.toFixed(2) : 'unscored'} | thesis=${n.thesis}`,
+        )
+        .join('\n')
+    : '(none currently attached)'
+
+  const candidateBlock = input.candidateNarratives.length
+    ? input.candidateNarratives
+        .slice(0, 5)
+        .map(
+          (n) =>
+            `- [CANDIDATE score=${n.score}] "${n.title}" | R0=${n.r0 != null ? n.r0.toFixed(2) : 'unscored'} | thesis=${n.thesis}`,
+        )
+        .join('\n')
+    : '(no close narrative candidates on the board yet)'
+
+  const prompt = `You are Hastur's Memecoin DNA & Narrative Analyst.
+An operator dropped a token into Match Lab to inspect what makes it a strong (or weak) memecoin and how its lore maps to narratives on the board.
+
+## Token
+- Symbol: $${input.symbol}
+- Name: ${input.name}
+- CA: ${input.address} (${input.venue} / ${input.chain})
+- Current FDV: ${input.fdvUsd ? `$${Math.round(input.fdvUsd).toLocaleString()}` : 'unknown'}
+- ATH FDV: ${input.athFdvUsd ? `$${Math.round(input.athFdvUsd).toLocaleString()}` : 'unknown'}
+- X / Token Story: ${input.storyText ? JSON.stringify(input.storyText.slice(0, 800)) : '(no X status or description indexed)'}
+
+## Attached Narratives in DB
+${attachedBlock}
+
+## Closest Candidate Narratives in DB
+${candidateBlock}
+
+## Task
+Return JSON only:
+{
+  "archetype": "<short archetype label, e.g. 'Named Zoo Animal / Mascot', 'Viral News Stunt', 'Quote / Cultural Hook', 'CT / Elon Meta', 'Generic Shell'>",
+  "memeFitScore": <0-100>,
+  "verdict": "<1-2 punchy sentences explaining why this token works or fails as a trench memecoin>",
+  "strengths": ["<strength 1>", "<strength 2>"],
+  "weaknesses": ["<risk or weakness 1>"],
+  "narrativeConnection": "<1-2 sentences explaining how this coin connects to the attached/candidate narrative, or why the board doesn't have its narrative yet>",
+  "suggestedPhrase": "<2-6 word distinctive lore phrase to bind this coin in Match Lab>",
+  "suggestedRationale": "<1 sentence explaining why this lore phrase maps to $${input.symbol}>"
+}`
+
+  const raw = await geminiGenerate(prompt, {
+    temperature: 0.2,
+    maxOutputTokens: 700,
+    json: true,
+  })
+
+  let parsed: Record<string, unknown>
+  try {
+    parsed = JSON.parse(raw) as Record<string, unknown>
+  } catch {
+    const m = raw.match(/\{[\s\S]*\}/)
+    if (!m) throw new Error('Gemini memecoin analysis was not valid JSON')
+    parsed = JSON.parse(m[0]) as Record<string, unknown>
+  }
+
+  const strengths = Array.isArray(parsed.strengths)
+    ? parsed.strengths.map((s) => String(s).trim()).filter(Boolean).slice(0, 4)
+    : []
+  const weaknesses = Array.isArray(parsed.weaknesses)
+    ? parsed.weaknesses.map((s) => String(s).trim()).filter(Boolean).slice(0, 3)
+    : []
+
+  return {
+    archetype: String(parsed.archetype ?? 'Trench Lore').slice(0, 80),
+    memeFitScore: Math.max(
+      0,
+      Math.min(100, Math.round(Number(parsed.memeFitScore) || 65)),
+    ),
+    verdict: String(parsed.verdict ?? '').slice(0, 360),
+    strengths,
+    weaknesses,
+    narrativeConnection: String(parsed.narrativeConnection ?? '').slice(0, 360),
+    suggestedPhrase: String(parsed.suggestedPhrase ?? input.name)
+      .trim()
+      .slice(0, 120),
+    suggestedRationale: String(
+      parsed.suggestedRationale ??
+        `Taught from Match Lab analyzer for $${input.symbol} (${input.name}).`,
+    )
+      .trim()
+      .slice(0, 280),
+  }
 }
 
 export const EMBED_MODEL = 'gemini-embedding-001'

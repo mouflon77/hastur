@@ -5,7 +5,9 @@
  * with its own CPU budget:
  *   * /5  posts (news every time, one RSS feed; YouTube every other run; X once an hour; Grok off)
  *   * /2  coins
- *   every 10m scores, and the coin run scores again on the 10-minute marks
+ *   every 10m scores (+ Outbreak Desk top-30: CG refresh, live news/Reddit/YouTube
+ *   ticker search, lore seed), and the coin run scores again on the 10-minute marks.
+ *   X (1/hour on posts cron) rotates a top-30 Desk ticker into its single search.
  */
 import handler from "@tanstack/react-start/server-entry";
 import { setDbOverride } from "#/data/db";
@@ -22,6 +24,9 @@ type ScheduledController = { cron: string; scheduledTime?: number };
 const ENV_KEYS = [
 	"APP_NAME",
 	"ALCHEMY_API_KEY",
+	"COINGECKO_API_KEY",
+	"PRICE_PRIMARY_COINGECKO",
+	"COINGECKO_VALID_UNTIL",
 	"GEMINI_API_KEY",
 	"GEMINI_MODEL",
 	"X_BEARER_TOKEN",
@@ -40,6 +45,13 @@ const ENV_KEYS = [
 	"VAPID_PUBLIC_KEY",
 	"VAPID_PRIVATE_KEY",
 	"VAPID_SUBJECT",
+	"JUPITER_API_KEY",
+	"VITE_WALLETCONNECT_PROJECT_ID",
+	"WALLETCONNECT_PROJECT_ID",
+	"SWAP_PLATFORM_FEE_BPS",
+	"SWAP_FEE_ACCOUNT_WSOL",
+	"SWAP_FEE_ACCOUNT_USDC",
+	"SWAP_TREASURY_OWNER",
 ] as const;
 
 const POSTS_CRON = "*/5 * * * *";
@@ -57,15 +69,17 @@ export function agentsForPosts(nowMs = Date.now()): AgentId[] {
 	if (GROK_ENABLED && epoch5 % 36 === 0) agents.push("grok");
 	if (epoch5 % 12 === 0) agents.push("x");
 	else if (epoch5 % 2 === 1) agents.push("youtube");
+	else agents.push("reddit");
 	return agents;
 }
 
 export function agentsForCron(cron: string, nowMs = Date.now()): AgentId[] {
 	if (cron === COINS_CRON) {
 		// The dedicated score trigger stopped firing. Score on the coin run
-		// every 10 minutes so Early → Forming → Outbreak still gets recorded.
+		// every 10 minutes first so Early → Forming → Outbreak gets recorded
+		// before chain uses the remaining CPU budget.
 		const minute = new Date(nowMs).getUTCMinutes();
-		if (minute % 10 === 0) return ["chain", "score"];
+		if (minute % 10 === 0) return ["score", "chain"];
 		return ["chain"];
 	}
 	if (cron === POSTS_CRON) return agentsForPosts(nowMs);

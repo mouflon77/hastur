@@ -20,8 +20,11 @@ import {
 import { recordDustLane } from "#/data/queries/analytics";
 import { mapLaunch, mapSettings } from "#/data/rows";
 import type { Launch, LifecycleSettings } from "#/data/types";
+import { coinGeckoPrimaryEnabled } from "#/modules/chain/client";
+import { fetchCoinGeckoTokenPrices } from "#/modules/chain/coingecko";
 import { fetchPonsGraduations } from "#/modules/chain/pons";
 import {
+	type PriceTick,
 	fetchDexTokenPrices,
 	fetchGeckoTokenPrices,
 	fetchLaunchPrices,
@@ -30,7 +33,9 @@ import {
 } from "#/modules/chain/prices";
 import { fetchPumpfunGraduations } from "#/modules/chain/pumpfun";
 
-/** One DexScreener batch. Unpriced coins go first, then the stalest highs. */
+type PriceSource = "coingecko" | "dexscreener" | "geckoterminal" | "alchemy";
+
+/** One price batch. Unpriced coins go first, then the stalest highs. */
 const MAX_PRICE_TICKS = 30;
 
 function priceRank(launch: Launch): number {
@@ -272,18 +277,42 @@ export async function runLifecyclePass(opts?: { maxTicks?: number }): Promise<{
 	let ticked = 0;
 	let dusted = 0;
 
-	const dexPrices = await fetchDexTokenPrices(toTick);
-	const afterDex = toTick.filter((launch) => !dexPrices.has(launch.id));
+	// Waterfall: CoinGecko (when enabled) -> DexScreener -> GeckoTerminal -> Alchemy.
+	// Each stage only sees coins the earlier stages left unpriced.
+	const coingeckoFirst = await coinGeckoPrimaryEnabled();
+	const coingeckoPrices = coingeckoFirst
+		? await fetchCoinGeckoTokenPrices(toTick)
+		: new Map<string, PriceTick>();
+	const afterCoingecko = toTick.filter(
+		(launch) => !coingeckoPrices.has(launch.id),
+	);
+	const dexPrices = await fetchDexTokenPrices(afterCoingecko);
+	const afterDex = afterCoingecko.filter((launch) => !dexPrices.has(launch.id));
 	const geckoPrices = afterDex.length
 		? await fetchGeckoTokenPrices(afterDex)
-		: new Map<string, { price_usd: number; mcap_usd: number | null }>();
+		: new Map<string, PriceTick>();
 	const missing = afterDex.filter((launch) => !geckoPrices.has(launch.id));
 	const alchemyPrices = missing.length
 		? await fetchLaunchPrices(missing)
-		: new Map<string, { price_usd: number; mcap_usd: number | null } | null>();
-	const priceById = new Map(alchemyPrices);
-	for (const [id, tick] of geckoPrices) priceById.set(id, tick);
-	for (const [id, tick] of dexPrices) priceById.set(id, tick);
+		: new Map<string, PriceTick | null>();
+	// Each stage only receives coins the earlier stages missed, so the sets are
+	// disjoint and every priced coin has exactly one source.
+	const priceById = new Map<string, PriceTick | null>();
+	const sourceById = new Map<string, PriceSource>();
+	const mergePrices = (
+		prices: Iterable<[string, PriceTick | null]>,
+		source: PriceSource,
+	) => {
+		for (const [id, tick] of prices) {
+			if (!tick) continue;
+			priceById.set(id, tick);
+			sourceById.set(id, source);
+		}
+	};
+	mergePrices(alchemyPrices, "alchemy");
+	mergePrices(geckoPrices, "geckoterminal");
+	mergePrices(dexPrices, "dexscreener");
+	mergePrices(coingeckoPrices, "coingecko");
 	const supplyById = await fetchLaunchSupplies(
 		toTick.filter(
 			(launch) => launch.total_supply == null || launch.total_supply <= 0,
@@ -358,17 +387,50 @@ export async function runLifecyclePass(opts?: { maxTicks?: number }): Promise<{
 					? launch.total_supply
 					: (supplyById.get(launch.id) ?? null);
 			const fdv = supply != null ? tick.price_usd * supply : null;
+			const peakFromPriceAth =
+				ath != null &&
+				ath > 0 &&
+				supply != null &&
+				supply > 0
+					? ath * supply
+					: null;
+			let athFdv = launch.ath_fdv_usd;
+			let athFdvAt = launch.ath_fdv_at;
+			const peakCandidates = [athFdv, fdv, peakFromPriceAth].filter(
+				(n): n is number => n != null && Number.isFinite(n) && n > 0,
+			);
+			if (peakCandidates.length) {
+				const peak = Math.max(...peakCandidates);
+				if (athFdv == null || peak > athFdv) {
+					athFdv = peak;
+					athFdvAt = athAt ?? now;
+				}
+			}
 			const patch: Partial<Launch> = {
 				first_price_usd: first,
 				ath_usd: ath,
 				ath_at: athAt,
 				lifecycle_stage: stage,
-				...(supply != null ? { total_supply: supply, final_fdv_usd: fdv } : {}),
+				price_source: sourceById.get(launch.id) ?? null,
+				...(supply != null
+					? {
+							total_supply: supply,
+							final_fdv_usd: fdv,
+							ath_fdv_usd: athFdv,
+							ath_fdv_at: athFdvAt,
+						}
+					: {}),
 			};
 
 			launch.first_price_usd = first;
 			launch.ath_usd = ath;
 			launch.ath_at = athAt;
+			if (supply != null) {
+				launch.total_supply = supply;
+				launch.final_fdv_usd = fdv;
+				launch.ath_fdv_usd = athFdv;
+				launch.ath_fdv_at = athFdvAt;
+			}
 			if (
 				shouldDust(
 					{ ...launch, ath_usd: ath, first_price_usd: first },

@@ -1,3 +1,4 @@
+import { invalidateLeaderboardSnapshots } from '#/data/queries/leaderboard'
 import { hydrateMatchContext } from '#/data/queries/match'
 import { fetchPumpfunLaunches } from '#/modules/chain/pumpfun'
 import { fetchPonsLaunches } from '#/modules/chain/pons'
@@ -49,6 +50,10 @@ export async function runChainPass(opts?: {
           console.error('[chain] relink failed', e)
           return 0
         })
+
+    if (life.ticked > 0 || linked > 0) {
+      await invalidateLeaderboardSnapshots('ath')
+    }
 
     return {
       pumpfun: pump.length,

@@ -27,6 +27,66 @@ async function refreshContext() {
   setMatchContext(contextFromBrain(await getMatchBrain()))
 }
 
+async function rematchForRuleTarget(rule: {
+  kind?: string
+  phrase?: string
+  coin_symbol?: string | null
+  coin_address?: string | null
+}) {
+  try {
+    const { rematchNarrativesByIds, rematchNarrativesForLaunch } = await import(
+      '#/modules/index/upsert'
+    )
+    const liveDb = await getDb()
+    if (!liveDb) return
+
+    if (rule.coin_address) {
+      const launches = await dbAll<{ id: string }>(
+        liveDb,
+        `SELECT id FROM launches WHERE lower(address) = lower(?) LIMIT 4`,
+        [rule.coin_address],
+      )
+      for (const launch of launches) {
+        await rematchNarrativesForLaunch(launch.id)
+      }
+    } else if (rule.coin_symbol) {
+      const sym = rule.coin_symbol.replace(/^\$/, '').toUpperCase()
+      const launches = await dbAll<{ id: string }>(
+        liveDb,
+        `SELECT id FROM launches
+         WHERE upper(replace(symbol, '$', '')) = ?
+         ORDER BY launched_at DESC LIMIT 4`,
+        [sym],
+      )
+      for (const launch of launches) {
+        await rematchNarrativesForLaunch(launch.id)
+      }
+    }
+
+    if (rule.kind === 'positive' && rule.phrase && rule.phrase.trim().length >= 3) {
+      const pat = `%${rule.phrase.trim().replace(/[\\%_]/g, '\\$&')}%`
+      const matchingNarratives = await dbAll<{ id: string }>(
+        liveDb,
+        `SELECT id FROM narratives
+         WHERE category != 'sports'
+           AND (
+             title LIKE ? ESCAPE '\\'
+             OR thesis LIKE ? ESCAPE '\\'
+             OR COALESCE(coin_hook, '') LIKE ? ESCAPE '\\'
+           )
+         ORDER BY updated_at DESC
+         LIMIT 8`,
+        [pat, pat, pat],
+      )
+      if (matchingNarratives.length) {
+        await rematchNarrativesByIds(matchingNarratives.map((n) => n.id))
+      }
+    }
+  } catch (error) {
+    console.error('[match] rematch after rule update failed', error)
+  }
+}
+
 export async function listMatchRules(): Promise<MatchRule[]> {
   const db = await getDb()
   if (!db) return memoryListMatchRules()
@@ -78,7 +138,7 @@ export async function upsertMatchRule(input: MatchRuleInput): Promise<MatchRule>
   let phrase_hash: string | null = null
   try {
     phrase_hash = await textHash(phrase)
-    if (input.kind === 'positive') {
+    if (input.kind === 'positive' || input.kind === 'negative') {
       const { cacheSummaryVectors } = await import('#/modules/index/narrativeRank')
       await cacheSummaryVectors([phrase])
     }
@@ -132,6 +192,14 @@ export async function upsertMatchRule(input: MatchRuleInput): Promise<MatchRule>
     ],
   )
   await refreshContext()
+  if (row.kind === 'negative' || row.kind === 'positive') {
+    await rematchForRuleTarget({
+      kind: row.kind,
+      phrase: row.phrase,
+      coin_symbol: row.coin_symbol,
+      coin_address: row.coin_address,
+    })
+  }
   return row
 }
 
@@ -145,12 +213,26 @@ export async function setMatchRuleActive(
     await refreshContext()
     return
   }
+  const existing = await dbFirst<Record<string, unknown>>(
+    db,
+    `SELECT * FROM match_rules WHERE id = ?`,
+    [id],
+  )
   await dbRun(
     db,
     `UPDATE match_rules SET active = ?, updated_at = ? WHERE id = ?`,
     [active ? 1 : 0, nowIso(), id],
   )
   await refreshContext()
+  if (existing) {
+    const rule = mapMatchRule(existing)
+    await rematchForRuleTarget({
+      kind: rule.kind,
+      phrase: rule.phrase,
+      coin_symbol: rule.coin_symbol,
+      coin_address: rule.coin_address,
+    })
+  }
 }
 
 export async function deleteMatchRule(id: string): Promise<void> {
@@ -160,8 +242,22 @@ export async function deleteMatchRule(id: string): Promise<void> {
     await refreshContext()
     return
   }
+  const existing = await dbFirst<Record<string, unknown>>(
+    db,
+    `SELECT * FROM match_rules WHERE id = ?`,
+    [id],
+  )
   await dbRun(db, `DELETE FROM match_rules WHERE id = ?`, [id])
   await refreshContext()
+  if (existing) {
+    const rule = mapMatchRule(existing)
+    await rematchForRuleTarget({
+      kind: rule.kind,
+      phrase: rule.phrase,
+      coin_symbol: rule.coin_symbol,
+      coin_address: rule.coin_address,
+    })
+  }
 }
 
 /** One-time: copy ALIAS / BOOST / BLOCK lines from the brief into match_rules. */

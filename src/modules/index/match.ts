@@ -1,6 +1,15 @@
 import type { Launch, MatchBrain, MatchExample } from '#/data/types'
 import { xTarget } from '#/modules/chain/tokenLore'
-import { rankCoinStories, STORY_MATCH_THRESHOLD } from '#/modules/index/narrativeRank'
+import {
+  cosineSimilarity,
+  launchHasTokenNarrative,
+  narrativeEmbedText,
+  rankCoinStories,
+  STORY_MATCH_MARGIN,
+  STORY_MATCH_THRESHOLD,
+  textHash,
+  tokenNarrativeText,
+} from '#/modules/index/narrativeRank'
 import { isDemoLaunch } from '#/modules/index/demoLaunch'
 import {
   directivesFromRules,
@@ -76,6 +85,116 @@ const COMMON_TICKER = new Set([
   'com',
   'soon',
   'baby',
+  'viral',
+  'meme',
+  'memes',
+  'coin',
+  'coins',
+  'token',
+  'pump',
+  'pons',
+  'solana',
+  'sol',
+  'crypto',
+  'culture',
+  'breaking',
+  'market',
+  'world',
+  'money',
+  'moon',
+  'bull',
+  'bear',
+  'pepe',
+  'doge',
+  'shib',
+  'agent',
+  'bot',
+  'tech',
+  'video',
+  'tiktok',
+  'reddit',
+  'youtube',
+  'tweet',
+  'story',
+  'trend',
+  'trending',
+  'first',
+  'last',
+  'next',
+  'more',
+  'most',
+  'free',
+  'high',
+  'open',
+  'true',
+  'real',
+  'pumpfun',
+  'job',
+  'jobs',
+  'work',
+  'apple',
+  'trump',
+  'musk',
+  'elon',
+  'elonmusk',
+  'meta',
+  'google',
+  'china',
+  'russia',
+  'america',
+  'usa',
+  'ban',
+  'block',
+  'risk',
+  'amid',
+  'ahead',
+  'never',
+  'fight',
+  'meat',
+  'bubble',
+  'data',
+  'want',
+  'build',
+  'watch',
+  'human',
+  'robot',
+  'official',
+  'after',
+  'before',
+  'ram',
+  'john',
+  'laura',
+  'nest',
+  'case',
+  'labs',
+  'lab',
+  'gold',
+  'omen',
+  'duels',
+  'miners',
+  'miner',
+  'star',
+  'mars',
+  'space',
+  'ai',
+  'otc',
+  'utc',
+  'atm',
+  'inu',
+  'fee',
+  'fees',
+  'receipts',
+  'lucky',
+  'orbit',
+  'ily',
+  'gm',
+  'uk',
+  'ci',
+  'xi',
+  'rm',
+  'cz',
+  'ccz',
+  'fi',
 ])
 
 /** Too common to count as a match signal. */
@@ -162,20 +281,27 @@ function hasWholeWord(haystack: string, word: string): boolean {
   )
 }
 
-function postNamesCoin(launch: Launch, postText: string): boolean {
+export function postNamesCoin(launch: Launch, postText: string): boolean {
   const sym = normalize(launch.symbol)
   const name = launch.name.trim()
   if (
     sym.length >= 3 &&
     !COMMON_TICKER.has(sym) &&
+    !STOP.has(sym) &&
     hasWholeWord(postText, launch.symbol)
   ) {
     return true
   }
   const nameNorm = normalize(name)
+  const nameWordCount = tokens(name).length
+  if (launchHasTokenNarrative(launch) && nameWordCount < 2) {
+    return false
+  }
   return (
     name.length >= 4 &&
     !COMMON_TICKER.has(nameNorm) &&
+    !STOP.has(nameNorm) &&
+    nameWordCount >= 1 &&
     hasWholeWord(postText, name)
   )
 }
@@ -241,17 +367,61 @@ function phraseWords(phrase?: string | null): string[] {
     .replace(/^\$/, '')
     .toLowerCase()
     .split(/[^a-z0-9]+/)
-    .filter((word) => word.length >= 3 && !PHRASE_STOP.has(word))
-    .slice(0, 4)
+    .filter(
+      (word) =>
+        word.length >= 4 &&
+        !PHRASE_STOP.has(word) &&
+        !STOP.has(word) &&
+        !COMMON_TICKER.has(word),
+    )
+    .slice(0, 5)
 }
 
 function textHasWords(text: string, words: string[]): boolean {
-  // One word is a name, not a situation. "Anthropic" is true of many stories.
-  if (words.length < 2) return false
+  if (words.length < 3) return false
   const hay = text.toLowerCase()
   return words.every((word) =>
     new RegExp(`(?:^|[^a-z0-9])${word}(?:[^a-z0-9]|$)`).test(hay),
   )
+}
+
+/**
+ * Verify that the coin's X/social story text itself talks about the same specific
+ * subject as the narrative — not just sharing the coin's single-word ticker/name
+ * (e.g. $APPLE on Apple Inc. news, or $JOB on employment news).
+ */
+export function storyTextSharesSubject(
+  launch: Launch,
+  input: NarrativeMatchInput,
+): boolean {
+  if (statusNamesNarrative(launch, input)) return true
+  const story = tokenNarrativeText(launch)
+  if (!story) return false
+
+  const symNorm = normalize(launch.symbol)
+  const storyWords = new Set(
+    tokens(story).filter((w) => w.length >= 4 && w !== symNorm),
+  )
+  if (storyWords.size < 2) return false
+
+  const narrativeSource = [
+    input.title,
+    input.coinHook ?? '',
+    ...(input.entities ?? []),
+    ...(input.bodies ?? []).slice(0, 3),
+  ].join(' ')
+  const narrativeWords = new Set(
+    tokens(narrativeSource).filter((w) => w.length >= 4 && w !== symNorm),
+  )
+
+  let shared = 0
+  for (const w of narrativeWords) {
+    if (storyWords.has(w)) {
+      shared += 1
+      if (shared >= 2) return true
+    }
+  }
+  return false
 }
 
 /**
@@ -267,9 +437,7 @@ export function statusNamesNarrative(
   if (!status) return false
   if (textHasWords(status.text, phraseWords(input.title))) return true
   if (textHasWords(status.text, phraseWords(input.coinHook))) return true
-  return (input.entities ?? []).some((entity) =>
-    textHasWords(status.text, phraseWords(entity)),
-  )
+  return false
 }
 
 function jaccard(a: string[], b: string[]): number {
@@ -338,6 +506,7 @@ export function scoreLaunchAgainstNarrative(
   input: NarrativeMatchInput,
   ctx: MatchContext = getMatchContext(),
   storyCosine?: number,
+  exampleGoodReason?: string,
 ): LaunchMatch {
   const reasons: string[] = []
   let score = 0
@@ -348,6 +517,7 @@ export function scoreLaunchAgainstNarrative(
   const name = normalize(launch.name)
   const nameToks = tokens(launch.name)
   const hookToks = tokens(hook)
+  const described = launchHasTokenNarrative(launch)
   const directives = ctx.directives ?? parseMatchDirectives(ctx.prompt ?? '')
 
   // Thesis is a generated blurb ("trenchers see this next"). Matching on it
@@ -400,17 +570,32 @@ export function scoreLaunchAgainstNarrative(
       const hit =
         (!!d.symbol && normalize(d.symbol) === sym) ||
         (!!addr && addr === launch.address.toLowerCase())
-      if (hit) {
-        const tickerInLore = hasWholeWord(corpus, launch.symbol)
-        const caInLore = !!addr && corpus.includes(addr)
-        if (!tickerInLore && !caInLore) {
+      if (!hit) continue
+      const phrase = d.phrase?.trim() ?? ''
+      if (phrase.length >= 3) {
+        const phraseHit =
+          hasWholeWord(corpus, phrase) ||
+          corpus.includes(phrase.toLowerCase())
+        if (phraseHit) {
           return {
             launch,
             score: 0,
             reasons: [
-              `BLOCK ${addr ? `${addr.slice(0, 8)}…` : `$${d.symbol}`} — mint/ticker not in lore`,
+              `BLOCK lore "${phrase.slice(0, 48)}" → $${launch.symbol}`,
             ],
           }
+        }
+        continue
+      }
+      const tickerInLore = hasWholeWord(corpus, launch.symbol)
+      const caInLore = !!addr && corpus.includes(addr)
+      if (!tickerInLore && !caInLore) {
+        return {
+          launch,
+          score: 0,
+          reasons: [
+            `BLOCK ${addr ? `${addr.slice(0, 8)}…` : `$${d.symbol}`} — mint/ticker not in lore`,
+          ],
         }
       }
     }
@@ -430,23 +615,37 @@ export function scoreLaunchAgainstNarrative(
       score += 26
       reasons.push(`coin hook equals ${launch.symbol}`)
     } else if (hookToks.length >= 2 && nameToks.length >= 1) {
-      const overlap = hookToks.filter((t) => nameToks.includes(t) && t.length >= 4)
+      const overlap = hookToks.filter(
+        (t) => nameToks.includes(t) && t.length >= 4 && !COMMON_TICKER.has(t),
+      )
       if (overlap.length >= 2) {
         score += 18
         reasons.push(`hook tokens: ${overlap.slice(0, 3).join(',')}`)
-      } else if (overlap.length === 1 && overlap[0]!.length >= 6) {
+      } else if (!described && overlap.length === 1 && overlap[0]!.length >= 6) {
         score += 14
         reasons.push(`strong hook token: ${overlap[0]}`)
       }
     }
   }
 
-  if (name.length >= 4 && hasWholeWord(postText, launch.name)) {
+  if (
+    name.length >= 4 &&
+    !COMMON_TICKER.has(name) &&
+    !STOP.has(name) &&
+    (!described || nameToks.length >= 2) &&
+    hasWholeWord(postText, launch.name)
+  ) {
     score += 20
     reasons.push(`name in narrative text`)
   }
 
-  if (name.length >= 4 && entityNorms.includes(name)) {
+  if (
+    name.length >= 4 &&
+    !COMMON_TICKER.has(name) &&
+    !STOP.has(name) &&
+    (!described || nameToks.length >= 2) &&
+    entityNorms.includes(name)
+  ) {
     score += 16
     reasons.push(`entity equals name`)
   }
@@ -455,7 +654,13 @@ export function scoreLaunchAgainstNarrative(
     reasons.push(`entity equals ticker`)
   }
 
-  // Learned examples from Settings feed
+  // Learned examples — lore overlap / vector similarity only (no CA-global ±score).
+  let matchedGoodExample = false
+  if (exampleGoodReason) {
+    score += 18
+    reasons.push(exampleGoodReason)
+    matchedGoodExample = true
+  }
   for (const ex of ctx.examples ?? []) {
     const exSym = normalize(ex.coin_symbol)
     const addrHit =
@@ -466,26 +671,29 @@ export function scoreLaunchAgainstNarrative(
       ' ',
     )
     const sim = jaccard(loreToks, tokens(teachCorpus))
-    if (ex.label === 'bad' && (sim >= 0.2 || addrHit)) {
+    if (ex.label === 'bad' && sim >= 0.2) {
       score -= 32
       reasons.push(`learned BAD (${Math.round(sim * 100)}% lore overlap)`)
     }
-    if (ex.label === 'good' && (sim >= 0.25 || addrHit)) {
-      score += addrHit && sim < 0.25 ? 18 : 14
+    if (ex.label === 'good' && !matchedGoodExample && sim >= 0.25) {
+      score += 14
       reasons.push(
         ex.understanding
           ? `learned: ${ex.understanding.slice(0, 72)}`
           : `learned GOOD (${Math.round(sim * 100)}% lore overlap)`,
       )
+      matchedGoodExample = true
     }
   }
 
-  const described = (launch.description ?? '').trim()
   const named = postNamesCoin(launch, postText)
   const statusHit = statusNamesNarrative(launch, input)
+  const hasAliasHit = reasons.some((reason) => reason.startsWith('ALIAS '))
   const storyRelates = described ? coinStoryRelates(storyCosine) : false
+
   if (
     described &&
+    !hasAliasHit &&
     storyCosine != null &&
     storyCosine < STORY_MATCH_THRESHOLD
   ) {
@@ -495,7 +703,7 @@ export function scoreLaunchAgainstNarrative(
       reasons: [`coin story ${storyCosine.toFixed(2)} is below ${STORY_MATCH_THRESHOLD}`],
     }
   }
-  if (described && storyCosine == null && !named && !statusHit) {
+  if (described && !hasAliasHit && storyCosine == null && !statusHit) {
     return {
       launch,
       score: 0,
@@ -506,8 +714,9 @@ export function scoreLaunchAgainstNarrative(
     score += 30
     reasons.push('x post names this story')
   }
+  const hasSubjectOverlap = score > 0 || statusHit || hasAliasHit
   if (storyRelates && storyCosine != null) {
-    score += 22
+    score += hasSubjectOverlap ? 22 : 12
     reasons.push(`coin story matches the post (${storyCosine.toFixed(2)})`)
   } else if (
     !named &&
@@ -515,7 +724,7 @@ export function scoreLaunchAgainstNarrative(
     !reasons.some(
       (reason) =>
         reason.startsWith('ALIAS ') ||
-        (reason.startsWith('coin hook equals') && !COMMON_TICKER.has(sym)) ||
+        (reason.startsWith('coin hook equals') && !COMMON_TICKER.has(sym) && !STOP.has(sym)) ||
         reason.startsWith('entity equals name'),
     )
   ) {
@@ -564,6 +773,7 @@ export function matchLaunchesToNarrative(
     liveOnly?: boolean
     ctx?: MatchContext
     storyCosines?: Map<string, number>
+    exampleGoodReasons?: Map<string, string>
   },
 ): LaunchMatch[] {
   const ctx = opts?.ctx ?? getMatchContext()
@@ -576,8 +786,10 @@ export function matchLaunchesToNarrative(
 
   const scored = pool
     .map((l) => {
-      const cosine = opts?.storyCosines?.get(l.address.toLowerCase())
-      return scoreLaunchAgainstNarrative(l, input, ctx, cosine)
+      const addr = l.address.toLowerCase()
+      const cosine = opts?.storyCosines?.get(addr)
+      const goodReason = opts?.exampleGoodReasons?.get(addr)
+      return scoreLaunchAgainstNarrative(l, input, ctx, cosine, goodReason)
     })
     .filter((x) => x.score >= minScore)
     .sort((a, b) => b.score - a.score)
@@ -712,9 +924,218 @@ async function adminRuleForceMatches(
   return out
 }
 
+function positiveRuleHitsLaunch(
+  launch: Launch,
+  postText: string,
+  rules: MatchRule[],
+): boolean {
+  const sym = normalize(launch.symbol)
+  const addr = launch.address.toLowerCase()
+  for (const rule of rules) {
+    if (!rule.active || rule.kind !== 'positive' || !rule.phrase.trim()) continue
+    const ruleSym = normalize(rule.coin_symbol)
+    const ruleAddr = rule.coin_address?.toLowerCase() ?? ''
+    const coinHit =
+      (!!ruleSym && ruleSym === sym) || (!!ruleAddr && ruleAddr === addr)
+    if (!coinHit) continue
+    if (
+      hasWholeWord(postText, rule.phrase) ||
+      postText.toLowerCase().includes(rule.phrase.toLowerCase())
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+/** Negative rules with phrase embeds: reject when post≈phrase and coin matches. */
+async function negativeVectorRejects(
+  launches: Launch[],
+  postText: string,
+  rules: MatchRule[],
+): Promise<Set<string>> {
+  const rejected = new Set<string>()
+  const negatives = rules.filter(
+    (rule) =>
+      rule.active &&
+      rule.kind === 'negative' &&
+      rule.phrase.trim().length >= 3 &&
+      rule.phrase_hash &&
+      (rule.coin_symbol.trim() || rule.coin_address),
+  )
+  if (!negatives.length || !postText.trim()) return rejected
+
+  try {
+    const { getGeminiKey, geminiEmbedBatch, EMBED_MODEL } = await import(
+      '#/modules/index/gemini'
+    )
+    const { dbAllInChunks, getDb } = await import('#/data/db')
+    const db = await getDb()
+    if (!db || !getGeminiKey()) return rejected
+
+    const postHash = await textHash(postText)
+    const hashes = [
+      postHash,
+      ...negatives.map((r) => r.phrase_hash).filter((h): h is string => !!h),
+    ]
+    const cached = await dbAllInChunks<{
+      text_hash: string
+      vector_json: string
+    }>(
+      db,
+      (inSql) =>
+        `SELECT text_hash, vector_json FROM text_embeddings
+         WHERE text_hash IN ${inSql} AND model = ?`,
+      [...new Set(hashes)],
+      [EMBED_MODEL],
+    )
+    const vectors = new Map<string, number[]>()
+    for (const row of cached) {
+      try {
+        const parsed = JSON.parse(String(row.vector_json)) as number[]
+        if (Array.isArray(parsed) && parsed.length > 8) {
+          vectors.set(String(row.text_hash), parsed)
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    let postVec = vectors.get(postHash) ?? null
+    if (!postVec) {
+      const [vector] = await geminiEmbedBatch([postText])
+      if (vector?.length) postVec = vector
+    }
+    if (!postVec) return rejected
+
+    for (const rule of negatives) {
+      const phraseVec = rule.phrase_hash
+        ? vectors.get(rule.phrase_hash)
+        : undefined
+      if (!phraseVec) continue
+      if (cosineSimilarity(postVec, phraseVec) < STORY_MATCH_THRESHOLD) continue
+      const ruleSym = normalize(rule.coin_symbol)
+      const ruleAddr = rule.coin_address?.toLowerCase() ?? ''
+      for (const launch of launches) {
+        const hit =
+          (!!ruleSym && normalize(launch.symbol) === ruleSym) ||
+          (!!ruleAddr && launch.address.toLowerCase() === ruleAddr)
+        if (hit) rejected.add(launch.address.toLowerCase())
+      }
+    }
+  } catch {
+    /* phrase lexical blocks still apply in the scorer */
+  }
+  return rejected
+}
+
 /**
- * Two steps. Cosine (or an exact name/ticker in the post) decides who may match.
- * Gemini only confirms that short list. It cannot add a coin the first step dropped.
+ * Examples with lore vectors:
+ * - bad examples veto when this post≈that taught lore for the same mint.
+ * - good examples boost when this post≈that taught lore for the same mint.
+ */
+async function evaluateExampleVectors(
+  launches: Launch[],
+  summaryText: string,
+  examples: MatchExample[],
+): Promise<{ rejected: Set<string>; goodReasons: Map<string, string> }> {
+  const rejected = new Set<string>()
+  const goodReasons = new Map<string, string>()
+  const valid = examples.filter((ex) => ex.lore_text.trim().length >= 8)
+  if (!valid.length || !summaryText.trim()) return { rejected, goodReasons }
+
+  try {
+    const { getGeminiKey, geminiEmbedBatch, EMBED_MODEL } = await import(
+      '#/modules/index/gemini'
+    )
+    const { dbAllInChunks, getDb } = await import('#/data/db')
+    const db = await getDb()
+    if (!db || !getGeminiKey()) return { rejected, goodReasons }
+
+    const postHash = await textHash(summaryText)
+    const loreRows = await Promise.all(
+      valid.map(async (ex) => ({
+        ex,
+        hash: await textHash(ex.lore_text.trim()),
+      })),
+    )
+    const hashes = [postHash, ...loreRows.map((row) => row.hash)]
+    const cached = await dbAllInChunks<{
+      text_hash: string
+      vector_json: string
+    }>(
+      db,
+      (inSql) =>
+        `SELECT text_hash, vector_json FROM text_embeddings
+         WHERE text_hash IN ${inSql} AND model = ?`,
+      [...new Set(hashes)],
+      [EMBED_MODEL],
+    )
+    const vectors = new Map<string, number[]>()
+    for (const row of cached) {
+      try {
+        const parsed = JSON.parse(String(row.vector_json)) as number[]
+        if (Array.isArray(parsed) && parsed.length > 8) {
+          vectors.set(String(row.text_hash), parsed)
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    let postVec = vectors.get(postHash) ?? null
+    if (!postVec) {
+      const [vector] = await geminiEmbedBatch([summaryText])
+      if (vector?.length) postVec = vector
+    }
+    if (!postVec) return { rejected, goodReasons }
+
+    const missing = loreRows.filter((row) => !vectors.has(row.hash)).slice(0, 8)
+    if (missing.length) {
+      const embedded = await geminiEmbedBatch(
+        missing.map((row) => row.ex.lore_text.trim()),
+      )
+      for (let i = 0; i < missing.length; i++) {
+        const vector = embedded[i]
+        if (!vector?.length) continue
+        vectors.set(missing[i]!.hash, vector)
+      }
+    }
+
+    for (const row of loreRows) {
+      const loreVec = vectors.get(row.hash)
+      if (!loreVec) continue
+      const cos = cosineSimilarity(postVec, loreVec)
+      if (cos < STORY_MATCH_THRESHOLD) continue
+      const exSym = normalize(row.ex.coin_symbol)
+      const exAddr = row.ex.coin_address?.toLowerCase() ?? ''
+      const exName = normalize(row.ex.coin_name)
+      for (const launch of launches) {
+        const hit =
+          (!!exAddr && launch.address.toLowerCase() === exAddr) ||
+          (!!exSym && normalize(launch.symbol) === exSym) ||
+          (!!exName && normalize(launch.name) === exName)
+        if (!hit) continue
+        const addrKey = launch.address.toLowerCase()
+        if (row.ex.label === 'bad') {
+          rejected.add(addrKey)
+        } else if (!goodReasons.has(addrKey)) {
+          goodReasons.set(
+            addrKey,
+            row.ex.understanding
+              ? `learned: ${row.ex.understanding.slice(0, 72)}`
+              : `learned GOOD (cosine ${cos.toFixed(2)})`,
+          )
+        }
+      }
+    }
+  } catch {
+    /* Jaccard path remains */
+  }
+  return { rejected, goodReasons }
+}
+
+/**
+ * Two steps. Cosine decides who may match when the coin has a story.
+ * Gemini confirms that short list — same story required. It cannot add a drop.
  */
 export async function matchLaunchesToNarrativeSmart(
   launches: Launch[],
@@ -734,19 +1155,13 @@ export async function matchLaunchesToNarrativeSmart(
   const wantGemini =
     (opts?.useGemini ?? ctx.useGemini ?? true) && Boolean(getGeminiKey())
 
-  const summary = [input.title, input.coinHook ?? '', ...(input.bodies ?? [])]
-    .filter((part) => part.trim().length > 0)
-    .join('\n')
+  const summary = narrativeEmbedText(input)
   const ranked = await rankCoinStories(summary, launches)
   const storyCosines = new Map(ranked.map((row) => [row.address, row.cosine]))
-
-  const rulesStrict = matchLaunchesToNarrative(launches, input, {
-    ...opts,
-    ctx,
-    minScore,
-    limit,
-    storyCosines,
-  })
+  const topCosine = ranked.reduce(
+    (best, row) => (row.cosine > best ? row.cosine : best),
+    0,
+  )
 
   const postText = [input.title, input.coinHook ?? '', ...(input.bodies ?? [])]
     .filter((part) => part.trim().length > 0)
@@ -754,8 +1169,48 @@ export async function matchLaunchesToNarrativeSmart(
   const liveOnly =
     opts?.liveOnly ?? launches.some((l) => !isDemoLaunch(l))
   const pool = liveOnly ? launches.filter((l) => !isDemoLaunch(l)) : launches
+
+  const [negRejects, exampleVectors, lockedAll] = await Promise.all([
+    negativeVectorRejects(pool, postText, ctx.rules ?? []),
+    evaluateExampleVectors(pool, summary, ctx.examples ?? []),
+    adminRuleForceMatches(pool, postText, ctx.rules ?? []),
+  ])
+  const blocked = new Set([...negRejects, ...exampleVectors.rejected])
+  const lockedAddrs = new Set(
+    lockedAll
+      .filter((m) => !blocked.has(m.launch.address.toLowerCase()))
+      .map((m) => m.launch.address.toLowerCase()),
+  )
+
+  const rulesStrict = matchLaunchesToNarrative(launches, input, {
+    ...opts,
+    ctx,
+    minScore,
+    limit,
+    storyCosines,
+    exampleGoodReasons: exampleVectors.goodReasons,
+  }).filter((m) => !blocked.has(m.launch.address.toLowerCase()))
+
   const verified = pool.filter((launch) => {
-    const cosine = storyCosines.get(launch.address.toLowerCase())
+    const key = launch.address.toLowerCase()
+    if (blocked.has(key)) return false
+    const positiveLocked =
+      lockedAddrs.has(key) ||
+      positiveRuleHitsLaunch(launch, postText, ctx.rules ?? [])
+    if (positiveLocked) return true
+    const cosine = storyCosines.get(key)
+    const described = launchHasTokenNarrative(launch)
+    if (described) {
+      if (!coinStoryRelates(cosine)) return false
+      if (
+        cosine != null &&
+        topCosine > 0 &&
+        topCosine - cosine > STORY_MATCH_MARGIN
+      ) {
+        return false
+      }
+      return true
+    }
     return (
       coinStoryRelates(cosine) ||
       (cosine == null &&
@@ -764,22 +1219,29 @@ export async function matchLaunchesToNarrativeSmart(
   })
   if (!verified.length) return []
 
+  const locked = lockedAll.filter((m) =>
+    verified.some(
+      (l) => l.address.toLowerCase() === m.launch.address.toLowerCase(),
+    ),
+  )
+  if (locked.length) {
+    return locked.slice(0, limit)
+  }
+
   const rulesOnVerified = rulesStrict.filter((match) =>
     verified.some(
       (launch) => launch.address.toLowerCase() === match.launch.address.toLowerCase(),
     ),
   )
-  if (!wantGemini) return rulesOnVerified
+  if (!wantGemini) {
+    return rulesOnVerified.filter(
+      (m) =>
+        !launchHasTokenNarrative(m.launch) ||
+        coinStoryRelates(storyCosines.get(m.launch.address.toLowerCase())),
+    )
+  }
 
   const { formatRulesForPrompt } = await import('#/modules/index/matchBrief')
-  const locked = await adminRuleForceMatches(
-    verified,
-    postText,
-    ctx.rules ?? [],
-  )
-  if (locked.length) {
-    return locked.slice(0, limit)
-  }
 
   try {
     const picks = await geminiPickMatches({
@@ -787,6 +1249,7 @@ export async function matchLaunchesToNarrativeSmart(
       rulesBlock: formatRulesForPrompt(ctx.rules ?? []),
       loreTitle: input.title,
       loreThesis: input.thesis ?? '',
+      loreBodies: input.bodies,
       coinHook: input.coinHook ?? null,
       examples: (ctx.examples ?? []).map((e) => ({
         label: e.label,
@@ -796,26 +1259,25 @@ export async function matchLaunchesToNarrativeSmart(
         note: e.note,
         understanding: e.understanding,
       })),
-      candidates: verified.slice(0, 12).map((l) => ({
-        address: l.address,
-        symbol: l.symbol,
-        name: l.name,
-        venue: l.venue,
-        story: linkedStatus(l)?.text ?? l.description,
-        storyFrom: linkedStatus(l) ? 'status' : l.description ? 'profile' : null,
-        cosine: storyCosines.get(l.address.toLowerCase()) ?? null,
-      })),
+      candidates: verified.slice(0, 12).map((l) => {
+        const story = tokenNarrativeText(l) || linkedStatus(l)?.text || l.description
+        return {
+          address: l.address,
+          symbol: l.symbol,
+          name: l.name,
+          venue: l.venue,
+          story: story || null,
+          storyFrom: linkedStatus(l)
+            ? 'status'
+            : l.description
+              ? 'profile'
+              : null,
+          cosine: storyCosines.get(l.address.toLowerCase()) ?? null,
+        }
+      }),
     })
 
     const byAddr = new Map(verified.map((l) => [l.address.toLowerCase(), l]))
-    const named = new Set(
-      verified
-        .filter(
-          (launch) =>
-            postNamesCoin(launch, postText) || statusNamesNarrative(launch, input),
-        )
-        .map((launch) => launch.address.toLowerCase()),
-    )
     const geminiMatches: LaunchMatch[] = []
     for (const p of picks) {
       const launch = byAddr.get(p.address.toLowerCase())
@@ -829,9 +1291,17 @@ export async function matchLaunchesToNarrativeSmart(
     }
 
     const merged = new Map<string, LaunchMatch>()
+    // Undescribed shells may keep lexical/name hits. Described coins need Gemini.
     for (const m of rulesOnVerified) {
-      if (!named.has(m.launch.address.toLowerCase())) continue
-      merged.set(m.launch.address.toLowerCase(), m)
+      if (launchHasTokenNarrative(m.launch)) continue
+      const key = m.launch.address.toLowerCase()
+      if (
+        !postNamesCoin(m.launch, postText) &&
+        !statusNamesNarrative(m.launch, input)
+      ) {
+        continue
+      }
+      merged.set(key, m)
     }
     for (const m of geminiMatches) {
       const key = m.launch.address.toLowerCase()
@@ -854,7 +1324,12 @@ export async function matchLaunchesToNarrativeSmart(
       .sort((a, b) => b.score - a.score)
       .slice(0, limit)
   } catch {
-    return rulesOnVerified
+    // No lexical-only fallback for described coins when Gemini errors.
+    return rulesOnVerified.filter(
+      (m) =>
+        !launchHasTokenNarrative(m.launch) ||
+        coinStoryRelates(storyCosines.get(m.launch.address.toLowerCase())),
+    )
   }
 }
 

@@ -1,6 +1,8 @@
+import { useServerFn } from '@tanstack/react-start'
 import { useEffect, useState } from 'react'
 import { fetchGeckoCandles, type GeckoSeries } from '#/lib/geckoCandles'
 import type { NarrativeOverlay, OverlayPoint } from '#/modules/index/overlay'
+import { recordLaunchValuationFn } from '#/server/overlay'
 
 function fmtPrice(n: number) {
   if (n >= 1) return `$${n.toFixed(2)}`
@@ -346,29 +348,29 @@ function SingleSeriesChart({
 }
 
 function TokenPriceChart({
-  points,
-  mcapUsd,
   fdvUsd,
+  athFdvUsd,
   loading,
+  points,
 }: {
   points: OverlayPoint[]
-  mcapUsd: number | null
   fdvUsd: number | null
+  athFdvUsd: number | null
   loading: boolean
 }) {
   return (
     <div className="w-full">
       <p className="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
         <span>
-          <span className="text-muted-foreground">MCAP · </span>
-          <span className="num font-semibold text-cool">
-            {mcapUsd != null ? fmtMcap(mcapUsd) : loading ? '…' : '—'}
-          </span>
-        </span>
-        <span>
           <span className="text-muted-foreground">FDV · </span>
           <span className="num font-semibold text-brand">
             {fdvUsd != null ? fmtMcap(fdvUsd) : loading ? '…' : '—'}
+          </span>
+        </span>
+        <span>
+          <span className="text-muted-foreground">ATH · </span>
+          <span className="num font-semibold text-cool">
+            {athFdvUsd != null ? fmtMcap(athFdvUsd) : loading ? '…' : '—'}
           </span>
         </span>
       </p>
@@ -385,6 +387,30 @@ function TokenPriceChart({
             : 'No price recorded for this token yet.'
         }
       />
+    </div>
+  )
+}
+
+const PRICE_FEED_LABELS: Record<string, string> = {
+  coingecko: 'CoinGecko',
+  dexscreener: 'DexScreener',
+  geckoterminal: 'GeckoTerminal',
+  alchemy: 'Alchemy',
+}
+
+/**
+ * Which provider priced the coin in its last coin run. Coins priced before
+ * source tracking show as not recorded.
+ */
+function PriceFeedTag({ source }: { source: string | null | undefined }) {
+  const label = source
+    ? (PRICE_FEED_LABELS[source] ?? source)
+    : 'not recorded yet'
+  return (
+    <div className="mt-2 flex justify-end">
+      <span className="rounded-full border border-white/10 bg-black/25 px-2.5 py-1 text-[10px] text-muted-foreground">
+        Price feed · <span className="font-semibold text-foreground">{label}</span>
+      </span>
     </div>
   )
 }
@@ -410,6 +436,9 @@ export function PriceMentionsChart({
       ? overlay.launch.address
       : null
   const [market, setMarket] = useState<GeckoSeries | null>(null)
+  const recordValuation = useServerFn(recordLaunchValuationFn)
+  const launchId = overlay.launch?.id ?? null
+  const storedSupply = overlay.launch?.total_supply ?? null
 
   useEffect(() => {
     if (!mint) {
@@ -420,9 +449,39 @@ export function PriceMentionsChart({
     async function load() {
       try {
         const rows = await fetchGeckoCandles(mint!)
-        if (!cancelled) setMarket(rows)
+        if (cancelled) return
+        setMarket(rows)
+        if (!launchId) return
+        const supply =
+          storedSupply != null && storedSupply > 0 ? storedSupply : null
+        const last = rows.candles[rows.candles.length - 1]
+        const geckoAth =
+          rows.athPriceUsd != null && rows.athPriceUsd > 0
+            ? supply != null
+              ? rows.athPriceUsd * supply
+              : rows.fdvUsd != null &&
+                  last != null &&
+                  last.price_usd > 0
+                ? (rows.athPriceUsd / last.price_usd) * rows.fdvUsd
+                : null
+            : null
+        if (rows.fdvUsd != null || geckoAth != null) {
+          void recordValuation({
+            data: {
+              launchId,
+              fdvUsd: rows.fdvUsd,
+              athFdvUsd: geckoAth,
+            },
+          }).catch(() => {})
+        }
       } catch {
-        if (!cancelled) setMarket({ candles: [], mcapUsd: null, fdvUsd: null })
+        if (!cancelled)
+          setMarket({
+            candles: [],
+            mcapUsd: null,
+            fdvUsd: null,
+            athPriceUsd: null,
+          })
       }
     }
     void load()
@@ -434,7 +493,7 @@ export function PriceMentionsChart({
       cancelled = true
       window.clearInterval(id)
     }
-  }, [mint])
+  }, [mint, launchId, storedSupply, recordValuation])
 
   const geckoPoints: OverlayPoint[] = (market?.candles ?? []).map((c) => ({
     t: c.t,
@@ -452,8 +511,31 @@ export function PriceMentionsChart({
     geckoPoints.length >= 2
       ? geckoPoints
       : mergePricePoints(geckoPoints, tickPoints)
+  const supply =
+    overlay.launch?.total_supply != null && overlay.launch.total_supply > 0
+      ? overlay.launch.total_supply
+      : null
   const fdvUsd = overlay.launch?.final_fdv_usd ?? market?.fdvUsd ?? null
-  const mcapUsd = market?.mcapUsd ?? null
+  const geckoAthFdv =
+    market?.athPriceUsd != null && market.athPriceUsd > 0
+      ? supply != null
+        ? market.athPriceUsd * supply
+        : fdvUsd != null &&
+            market.candles.length > 0 &&
+            market.candles[market.candles.length - 1]!.price_usd > 0
+          ? (market.athPriceUsd /
+              market.candles[market.candles.length - 1]!.price_usd) *
+            fdvUsd
+          : null
+      : null
+  const athFdvUsd = (() => {
+    const candidates = [
+      overlay.launch?.ath_fdv_usd,
+      geckoAthFdv,
+      fdvUsd,
+    ].filter((n): n is number => n != null && Number.isFinite(n) && n > 0)
+    return candidates.length ? Math.max(...candidates) : null
+  })()
   const marketLoading = mint != null && market == null
   const robinhood =
     overlay.launch?.chain === 'robinhood' || overlay.launch?.venue === 'pons'
@@ -539,10 +621,11 @@ export function PriceMentionsChart({
           <div className="rounded-2xl border border-white/8 bg-black/20 p-3">
             <TokenPriceChart
               points={pricePoints}
-              mcapUsd={mcapUsd}
               fdvUsd={fdvUsd}
+              athFdvUsd={athFdvUsd}
               loading={marketLoading}
             />
+            <PriceFeedTag source={overlay.launch?.price_source} />
           </div>
         </div>
       </div>
@@ -567,10 +650,11 @@ export function PriceMentionsChart({
         <div className="mt-3 rounded-2xl border border-white/8 bg-black/20 p-3">
           <TokenPriceChart
             points={pricePoints}
-            mcapUsd={mcapUsd}
             fdvUsd={fdvUsd}
+            athFdvUsd={athFdvUsd}
             loading={marketLoading}
           />
+          <PriceFeedTag source={overlay.launch?.price_source} />
         </div>
       ) : null}
     </div>

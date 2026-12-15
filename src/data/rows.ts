@@ -34,6 +34,9 @@ export function mapLaunch(row: Record<string, unknown>): Launch {
     final_mcap_usd: asNumber(row.final_mcap_usd),
     total_supply: asNumber(row.total_supply),
     final_fdv_usd: asNumber(row.final_fdv_usd),
+    ath_fdv_usd: asNumber(row.ath_fdv_usd),
+    ath_fdv_at: row.ath_fdv_at == null ? null : String(row.ath_fdv_at),
+    price_source: row.price_source == null ? null : String(row.price_source),
   }
 }
 
@@ -103,6 +106,9 @@ export function mapNarrative(row: Record<string, unknown>): Narrative {
     s_fringe: asNumber(row.s_fringe),
     v_abn: asNumber(row.v_abn),
     r0: asNumber(row.r0),
+    r0_peak: asNumber(row.r0_peak) ?? asNumber(row.r0),
+    r0_peak_at:
+      row.r0_peak_at == null ? null : String(row.r0_peak_at),
     sentiment_band:
       row.sentiment_band === 'controlled' ||
       row.sentiment_band === 'endemic' ||

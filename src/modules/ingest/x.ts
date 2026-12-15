@@ -100,8 +100,91 @@ export async function fetchXSignals(opts?: {
 	}
 }
 
+/**
+ * Admin / Desk: recent search for one cashtag only (`$TRUMP -is:retweet`).
+ * `force` bypasses the 1/hour cooldown (manual Run now).
+ */
+export async function searchXForTicker(
+	symbol: string,
+	opts?: { force?: boolean },
+): Promise<XIngestBatch> {
+	const token = (await getServerEnv("X_BEARER_TOKEN"))?.trim();
+	const sym = symbol.trim().replace(/^\$/, "").slice(0, 24);
+	if (!token) {
+		return {
+			signals: [],
+			error: "X_BEARER_TOKEN missing on Worker",
+			keyPresent: false,
+			apiCalls: 0,
+		};
+	}
+	if (sym.length < 2) {
+		return {
+			signals: [],
+			error: "empty ticker",
+			keyPresent: true,
+			apiCalls: 0,
+		};
+	}
+
+	if (!opts?.force) {
+		const last = await lastXApiAttemptAt().catch(() => null);
+		if (last != null) {
+			const elapsed = Date.now() - last;
+			if (elapsed < X_API_COOLDOWN_MS) {
+				const mins = Math.max(
+					1,
+					Math.ceil((X_API_COOLDOWN_MS - elapsed) / 60_000),
+				);
+				return {
+					signals: [],
+					keyPresent: true,
+					skipped: true,
+					apiCalls: 0,
+					error: `X cooldown: next call in ~${mins}m (1 search / hour)`,
+				};
+			}
+		}
+	}
+
+	try {
+		const query = `$${sym} -is:retweet`.slice(0, 512);
+		const r = await searchRecent(token, query);
+		const signals = r.tweets
+			.sort((a, b) => (b.engagement ?? 0) - (a.engagement ?? 0))
+			.slice(0, 40);
+		return {
+			signals,
+			keyPresent: true,
+			apiCalls: 1,
+			error: signals.length
+				? undefined
+				: (r.error ?? "X ticker search returned 0 tweets"),
+		};
+	} catch (e) {
+		return {
+			signals: [],
+			keyPresent: true,
+			apiCalls: 1,
+			error: e instanceof Error ? e.message : String(e),
+		};
+	}
+}
+
 /** Single query only — never fan out (each query = a billable call). */
 async function pickOneQuery(): Promise<string> {
+	// Prefer a rotating CoinGecko top-30 Desk ticker so Outbreak Desk gets X lore.
+	try {
+		const { listDeskMemeSearchTargets, deskTickerXQuery } = await import(
+			"#/modules/index/deskMemeSearch"
+		);
+		const targets = await listDeskMemeSearchTargets();
+		const deskQuery = deskTickerXQuery(targets);
+		if (deskQuery) return deskQuery;
+	} catch {
+		/* fall through to grok / trends */
+	}
+
 	const grok = await listActiveGrokStrategies().catch(() => []);
 	const grokQuery = grok.map((s) => s.query).find((q) => q.trim().length > 2);
 	if (grokQuery) return grokQuery.slice(0, 512);

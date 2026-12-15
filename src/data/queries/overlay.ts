@@ -1,4 +1,5 @@
-import { dbAll, dbAllInChunks, dbFirst, dbRun, getDb } from '#/data/db'
+import { dbAll, dbAllInChunks, dbFirst, dbRun, getDb, nowIso } from '#/data/db'
+import { ensureHandleAndShareSchema } from '#/data/ensureSchema'
 import {
   memoryEngagementTicksForSignals,
   memoryKeepNarrativeSignals,
@@ -22,6 +23,7 @@ import {
   toStoryLink,
   uniqueStories,
 } from '#/lib/storyLinks'
+import { enrichLaunchValuation } from '#/modules/index/launchValuation'
 import {
   buildNarrativeOverlay,
   type NarrativeOverlay,
@@ -130,6 +132,11 @@ export async function getNarrativeOverlay(
 
   let ticks: Array<{ price_usd: number; observed_at: string }> = []
   if (launch) {
+    try {
+      launch = await enrichLaunchValuation(launch)
+    } catch (error) {
+      console.error('[overlay] valuation enrich failed', launch.id, error)
+    }
     ticks = (
       await dbAll<{ price_usd: number; observed_at: string }>(
         db,
@@ -343,10 +350,20 @@ async function scoreSpread(
   ]
   const scored = immediateSentiment({ posts, corpus: [] })
   const stage = stageForBand(scored.band)
+  const nowAt = nowIso()
+  await ensureHandleAndShareSchema(db)
   await dbRun(
     db,
     `UPDATE narratives SET
        s_conv = ?, s_fringe = ?, v_abn = ?, r0 = ?,
+       r0_peak = CASE
+         WHEN ? IS NOT NULL AND (r0_peak IS NULL OR ? >= r0_peak) THEN ?
+         ELSE r0_peak
+       END,
+       r0_peak_at = CASE
+         WHEN ? IS NOT NULL AND (r0_peak IS NULL OR ? >= r0_peak) THEN ?
+         ELSE r0_peak_at
+       END,
        sentiment_band = ?, bridge = ?,
        stage = COALESCE(?, stage)
      WHERE id = ?`,
@@ -355,6 +372,12 @@ async function scoreSpread(
       scored.sFringe,
       scored.vAbn,
       scored.r0,
+      scored.r0,
+      scored.r0,
+      scored.r0,
+      scored.r0,
+      scored.r0,
+      nowAt,
       scored.band,
       scored.bridge,
       stage,

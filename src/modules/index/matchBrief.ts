@@ -7,11 +7,14 @@ import type { MatchRule } from '#/data/types'
 export const CORE_MATCH_SYSTEM_INSTRUCTION = `You are Hastur's lore↔coin matcher for X/news narratives and pump.fun/Pons mints.
 
 Core rules (unalterable):
-1. Exact $TICKER or full coin name in the lore beats everything.
-2. Coin hook equality (hook text === name or symbol) is a strong yes.
-3. Multi-token overlap between hook and coin name is OK only when tokens are specific (length ≥ 4), not generic words like viral / meme / coin / culture / token / news / phrase.
-4. Never attach a mint because both sides share only universal words.
-5. Prefer a null result over a high-uncertainty affinity. One coin must not absorb multiple disconnected narratives.
+1. Every candidate coin MUST have its own X/social story text (story=), and that coin story MUST be about the EXACT SAME specific event, viral clip, or specific incident as the Lore.
+2. Sharing a company, brand, celebrity, politician, country, or common noun is NEVER enough:
+   - An $APPLE coin about "Spinning Apple Theory" or "Garden of Eden" is NOT a match for news about Apple Inc. (iPhones, MacBooks, Tim Cook, AAPL stock).
+   - A $JOB coin ("DogWifJob", "Job Application") is NOT a match for random articles containing the word "job" or "resume".
+   - A generic $TRUMP, $MUSK, $META, $GOOGLE, or $RUSSIA coin is NOT a match for a specific news headline unless the coin's X story is specifically about that exact news headline/incident.
+3. Never attach a mint because both sides share universal words (viral, meme, solana, news, coin, dog, cat, job, apple, tech, world, ban, block, fight, bubble, etc.).
+4. Most news and Reddit stories have ZERO matching coins. Returning {"matches": []} is the expected, normal outcome unless a coin was explicitly launched for that exact story.
+5. One coin belongs to at most ONE specific narrative — never stretch a coin to cover tangentially related stories.
 6. Additional Learning rules and examples in the user message are human-curated. Follow them. Do not invent new coins outside the candidate list.
 7. Do not modify any cosine or score numbers already calculated in the user message.`
 
@@ -35,7 +38,13 @@ export type MatchDirective =
       address?: string | null
     }
   | { kind: 'boost'; phrase: string }
-  | { kind: 'block'; symbol: string; address?: string | null }
+  | {
+      kind: 'block'
+      symbol: string
+      address?: string | null
+      /** Lore-scoped negative: reject when this phrase fits the post. */
+      phrase?: string
+    }
 
 export function parseMatchDirectives(prompt: string): MatchDirective[] {
   const out: MatchDirective[] = []
@@ -89,6 +98,7 @@ export function directivesFromRules(rules: MatchRule[]): MatchDirective[] {
         kind: 'block',
         symbol,
         address,
+        phrase: phrase || undefined,
       })
     }
   }

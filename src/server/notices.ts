@@ -26,9 +26,15 @@ const subscriptionSchema = z.object({
 });
 
 const broadcastSchema = z.object({
-	title: z.string().trim().min(1).max(80),
-	body: z.string().trim().min(1).max(280),
+	title: z.string().trim().min(1).max(120),
+	body: z.string().trim().min(1).max(2000),
 	email: z.boolean().optional().default(false),
+});
+
+const enhanceBroadcastSchema = z.object({
+	notes: z.string().trim().min(3).max(2000),
+	title: z.string().trim().max(120).optional().nullable(),
+	body: z.string().trim().max(2000).optional().nullable(),
 });
 
 export const listNoticesFn = createServerFn({ method: "GET" }).handler(
@@ -92,13 +98,48 @@ export const deletePushSubscriptionFn = createServerFn({ method: "POST" })
 		return { ok: true };
 	});
 
+export const listWatchesFn = createServerFn({ method: "GET" }).handler(
+	async () => {
+		const { requireSignedInSession } = await import("#/server/auth.server");
+		const { listWatches } = await import("#/server/notices.server");
+		const session = await requireSignedInSession();
+		return listWatches(session.email);
+	},
+);
+
+export const toggleWatchFn = createServerFn({ method: "POST" })
+	.validator((data: unknown) =>
+		z
+			.object({
+				id: z.string().uuid(),
+				lane: z.enum(["early", "forming", "outbreak"]).optional(),
+			})
+			.parse(data),
+	)
+	.handler(async ({ data }) => {
+		const { requireSignedInSession } = await import("#/server/auth.server");
+		const { toggleWatch } = await import("#/server/notices.server");
+		const session = await requireSignedInSession();
+		return toggleWatch(session.email, data.id, data.lane);
+	});
+
+export const importWatchesFn = createServerFn({ method: "POST" })
+	.validator((data: unknown) => watchSchema.parse(data))
+	.handler(async ({ data }) => {
+		const { requireSignedInSession } = await import("#/server/auth.server");
+		const { importWatches } = await import("#/server/notices.server");
+		const session = await requireSignedInSession();
+		return importWatches(session.email, data.ids);
+	});
+
+/** @deprecated Prefer listWatchesFn / toggleWatchFn / importWatchesFn. */
 export const syncWatchesFn = createServerFn({ method: "POST" })
 	.validator((data: unknown) => watchSchema.parse(data))
 	.handler(async ({ data }) => {
 		const { requireSignedInSession } = await import("#/server/auth.server");
-		const { syncWatches } = await import("#/server/notices.server");
+		const { importWatches } = await import("#/server/notices.server");
 		const session = await requireSignedInSession();
-		await syncWatches(session.email, data.ids);
+		await importWatches(session.email, data.ids);
 		return { ok: true };
 	});
 
@@ -115,6 +156,19 @@ export const sendBroadcastFn = createServerFn({ method: "POST" })
 			data.email,
 		);
 		return sent;
+	});
+
+export const enhanceBroadcastFn = createServerFn({ method: "POST" })
+	.validator((data: unknown) => enhanceBroadcastSchema.parse(data))
+	.handler(async ({ data }) => {
+		const { requireAdminSession } = await import("#/server/auth.server");
+		await requireAdminSession();
+		const { geminiDraftBroadcast } = await import("#/modules/index/gemini");
+		return geminiDraftBroadcast({
+			notes: data.notes,
+			title: data.title ?? undefined,
+			body: data.body ?? undefined,
+		});
 	});
 
 export type { InboxNotice };

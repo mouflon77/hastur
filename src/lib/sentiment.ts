@@ -1,5 +1,6 @@
 import type { NarrativeStage, SentimentBand, SignalSource } from '#/data/types'
 import { storyCopyKey, uniqueStories } from '#/lib/storyLinks'
+import { evaluateMemeFit } from '#/modules/index/lore'
 
 /** Posts tightening onto one meaning. Rising means people are converging. */
 export const SIGNAL_TIP =
@@ -195,9 +196,59 @@ export function fringeRatio(
   return best
 }
 
+const GENERIC_ENTITIES = new Set([
+  'official',
+  'video',
+  'videos',
+  'music',
+  'trailer',
+  'trailers',
+  'youtube',
+  'new',
+  'live',
+  'topic',
+  'news',
+  'breaking',
+  'ai',
+  'crypto',
+  'solana',
+  'bitcoin',
+  'world',
+  'today',
+  'watch',
+  'full',
+  'episode',
+  'part',
+  'first',
+  'last',
+  'next',
+  'best',
+  'top',
+  'viral',
+  'meme',
+  'memes',
+  'coin',
+  'coins',
+  'token',
+  'update',
+  'just',
+  'now',
+  'the',
+  'and',
+  'for',
+  'with',
+  'this',
+  'that',
+  'what',
+  'when',
+  'how',
+  'why',
+  'who',
+])
+
 function usableEntity(entity: string): string | null {
-  const e = entity.trim().toLowerCase()
-  if (e.length <= 2 || LANE_TAG.test(e)) return null
+  const e = entity.trim().replace(/^[@#$]+/, '').toLowerCase()
+  if (e.length <= 2 || LANE_TAG.test(e) || GENERIC_ENTITIES.has(e)) return null
   return e
 }
 
@@ -324,9 +375,38 @@ export function indexPosts(posts: SentimentPost[]): IndexedPost[] {
   return posts.map((post) => ({ ...post, tokens: tokenSet(post.body) }))
 }
 
+const DEFAULT_SOURCE_BASELINE: Record<SignalSource, number> = {
+  news: 12,
+  x: 45,
+  youtube: 260,
+  tiktok: 100,
+  sports: 12,
+}
+
+function baselineForSource(
+  source: SignalSource,
+  others: SentimentPost[],
+): number {
+  const sameSource = others
+    .filter((post) => post.source === source && post.engagement > 0)
+    .map((post) => post.engagement)
+  if (sameSource.length >= 3) {
+    return median(sameSource) ?? DEFAULT_SOURCE_BASELINE[source] ?? 12
+  }
+  const fallback = others.map((post) => post.engagement).filter((n) => n > 0)
+  return (
+    DEFAULT_SOURCE_BASELINE[source] ??
+    median(fallback) ??
+    12
+  )
+}
+
 /**
  * First-look scores from the posts we have, compared with other recent news.
- * Always returns numbers so a story is scored the moment it is found.
+ * Uses per-source engagement baselines (so YouTube chart views are compared
+ * against YouTube, not RSS), seeds single-source breaking stories above 0.00,
+ * and applies meme-fit multipliers so music videos, trailers, promos, and
+ * how-to articles stay in Early.
  */
 export function immediateSentiment(input: {
   posts: SentimentPost[]
@@ -353,7 +433,8 @@ export function immediateSentiment(input: {
       (post) => !mine.has(post.id) && !copyKeys.has(storyCopyKey(post)),
     ),
   )
-  const clusterTokens = tokenSet(posts.map((p) => p.body).join(' '))
+  const combinedBody = posts.map((p) => p.body).join(' ')
+  const clusterTokens = tokenSet(combinedBody)
 
   let pairSum = 0
   let pairN = 0
@@ -364,6 +445,11 @@ export function immediateSentiment(input: {
     }
   }
   const within = pairN ? pairSum / pairN : posts.length ? 0.55 : 0
+
+  const myEntities = posts
+    .flatMap((p) => p.entities)
+    .map(usableEntity)
+    .filter((e): e is string => e != null)
 
   const matched = others.filter(
     (post) =>
@@ -382,15 +468,34 @@ export function immediateSentiment(input: {
   const niche = pool.filter((post) => post.source === 'x').length
   const sFringe = niche > 0 ? mainstream / niche : mainstream / (mainstream + 4)
 
-  const mineEng = posts.reduce((n, post) => n + Math.max(0, post.engagement), 0)
-  const baseline =
-    median(others.map((post) => post.engagement).filter((n) => n > 0)) ?? 8
-  const vAbn = Math.min(20, Math.max(0.05, Math.max(mineEng, 1) / Math.max(baseline, 1)))
+  // Compute source-normalized velocity per post so YouTube views don't dwarf RSS
+  const perPostVelocity = posts.map((post) => {
+    const base = Math.max(1, baselineForSource(post.source, others))
+    return Math.max(0.05, Math.max(post.engagement, 1) / base)
+  })
+  const rawVelocity =
+    perPostVelocity.length > 0
+      ? (median(perPostVelocity) ?? perPostVelocity[0]!)
+      : 0.25
+  const vAbn = Math.min(20, Math.max(0.05, rawVelocity))
 
-  const echo = matched.length + Math.max(posts.length - 1, 0)
+  const rawEcho = matched.length + Math.max(posts.length - 1, 0)
+  // Give a non-zero seed echo when a story has specific entities so a fresh
+  // breaking story starts with a live Early R₀ (0.15–0.65) instead of 0.00.
+  const entitySeed =
+    myEntities.length >= 2 ? 0.55 : myEntities.length === 1 ? 0.35 : 0.15
+  const echo = rawEcho > 0 ? rawEcho : posts.length > 0 ? entitySeed : 0
+
+  const memeFit = evaluateMemeFit({
+    title: posts[0]?.body ?? '',
+    body: combinedBody,
+  })
   const weight = bridgeWeight(posts, now)
   const beta =
-    (echo / 25) * Math.min(8, Math.max(0.25, vAbn)) * weight.multiplier
+    (echo / 25) *
+    Math.min(8, Math.max(0.25, vAbn)) *
+    weight.multiplier *
+    memeFit.betaMultiplier
   const gamma = Math.log(2) / PRIOR_HALF_LIFE_H
   const r0 = beta / gamma
   const band: SentimentBand =

@@ -5,9 +5,14 @@ import { LifecycleChip } from '#/components/pulse/LifecycleChip'
 import { ShareStory } from '#/components/pulse/ShareStory'
 import { WatchHeart } from '#/components/pulse/WatchHeart'
 import { NarrativeMark } from '#/components/pulse/NarrativeMark'
+import { StageMoveCapsule } from '#/components/pulse/StageMoveCapsule'
 import { SourceBadge } from '#/components/feed/SourceBadge'
 import { HASTUR_LAUNCH_DND } from '#/components/pulse/AdminCoinRail'
-import { loreTypeLabel, type LoreType } from '#/modules/index/lore'
+import {
+  evaluateMemeFit,
+  loreTypeLabel,
+  type LoreType,
+} from '#/modules/index/lore'
 import { isDemoLaunch } from '#/modules/index/demoLaunch'
 import { launchDisplayName } from '#/modules/chain/enrich'
 import { seenUpdatedLabel } from '#/modules/ingest/trends'
@@ -22,6 +27,7 @@ import {
   formatSentiment,
   stageForBand,
 } from '#/lib/sentiment'
+import type { StoryLane } from '#/lib/tokenAnalytics'
 
 const stageTone = {
   early: 'bg-signal/15 text-signal',
@@ -44,6 +50,8 @@ export function FeedCard({
   highlighted,
   watched = false,
   onToggleWatch,
+  stageFrom,
+  stageTo,
 }: {
   narrative: NarrativeCard
   onOpen: () => void
@@ -53,6 +61,8 @@ export function FeedCard({
   highlighted?: boolean
   watched?: boolean
   onToggleWatch?: () => void
+  stageFrom?: StoryLane
+  stageTo?: StoryLane
 }) {
   const meta =
     narrative.source_meta?.length > 0
@@ -61,7 +71,14 @@ export function FeedCard({
 
   const launches = narrative.launches.filter((l) => !isDemoLaunch(l))
   const marks = coinMarks(narrative.launches)
+  const memeFit = evaluateMemeFit({
+    title: narrative.title,
+    body: narrative.thesis,
+    loreType: narrative.lore_type,
+    coinHook: narrative.coin_hook,
+  })
   const [dragOver, setDragOver] = useState(false)
+  const rising = narrative.r0_trend === 'up'
 
   return (
     <article
@@ -98,7 +115,9 @@ export function FeedCard({
           : undefined
       }
       className={cn(
-        'panel panel-hover rise w-full cursor-pointer scroll-mt-4 p-4 text-left md:p-5',
+        'panel panel-hover rise relative w-full cursor-pointer scroll-mt-4 p-4 text-left md:p-5',
+        rising &&
+          'border-2 border-signal/80 shadow-[0_0_0_1px_rgba(78,213,255,0.25)]',
         highlighted &&
           'ring-2 ring-brand/70 ring-offset-2 ring-offset-background',
         dragOver && 'ring-2 ring-brand/80 bg-brand/5',
@@ -144,10 +163,23 @@ export function FeedCard({
         </div>
       </div>
 
-      <div className="mt-2.5 flex flex-wrap gap-1.5">
+      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
         {meta.map((m) => (
           <SourceBadge key={m.source} source={m.source} live={m.live} />
         ))}
+        {memeFit.label ? (
+          <span
+            title={memeFit.reason}
+            className={cn(
+              'rounded-full border px-2 py-0.5 text-[10px] font-bold tracking-wide',
+              memeFit.kind === 'low'
+                ? 'border-amber-500/35 bg-amber-500/10 text-amber-300'
+                : 'border-signal/35 bg-signal/10 text-signal',
+            )}
+          >
+            {memeFit.label}
+          </span>
+        ) : null}
       </div>
 
       <div className="mt-3 flex items-start gap-3">
@@ -249,6 +281,14 @@ export function FeedCard({
             : 'No matching pump.fun / Pons launch yet.'}
         </p>
       )}
+
+      {stageFrom && stageTo ? (
+        <StageMoveCapsule
+          from={stageFrom}
+          to={stageTo}
+          className="absolute right-3 bottom-3 z-10"
+        />
+      ) : null}
     </article>
   )
 }

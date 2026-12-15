@@ -9,6 +9,7 @@ import {
 	type AnalyticsLaunchRow,
 	type AnalyticsLinkRow,
 	type AnalyticsPeriod,
+	type AthFdvPeak,
 	aggregateTokenAnalytics,
 	emptyStorySplit,
 	type DustLaneEvent,
@@ -83,6 +84,7 @@ export async function tokenAnalytics(
 			rows.links,
 			dust.events,
 			dust.since,
+			rows.athPeaks,
 		);
 		stats.storiesByLane = memoryStoryCoinSplit(cutoff);
 		return stats;
@@ -90,7 +92,7 @@ export async function tokenAnalytics(
 
 	const launches = await dbAll<AnalyticsLaunchRow>(
 		db,
-		`SELECT id, lifecycle_stage, launched_at, dust_at
+		`SELECT id, lifecycle_stage, launched_at, dust_at, ath_fdv_usd, ath_fdv_at
      FROM launches
      WHERE (? IS NULL OR launched_at >= ?)
        AND id IN (SELECT launch_id FROM narrative_launches)`,
@@ -153,12 +155,42 @@ export async function tokenAnalytics(
 	} catch (error) {
 		console.error("[analytics] dust lanes unavailable", error);
 	}
+	let athPeaks: AthFdvPeak[] = [];
+	try {
+		athPeaks = (
+			await dbAll<{
+				launched_at: string;
+				ath_fdv_at: string;
+				ath_fdv_usd: number | null;
+			}>(
+				db,
+				`SELECT launched_at, ath_fdv_at, ath_fdv_usd
+         FROM launches
+         WHERE ath_fdv_at IS NOT NULL
+           AND ath_fdv_usd IS NOT NULL
+           AND ath_fdv_usd > 0
+           AND (? IS NULL OR ath_fdv_at >= ?)
+           AND id IN (SELECT launch_id FROM narrative_launches)`,
+				[cutoff, cutoff],
+			)
+		)
+			.map((row) => ({
+				launched_at: String(row.launched_at),
+				ath_fdv_at: String(row.ath_fdv_at),
+				ath_fdv_usd: Number(row.ath_fdv_usd),
+			}))
+			.filter((row) => Number.isFinite(row.ath_fdv_usd) && row.ath_fdv_usd > 0);
+	} catch (error) {
+		console.error("[analytics] ath fdv peaks unavailable", error);
+	}
+
 	const stats = aggregateTokenAnalytics(
 		period,
 		launches,
 		links,
 		dustEvents,
 		dustTrackedSince,
+		athPeaks,
 	);
 	stats.storiesByLane = await storyCoinSplit(db, cutoff);
 	return stats;

@@ -8,6 +8,7 @@ import {
 	ActivityLogPanel,
 	AgentsPanel,
 } from "#/components/settings/AgentsPanel";
+import { DeskTractionPanel } from "#/components/settings/DeskTractionPanel";
 import { AnalyticsPanel } from "#/components/settings/AnalyticsPanel";
 import { BroadcastPanel } from "#/components/settings/BroadcastPanel";
 import { InviteCodesPanel } from "#/components/settings/InviteCodesPanel";
@@ -18,6 +19,7 @@ import { RssFeedsPanel } from "#/components/settings/RssFeedsPanel";
 import { SettingsForm } from "#/components/settings/SettingsForm";
 import { SettingsSection } from "#/components/settings/SettingsSection";
 import { TikTokApiStatusPanel } from "#/components/settings/TikTokApiStatusPanel";
+import { TreasuryPanel } from "#/components/settings/TreasuryPanel";
 import { AppShell } from "#/components/shell/AppShell";
 import { type AdminSession, isAdvisorRole } from "#/data/adminTypes";
 import type { LifecycleSettings, MatchBrain } from "#/data/types";
@@ -41,6 +43,7 @@ const settingsSearchSchema = z.object({
 			"onboarding",
 			"api",
 			"rss",
+			"treasury",
 		])
 		.default("agents")
 		.catch("agents"),
@@ -52,12 +55,17 @@ type SettingsTab = z.infer<typeof settingsSearchSchema>["tab"];
 
 const TABS: Array<{ id: SettingsTab; label: string; hint: string }> = [
 	{ id: "analytics", label: "Analytics", hint: "Tokens · onboarding" },
-	{ id: "agents", label: "Agents", hint: "Run ingest · activity log" },
+	{ id: "agents", label: "Agents", hint: "Run ingest · Desk traction · log" },
 	{ id: "matching", label: "Matching", hint: "Match Lab · training rules" },
 	{ id: "lifecycle", label: "Lifecycle", hint: "ATH / dust thresholds" },
 	{ id: "members", label: "Members", hint: "Admins · members" },
 	{ id: "api", label: "API status", hint: "TikTok / keys health" },
 	{ id: "rss", label: "News RSS", hint: "Feeds · names · links" },
+	{
+		id: "treasury",
+		label: "Treasury",
+		hint: "Fee BPS · balances · withdraw",
+	},
 ];
 
 export const Route = createFileRoute("/settings")({
@@ -89,7 +97,7 @@ export const Route = createFileRoute("/settings")({
 			{
 				name: "description",
 				content:
-					"Admin — analytics, agents, match lab, lifecycle, and API status.",
+					"Admin — analytics, agents, match lab, lifecycle, treasury, and API status.",
 			},
 		],
 	}),
@@ -233,6 +241,7 @@ function SettingsPage() {
 						<div className="grid min-w-0 gap-6 lg:grid-cols-[1fr_280px]">
 							<div className="min-w-0 space-y-6">
 								<AgentsPanel initialRuns={agentRuns} />
+								<DeskTractionPanel />
 								<ActivityLogPanel />
 							</div>
 							<aside className="panel h-fit space-y-3 p-5">
@@ -317,6 +326,10 @@ function SettingsPage() {
 					{tab === "api" ? <TikTokApiStatusPanel /> : null}
 
 					{tab === "rss" ? <RssFeedsPanel /> : null}
+
+					{tab === "treasury" && !advisor ? (
+						<TreasuryPanel session={session} />
+					) : null}
 				</div>
 			</main>
 		</AppShell>

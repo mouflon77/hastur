@@ -3,9 +3,12 @@ import { HASTUR_LAUNCH_DND } from '#/components/pulse/AdminCoinRail'
 import { VenueLogo } from '#/components/pulse/VenueLogo'
 import { launchDisplayName } from '#/modules/chain/enrich'
 import { isDemoLaunch } from '#/modules/index/demoLaunch'
+import { evaluateMemeFit } from '#/modules/index/lore'
 import { ageLabel } from '#/modules/ingest/trends'
 import type { Launch, NarrativeCard } from '#/data/types'
 import { NarrativeMark } from '#/components/pulse/NarrativeMark'
+import { StageMoveCapsule } from '#/components/pulse/StageMoveCapsule'
+import { WatchHeart } from '#/components/pulse/WatchHeart'
 import {
   formatSentiment,
   FRINGE_TIP,
@@ -13,6 +16,13 @@ import {
   SIGNAL_TIP,
   VELOCITY_TIP,
 } from '#/lib/sentiment'
+import {
+  DEFAULT_LANE_MIN_R0,
+  type LaneMinR0,
+  readLaneMinR0,
+  writeLaneMinR0,
+} from '#/lib/laneR0Filter'
+import type { StoryLane } from '#/lib/tokenAnalytics'
 import { cn } from '#/lib/cn'
 
 export type NarrativeLane = 'early' | 'forming' | 'outbreak'
@@ -58,7 +68,7 @@ function leadLaunch(narrative: NarrativeCard): Launch | null {
   const pool = live.length > 0 ? live : real
   return (
     [...pool].sort(
-      (a, b) => (b.final_mcap_usd ?? 0) - (a.final_mcap_usd ?? 0),
+      (a, b) => (b.final_fdv_usd ?? 0) - (a.final_fdv_usd ?? 0),
     )[0] ?? null
   )
 }
@@ -109,19 +119,30 @@ export function NarrativeBoard({
   loading,
   onOpen,
   onDropLaunch,
+  watchedIds,
+  watchLanes,
+  onToggleWatch,
 }: {
   narratives: NarrativeCard[]
   loading?: boolean
   onOpen: (narrative: NarrativeCard) => void
   onDropLaunch?: (narrativeId: string, launchId: string) => void
+  watchedIds?: string[]
+  watchLanes?: Record<string, StoryLane>
+  onToggleWatch?: (id: string, lane: NarrativeLane) => void
 }) {
+  const watched = new Set(watchedIds ?? [])
+  const [minR0, setMinR0] = useState<LaneMinR0>(() => readLaneMinR0())
   const grouped = {
     early: [] as NarrativeCard[],
     forming: [] as NarrativeCard[],
     outbreak: [] as NarrativeCard[],
   }
   for (const narrative of narratives) {
-    grouped[narrativeLane(narrative)].push(narrative)
+    const lane = narrativeLane(narrative)
+    const floor = minR0[lane]
+    if (floor > 0 && (narrative.r0 == null || narrative.r0 < floor)) continue
+    grouped[lane].push(narrative)
   }
   grouped.outbreak.sort((a, b) => (b.r0 ?? 0) - (a.r0 ?? 0))
   for (const id of ['early', 'forming'] as const) {
@@ -134,6 +155,15 @@ export function NarrativeBoard({
     outbreak: 1,
   })
 
+  function setLaneMin(lane: NarrativeLane, value: number) {
+    setMinR0((prev) => {
+      const next = { ...prev, [lane]: value }
+      writeLaneMinR0(next)
+      setPageByLane((pages) => ({ ...pages, [lane]: 1 }))
+      return next
+    })
+  }
+
   return (
     <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-3">
       {LANES.map((lane) => {
@@ -144,9 +174,10 @@ export function NarrativeBoard({
           (page - 1) * LANE_PAGE_SIZE,
           page * LANE_PAGE_SIZE,
         )
+        const floor = minR0[lane.id]
         return (
           <section key={lane.id} className="flex min-w-0 flex-col">
-            <header className="mb-2 flex min-w-0 items-center gap-2 px-1">
+            <header className="mb-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-1">
               <span className={cn('h-2 w-2 shrink-0 rounded-full', lane.accent)} />
               <h2 className="shrink-0 text-sm font-semibold tracking-tight" title={lane.hint}>
                 {lane.label}
@@ -154,6 +185,38 @@ export function NarrativeBoard({
               <span className="shrink-0 text-[11px] font-semibold text-muted-foreground tabular-nums">
                 {items.length}
               </span>
+              <label className="flex items-center gap-1 text-[10px] font-semibold text-muted-foreground">
+                <span className="sr-only">Minimum R₀ for {lane.label}</span>
+                <span aria-hidden>min R₀</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={20}
+                  step={0.1}
+                  value={floor || ''}
+                  placeholder="0"
+                  onChange={(e) => {
+                    const raw = e.target.value
+                    if (raw === '') {
+                      setLaneMin(lane.id, 0)
+                      return
+                    }
+                    const n = Number(raw)
+                    if (!Number.isFinite(n)) return
+                    setLaneMin(lane.id, Math.max(0, Math.min(20, n)))
+                  }}
+                  className="w-12 rounded-md border border-white/10 bg-black/30 px-1 py-0.5 text-[11px] font-bold tabular-nums text-foreground outline-none focus:border-white/25"
+                />
+              </label>
+              {floor > 0 && floor !== DEFAULT_LANE_MIN_R0[lane.id] ? (
+                <button
+                  type="button"
+                  onClick={() => setLaneMin(lane.id, 0)}
+                  className="text-[10px] font-bold text-muted-foreground hover:text-foreground"
+                >
+                  clear
+                </button>
+              ) : null}
               {pageCount > 1 ? (
                 <div className="ml-auto flex min-w-0 items-center gap-0.5">
                   {pageSlots(page, pageCount).map((slot, index) => {
@@ -197,21 +260,35 @@ export function NarrativeBoard({
                 <p className="panel px-3 py-6 text-xs text-muted-foreground">Loading…</p>
               ) : items.length === 0 ? (
                 <p className="panel px-3 py-6 text-xs text-muted-foreground">
-                  Nothing in {lane.label.toLowerCase()} on the live board.
+                  {floor > 0
+                    ? `Nothing in ${lane.label.toLowerCase()} at R₀ ≥ ${floor}.`
+                    : `Nothing in ${lane.label.toLowerCase()} on the live board.`}
                 </p>
               ) : (
-                visible.map((narrative) => (
-                  <BoardRow
-                    key={narrative.id}
-                    narrative={narrative}
-                    onOpen={() => onOpen(narrative)}
-                    onDropLaunch={
-                      onDropLaunch
-                        ? (launchId) => onDropLaunch(narrative.id, launchId)
-                        : undefined
-                    }
-                  />
-                ))
+                visible.map((narrative) => {
+                  const laneNow = narrativeLane(narrative)
+                  const from = watchLanes?.[narrative.id]
+                  return (
+                    <BoardRow
+                      key={narrative.id}
+                      narrative={narrative}
+                      watched={watched.has(narrative.id)}
+                      stageFrom={from && from !== laneNow ? from : undefined}
+                      stageTo={from && from !== laneNow ? laneNow : undefined}
+                      onOpen={() => onOpen(narrative)}
+                      onToggleWatch={
+                        onToggleWatch
+                          ? () => onToggleWatch(narrative.id, laneNow)
+                          : undefined
+                      }
+                      onDropLaunch={
+                        onDropLaunch
+                          ? (launchId) => onDropLaunch(narrative.id, launchId)
+                          : undefined
+                      }
+                    />
+                  )
+                })
               )}
             </div>
           </section>
@@ -272,10 +349,18 @@ function BoardRow({
   narrative,
   onOpen,
   onDropLaunch,
+  watched,
+  onToggleWatch,
+  stageFrom,
+  stageTo,
 }: {
   narrative: NarrativeCard
   onOpen: () => void
   onDropLaunch?: (launchId: string) => void
+  watched?: boolean
+  onToggleWatch?: () => void
+  stageFrom?: StoryLane
+  stageTo?: StoryLane
 }) {
   const [dragOver, setDragOver] = useState(false)
   const launch = leadLaunch(narrative)
@@ -283,115 +368,189 @@ function BoardRow({
   const display = launch ? launchDisplayName(launch) : null
   const dust = launch?.lifecycle_stage === 'dust'
   const when = compactAge(narrative.updated_at)
-  const mcap = money(launch?.final_mcap_usd ?? null)
+  const fdv = money(launch?.final_fdv_usd ?? null)
+  const athFdv = money(
+    launch?.ath_fdv_usd ?? launch?.final_fdv_usd ?? null,
+  )
+  const rising = narrative.r0_trend === 'up'
+  const memeFit = evaluateMemeFit({
+    title: narrative.title,
+    body: narrative.thesis,
+    loreType: narrative.lore_type,
+    coinHook: narrative.coin_hook,
+  })
 
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      onDragOver={
-        onDropLaunch
-          ? (e) => {
-              if (![...e.dataTransfer.types].includes(HASTUR_LAUNCH_DND)) return
-              e.preventDefault()
-              e.dataTransfer.dropEffect = 'link'
-              setDragOver(true)
-            }
-          : undefined
-      }
-      onDragLeave={onDropLaunch ? () => setDragOver(false) : undefined}
-      onDrop={
-        onDropLaunch
-          ? (e) => {
-              e.preventDefault()
-              e.stopPropagation()
-              setDragOver(false)
-              const launchId = e.dataTransfer.getData(HASTUR_LAUNCH_DND)
-              if (launchId) onDropLaunch(launchId)
-            }
-          : undefined
-      }
+    <div
       className={cn(
-        'panel flex w-full flex-col gap-2 p-2.5 text-left transition-colors hover:border-white/20',
+        'panel relative flex w-full flex-col gap-2 p-2.5 text-left transition-colors hover:border-white/20',
+        rising && 'border-2 border-signal/80 shadow-[0_0_0_1px_rgba(78,213,255,0.25)]',
         dragOver && 'border-brand/70 bg-brand/10',
       )}
     >
-      <span className="flex w-full items-center gap-2.5">
-        <NarrativeMark
-          kind={narrative.cover?.kind ?? 'news'}
-          src={narrative.cover?.src ?? null}
-          trend={narrative.trend}
-        />
-        <span className="min-w-0 flex-1">
-          <span className="flex items-baseline gap-1.5">
-            <span className="truncate text-[13px] font-semibold tracking-tight">
-              {display ? display.title : narrative.title}
+      <button
+        type="button"
+        onClick={onOpen}
+        onDragOver={
+          onDropLaunch
+            ? (e) => {
+                if (![...e.dataTransfer.types].includes(HASTUR_LAUNCH_DND)) return
+                e.preventDefault()
+                e.dataTransfer.dropEffect = 'link'
+                setDragOver(true)
+              }
+            : undefined
+        }
+        onDragLeave={onDropLaunch ? () => setDragOver(false) : undefined}
+        onDrop={
+          onDropLaunch
+            ? (e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                setDragOver(false)
+                const launchId = e.dataTransfer.getData(HASTUR_LAUNCH_DND)
+                if (launchId) onDropLaunch(launchId)
+              }
+            : undefined
+        }
+        className="flex w-full flex-col gap-2 text-left"
+      >
+        <span className="flex w-full items-start gap-2.5">
+          <NarrativeMark
+            kind={narrative.cover?.kind ?? 'news'}
+            src={narrative.cover?.src ?? null}
+            trend={narrative.trend}
+          />
+          <span className="min-w-0 flex-1">
+            <span className="flex items-center gap-1.5">
+              <span className="truncate text-[13px] font-semibold tracking-tight">
+                {display ? display.title : narrative.title}
+              </span>
+              {display && !display.unpaired ? (
+                <span
+                  className={cn(
+                    'shrink-0 font-mono text-[11px] font-bold',
+                    dust ? 'text-red-400' : 'text-muted-foreground',
+                  )}
+                >
+                  ${display.ticker}
+                </span>
+              ) : null}
+              {extra > 1 ? (
+                <span className="shrink-0 text-[10px] font-semibold text-muted-foreground">
+                  +{extra - 1}
+                </span>
+              ) : null}
             </span>
-            {display && !display.unpaired ? (
-              <span
-                className={cn(
-                  'shrink-0 font-mono text-[11px] font-bold',
-                  dust ? 'text-red-400' : 'text-muted-foreground',
-                )}
-              >
-                ${display.ticker}
+            <span className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+              <span className="shrink-0 text-signal">{when}</span>
+              {launch ? <VenueLogo venue={launch.venue} size={12} /> : null}
+              <span className="truncate">
+                {display ? narrative.title : 'No matching coin yet'}
               </span>
-            ) : null}
-            {extra > 1 ? (
-              <span className="shrink-0 text-[10px] font-semibold text-muted-foreground">
-                +{extra - 1}
-              </span>
-            ) : null}
+            </span>
           </span>
-          <span className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-            <span className="shrink-0 text-signal">{when}</span>
-            {launch ? <VenueLogo venue={launch.venue} size={12} /> : null}
-            <span className="truncate">
-              {display ? narrative.title : 'No matching coin yet'}
-            </span>
+          <span className="flex shrink-0 items-center gap-1.5 self-start">
+            {fdv || athFdv ? (
+              <span className="flex flex-col items-end gap-0.5 leading-none">
+                {fdv ? (
+                  <span
+                    title={dust ? 'FDV · dust' : 'Fully diluted value'}
+                    className={cn(
+                      'text-[13px] font-semibold tabular-nums',
+                      dust ? 'text-red-400' : 'text-foreground',
+                    )}
+                  >
+                    {fdv}
+                  </span>
+                ) : null}
+                {athFdv ? (
+                  <span
+                    title="All-time high FDV"
+                    className="text-[10px] font-bold tracking-wide text-muted-foreground tabular-nums"
+                  >
+                    ATH {athFdv}
+                  </span>
+                ) : null}
+              </span>
+            ) : null}
+            {onToggleWatch ? (
+              <WatchHeart
+                on={Boolean(watched)}
+                onToggle={onToggleWatch}
+                className="relative z-10 h-7 w-7"
+              />
+            ) : null}
           </span>
         </span>
-        {mcap ? (
-          <span
-            className={cn(
-              'shrink-0 text-[13px] font-semibold tabular-nums',
-              dust ? 'text-red-400' : 'text-foreground',
-            )}
-          >
-            {mcap}
-          </span>
-        ) : null}
-      </span>
-      <span className="flex flex-wrap gap-1">
-        <MetricCapsule
-          icon="/brand/metrics/signal.png"
-          label="Signal"
-          tip={SIGNAL_TIP}
-          value={formatSentiment('signal', narrative.s_conv)}
-          tone="brand"
+        <span
+          className={cn(
+            'flex flex-wrap gap-1',
+            stageFrom && stageTo && 'pr-14',
+          )}
+        >
+          <MetricCapsule
+            icon="/brand/metrics/signal.png"
+            label="Signal"
+            tip={SIGNAL_TIP}
+            value={formatSentiment('signal', narrative.s_conv)}
+            tone="brand"
+          />
+          <MetricCapsule
+            icon="/brand/metrics/fringe.png"
+            label="Fringe"
+            tip={FRINGE_TIP}
+            value={formatSentiment('fringe', narrative.s_fringe)}
+            tone="cool"
+          />
+          <MetricCapsule
+            icon="/brand/metrics/velocity.png"
+            label="Velocity"
+            tip={VELOCITY_TIP}
+            value={formatSentiment('velocity', narrative.v_abn)}
+            tone="signal"
+          />
+          <MetricCapsule
+            icon="/brand/metrics/r0.png"
+            label="R₀"
+            tip={R0_TIP}
+            value={formatSentiment('r0', narrative.r0)}
+            tone="brand"
+          />
+          {memeFit.label ? (
+            <span
+              title={memeFit.reason}
+              className={cn(
+                'inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-bold tracking-wide',
+                memeFit.kind === 'low'
+                  ? 'border-amber-500/35 bg-amber-500/10 text-amber-300'
+                  : 'border-signal/35 bg-signal/10 text-signal',
+              )}
+            >
+              {memeFit.kind === 'low'
+                ? memeFit.id === 'music_trailer'
+                  ? 'Music / Trailer'
+                  : memeFit.id === 'paid_promo'
+                    ? 'Promo'
+                    : memeFit.id === 'educational'
+                      ? 'How-To / Edu'
+                      : 'Low Meme Fit'
+                : memeFit.id === 'animal_mascot'
+                  ? 'Mascot / Animal'
+                  : memeFit.id === 'absurd_viral'
+                    ? 'Viral Stunt'
+                    : 'Meme Fit'}
+            </span>
+          ) : null}
+        </span>
+      </button>
+      {stageFrom && stageTo ? (
+        <StageMoveCapsule
+          from={stageFrom}
+          to={stageTo}
+          className="absolute right-2 bottom-2 z-10"
         />
-        <MetricCapsule
-          icon="/brand/metrics/fringe.png"
-          label="Fringe"
-          tip={FRINGE_TIP}
-          value={formatSentiment('fringe', narrative.s_fringe)}
-          tone="cool"
-        />
-        <MetricCapsule
-          icon="/brand/metrics/velocity.png"
-          label="Velocity"
-          tip={VELOCITY_TIP}
-          value={formatSentiment('velocity', narrative.v_abn)}
-          tone="signal"
-        />
-        <MetricCapsule
-          icon="/brand/metrics/r0.png"
-          label="R₀"
-          tip={R0_TIP}
-          value={formatSentiment('r0', narrative.r0)}
-          tone="brand"
-        />
-      </span>
-    </button>
+      ) : null}
+    </div>
   )
 }

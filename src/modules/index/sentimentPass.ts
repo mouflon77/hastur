@@ -7,6 +7,8 @@ import {
   nowIso,
   parseJsonArray,
 } from '#/data/db'
+import { ensureHandleAndShareSchema } from '#/data/ensureSchema'
+import { invalidateLeaderboardSnapshots } from '#/data/queries/leaderboard'
 import {
   memoryApplySentiment,
   memoryEngagementTicksForSignals,
@@ -18,7 +20,7 @@ import {
   memorySignalsSince,
   memoryUpsertFrameBaseline,
 } from '#/data/memory'
-import type { Category, SignalSource } from '#/data/types'
+import type { Category, SentimentBand, SignalSource } from '#/data/types'
 import { pulseActiveCutoffIso } from '#/lib/pulseShelf'
 import {
   abnormalVelocity,
@@ -41,6 +43,7 @@ import {
 } from '#/lib/sentiment'
 import { uniqueStories } from '#/lib/storyLinks'
 import { geminiEmbedBatch, getGeminiKey } from '#/modules/index/gemini'
+import { evaluateMemeFit } from '#/modules/index/lore'
 
 const MAX_NARRATIVES = 50
 const MAX_POSTS = 40
@@ -60,6 +63,7 @@ export async function scoreActiveNarratives(
   const db = await getDb()
   if (!db) return scoreMemory(now)
   try {
+    await ensureHandleAndShareSchema(db)
     const corpus = indexPosts(await loadCorpus(db, now))
     const historical = await refreshFrameBaselines(db, now)
     const susceptible = await loadSusceptible(db, now)
@@ -75,6 +79,9 @@ export async function scoreActiveNarratives(
         corpus,
         now,
       )
+    }
+    if (rows.length > 0) {
+      await invalidateLeaderboardSnapshots('r0')
     }
     return rows.length
   } catch (err) {
@@ -449,6 +456,7 @@ export async function fillMissingSentiment(
     stage: string | null
   }> = []
   try {
+    await ensureHandleAndShareSchema(db)
     const corpus = indexPosts(await loadCorpus(db, now))
     const links = await dbAllInChunks<{ narrative_id: string; signal_id: string }>(
       db,
@@ -499,10 +507,19 @@ export async function fillMissingSentiment(
         bridge: scored.bridge === 1,
         stage,
       })
+      const nowAt = nowIso()
       await dbRun(
         db,
         `UPDATE narratives SET
            s_conv = ?, s_fringe = ?, v_abn = ?, r0 = ?,
+           r0_peak = CASE
+             WHEN ? IS NOT NULL AND (r0_peak IS NULL OR ? >= r0_peak) THEN ?
+             ELSE r0_peak
+           END,
+           r0_peak_at = CASE
+             WHEN ? IS NOT NULL AND (r0_peak IS NULL OR ? >= r0_peak) THEN ?
+             ELSE r0_peak_at
+           END,
            sentiment_band = ?, bridge = ?,
            stage = COALESCE(?, stage)
          WHERE id = ? AND r0 IS NULL`,
@@ -511,6 +528,12 @@ export async function fillMissingSentiment(
           scored.sFringe,
           scored.vAbn,
           scored.r0,
+          scored.r0,
+          scored.r0,
+          scored.r0,
+          scored.r0,
+          scored.r0,
+          nowAt,
           scored.band,
           scored.bridge,
           stage,
@@ -572,35 +595,61 @@ function computeScores(
   }
   const infected = posts.filter((p) => {
     const series = ticks.get(p.id) ?? []
-    return series.some((t) => now - t.t <= 3600_000)
+    return series.some((t) => now - t.t <= 6 * 3600_000)
   }).length
-  const arrivals = posts.filter((p) => now - p.createdAt <= 3600_000).length
+  const arrivals1h = posts.filter((p) => now - p.createdAt <= 3600_000).length
+  const arrivals6h = posts.filter((p) => now - p.createdAt <= 6 * 3600_000).length
+  const effectiveArrivals =
+    arrivals1h > 0
+      ? arrivals1h
+      : arrivals6h > 0
+        ? arrivals6h * 0.45
+        : vAbn != null && vAbn > 1.15
+          ? 0.35
+          : 0.15
   const sir =
     susceptible <= 0
       ? { beta: null, gamma: null, r0: null, band: null }
       : reproductionNumber({
-          vAbn,
-          newArrivals: arrivals,
-          infected,
+          vAbn: vAbn ?? quick.vAbn,
+          newArrivals: effectiveArrivals,
+          infected: Math.max(infected, 1),
           halfLife: half,
         })
   const lexicon = fringeRatio(posts, historical, now)
   const weight = bridgeWeight(posts, now)
-  const beta =
-    sir.beta != null ? sir.beta * weight.multiplier : quick.beta
-  const gamma = sir.gamma ?? quick.gamma
-  const r0 =
-    sir.beta != null && gamma != null && gamma > 0 ? beta! / gamma : quick.r0
-  const band =
+  const memeFit = evaluateMemeFit({
+    title: posts[0]?.body ?? '',
+    body: posts.map((p) => p.body).join(' '),
+  })
+  const sirBeta =
     sir.beta != null
-      ? r0 == null
-        ? null
-        : r0 > 2
-          ? 'outbreak'
-          : r0 >= 1
-            ? 'endemic'
-            : 'controlled'
-      : quick.band
+      ? sir.beta * weight.multiplier * memeFit.betaMultiplier
+      : null
+  const gamma = sir.gamma ?? quick.gamma
+  const sirR0 =
+    sirBeta != null && gamma != null && gamma > 0 ? sirBeta / gamma : null
+  // Blend time-series SIR R0 with immediate cross-corpus R0 so a story >60m old
+  // that is still actively echoed across outlets does not collapse to 0.00.
+  const latestPostAt = posts.reduce(
+    (max, p) => (p.occurredAt > max ? p.occurredAt : max),
+    0,
+  )
+  const ageHours =
+    latestPostAt > 0 ? Math.max(0, (now - latestPostAt) / 3600_000) : 6
+  const decayFactor = Math.pow(0.5, ageHours / 12)
+  const blendedQuickR0 = quick.r0 * Math.max(0.25, decayFactor)
+  const r0 =
+    sirR0 != null ? Math.max(sirR0, blendedQuickR0) : quick.r0
+  const beta = sirBeta != null ? Math.max(sirBeta, quick.beta * Math.max(0.25, decayFactor)) : quick.beta
+  const band: SentimentBand | null =
+    r0 == null
+      ? null
+      : r0 > 2
+        ? 'outbreak'
+        : r0 >= 1
+          ? 'endemic'
+          : 'controlled'
   return {
     sConv: convergenceScore(nowVecs, prevVecs) ?? quick.sConv,
     sFringe: lexicon != null && lexicon > 0 ? lexicon : quick.sFringe,
@@ -633,10 +682,19 @@ function writeNarrativeScores(
       ? scored.band
       : null,
   )
+  const observed = nowIso()
   return dbRun(
     db,
     `UPDATE narratives SET
        s_conv = ?, s_fringe = ?, v_abn = ?, r0 = ?,
+       r0_peak = CASE
+         WHEN ? IS NOT NULL AND (r0_peak IS NULL OR ? >= r0_peak) THEN ?
+         ELSE r0_peak
+       END,
+       r0_peak_at = CASE
+         WHEN ? IS NOT NULL AND (r0_peak IS NULL OR ? >= r0_peak) THEN ?
+         ELSE r0_peak_at
+       END,
        sentiment_band = ?, bridge = ?,
        stage = COALESCE(?, stage)
      WHERE id = ?`,
@@ -645,6 +703,12 @@ function writeNarrativeScores(
       scored.sFringe,
       scored.vAbn,
       scored.r0,
+      scored.r0,
+      scored.r0,
+      scored.r0,
+      scored.r0,
+      scored.r0,
+      observed,
       scored.band,
       scored.bridge,
       stage,
@@ -659,7 +723,7 @@ function writeNarrativeScores(
       [
         newId(),
         narrativeId,
-        nowIso(),
+        observed,
         scored.sConv,
         scored.sFringe,
         scored.vAbn,

@@ -1,4 +1,12 @@
-export type AgentId = 'news' | 'youtube' | 'x' | 'grok' | 'chain' | 'score' | 'match'
+export type AgentId =
+  | 'news'
+  | 'reddit'
+  | 'youtube'
+  | 'x'
+  | 'grok'
+  | 'chain'
+  | 'score'
+  | 'match'
 
 /**
  * Grok invents X search strategies. Off until we decide what it is for.

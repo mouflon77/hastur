@@ -25,7 +25,7 @@ type DexInfo = {
   socials?: Array<{ url?: string; type?: string }>
 }
 
-const MAX_PER_PASS = 4
+const MAX_PER_PASS = 8
 
 /** Pull socials for a few unchecked launches. Skips any whose text we could not read. */
 export async function fillLaunchStories(
@@ -187,10 +187,16 @@ async function readX(
       }
       user?: { description?: string }
     }
-    const text = (json.tweet?.text ?? json.user?.description ?? '')
+    const rawText = (json.tweet?.text ?? json.user?.description ?? '')
       .replace(/\s+/g, ' ')
       .trim()
-    if (!text) return null
+    const meaningfulCheck = rawText
+      .replace(/https?:\/\/\S+/gi, ' ')
+      .replace(/\b0x[a-fA-F0-9]{20,64}\b/g, ' ')
+      .replace(/\b[1-9A-HJ-NP-Za-km-z]{30,46}\b/g, ' ')
+      .trim()
+    if (!meaningfulCheck) return null
+    const text = rawText
     const stamp = Number(json.tweet?.created_timestamp)
     const occurredAt =
       Number.isFinite(stamp) && stamp > 0

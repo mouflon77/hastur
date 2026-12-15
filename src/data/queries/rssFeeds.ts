@@ -82,13 +82,38 @@ export async function listEnabledRssUrls(): Promise<string[]> {
  * One call advances the cycle because a successful or failed read
  * stamps last_checked_at.
  */
-export async function nextRssFeed(): Promise<RssFeed | null> {
+export async function nextRssFeed(opts?: {
+  redditOnly?: boolean
+}): Promise<RssFeed | null> {
   const db = await getDb()
-  if (!db) return memoryNextRssFeed()
+  if (!db) {
+    const all = memoryListRssFeeds().filter((f) => f.enabled)
+    const filtered =
+      opts?.redditOnly === true
+        ? all.filter((f) => f.url.toLowerCase().includes('reddit.com'))
+        : opts?.redditOnly === false
+          ? all.filter((f) => !f.url.toLowerCase().includes('reddit.com'))
+          : all
+    if (!filtered.length) return memoryNextRssFeed()
+    return (
+      [...filtered].sort((a, b) => {
+        if (!a.last_checked_at && b.last_checked_at) return -1
+        if (a.last_checked_at && !b.last_checked_at) return 1
+        return (a.last_checked_at ?? '').localeCompare(b.last_checked_at ?? '')
+      })[0] ?? null
+    )
+  }
+  const filterSql =
+    opts?.redditOnly === true
+      ? `AND lower(url) LIKE '%reddit.com%'`
+      : opts?.redditOnly === false
+        ? `AND lower(url) NOT LIKE '%reddit.com%'`
+        : ''
   const row = await dbFirst<Record<string, unknown>>(
     db,
     `SELECT * FROM rss_feeds
      WHERE enabled != 0
+       ${filterSql}
      ORDER BY (last_checked_at IS NULL) DESC, last_checked_at ASC, created_at ASC
      LIMIT 1`,
   )

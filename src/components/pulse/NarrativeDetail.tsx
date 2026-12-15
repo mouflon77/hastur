@@ -18,7 +18,11 @@ import {
   VELOCITY_TIP,
   formatSentiment,
 } from '#/lib/sentiment'
-import { loreTypeLabel, type LoreType } from '#/modules/index/lore'
+import {
+  evaluateMemeFit,
+  loreTypeLabel,
+  type LoreType,
+} from '#/modules/index/lore'
 import { isDemoLaunch } from '#/modules/index/demoLaunch'
 import { launchDisplayName } from '#/modules/chain/enrich'
 import type { NarrativeOverlay } from '#/modules/index/overlay'
@@ -85,6 +89,12 @@ export function NarrativeDetail({
     card.launches[0] ??
     null
   const fetchLivePrice = Boolean(primary && !isDemoLaunch(primary))
+  const memeFit = evaluateMemeFit({
+    title: card.title,
+    body: card.thesis,
+    loreType: card.lore_type,
+    coinHook: card.coin_hook,
+  })
   void view
 
   useEffect(() => {
@@ -194,12 +204,12 @@ export function NarrativeDetail({
     })
   }
 
-  function onDetach(launchId: string) {
+  function onDetach(launchId: string, trainWrong = false) {
     setMessage(null)
     start(async () => {
       try {
         const next = await detachLaunch({
-          data: { narrativeId: card.id, launchId },
+          data: { narrativeId: card.id, launchId, trainWrong },
         })
         applyCard(next)
         setHits((prev) =>
@@ -207,7 +217,11 @@ export function NarrativeDetail({
             h.launchId === launchId ? { ...h, linked: false, pinned: false } : h,
           ) ?? null,
         )
-        setMessage('Removed from this lore.')
+        setMessage(
+          trainWrong
+            ? 'Removed and trained Match Lab (wrong link).'
+            : 'Removed from this lore.',
+        )
       } catch (e) {
         setMessage(e instanceof Error ? e.message : 'Detach failed')
       }
@@ -295,6 +309,19 @@ export function NarrativeDetail({
               {card.lore_type ? (
                 <span className="text-muted-foreground">
                   {loreTypeLabel(card.lore_type as LoreType)}
+                </span>
+              ) : null}
+              {memeFit.label ? (
+                <span
+                  title={memeFit.reason}
+                  className={cn(
+                    'rounded-full border px-2.5 py-0.5 text-xs font-bold tracking-wide',
+                    memeFit.kind === 'low'
+                      ? 'border-amber-500/35 bg-amber-500/10 text-amber-300'
+                      : 'border-signal/35 bg-signal/10 text-signal',
+                  )}
+                >
+                  {memeFit.label}
                 </span>
               ) : null}
             </div>
@@ -495,22 +522,42 @@ export function NarrativeDetail({
                           <ContractLink launch={l} />
                         </div>
                       </div>
-                      <span
-                        role="button"
-                        tabIndex={0}
-                        className="text-[10px] font-bold tracking-wide text-muted-foreground uppercase hover:text-risk"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          onDetach(l.id)
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
+                      <span className="flex shrink-0 flex-col items-end gap-1">
+                        <span
+                          role="button"
+                          tabIndex={0}
+                          className="text-[10px] font-bold tracking-wide text-muted-foreground uppercase hover:text-risk"
+                          onClick={(e) => {
                             e.stopPropagation()
-                            onDetach(l.id)
-                          }
-                        }}
-                      >
-                        Remove
+                            onDetach(l.id, false)
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.stopPropagation()
+                              onDetach(l.id, false)
+                            }
+                          }}
+                        >
+                          Remove
+                        </span>
+                        <span
+                          role="button"
+                          tabIndex={0}
+                          title="Detach and save a Match Lab negative so rematch keeps this mint off"
+                          className="text-[10px] font-bold tracking-wide text-brand uppercase hover:text-brand/80"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            onDetach(l.id, true)
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.stopPropagation()
+                              onDetach(l.id, true)
+                            }
+                          }}
+                        >
+                          Wrong · train
+                        </span>
                       </span>
                     </button>
                   </li>
@@ -742,7 +789,7 @@ export function NarrativeDetail({
             {overlay.sources.length ? ` (${overlay.sources.join(', ')})` : ''}.
             Δ1h compares the latest point to ~1 hour earlier.
             {fetchLivePrice
-              ? ' Token line is the price. MCAP is circulating. FDV is price times total supply. They are separate.'
+              ? ' Token line is the price. FDV is price × total supply. ATH is the peak FDV we have recorded since tracking started.'
               : ''}
           </p>
         ) : null}

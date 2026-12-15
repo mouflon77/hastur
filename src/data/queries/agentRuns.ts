@@ -96,8 +96,74 @@ async function pruneAgentRuns(db: NonNullable<Awaited<ReturnType<typeof getDb>>>
 }
 
 export async function listAgentRuns(limit = 50): Promise<AgentRunRow[]> {
-  const page = await listAgentRunsPage({ page: 1, pageSize: limit })
-  return page.runs
+  const db = await getDb()
+  if (!db) {
+    const all = memoryListAgentRuns(500)
+    const latestByAgent = new Map<AgentId, AgentRunRow>()
+    for (const r of all) {
+      if (!latestByAgent.has(r.agent)) latestByAgent.set(r.agent, r)
+    }
+    const recent = all.slice(0, limit)
+    const seenIds = new Set(recent.map((r) => r.id))
+    for (const r of latestByAgent.values()) {
+      if (!seenIds.has(r.id)) recent.push(r)
+    }
+    return recent.sort((a, b) => b.started_at.localeCompare(a.started_at))
+  }
+
+  // Fetch the latest run per agent using the (agent, started_at DESC) index,
+  // plus the recent overall runs so the AgentsPanel cards never miss an agent.
+  const [perAgentRows, recentPage] = await Promise.all([
+    dbAll<{
+      id: string
+      agent: string
+      trigger: string
+      started_at: string
+      finished_at: string | null
+      ok: number
+      fetched: number
+      saved: number
+      narratives: number
+      duration_ms: number
+      error: string | null
+      detail_json: string
+      triggered_by: string | null
+    }>(
+      db,
+      `SELECT a.*
+       FROM agent_runs a
+       INNER JOIN (
+         SELECT agent, MAX(started_at) AS max_started
+         FROM agent_runs
+         GROUP BY agent
+       ) latest ON a.agent = latest.agent AND a.started_at = latest.max_started`,
+    ),
+    listAgentRunsPage({ page: 1, pageSize: limit }),
+  ])
+
+  const mappedPerAgent: AgentRunRow[] = perAgentRows.map((r) => ({
+    id: r.id,
+    agent: r.agent as AgentId,
+    trigger: r.trigger as AgentTrigger,
+    started_at: r.started_at,
+    finished_at: r.finished_at,
+    ok: Boolean(r.ok),
+    fetched: Number(r.fetched) || 0,
+    saved: Number(r.saved) || 0,
+    narratives: Number(r.narratives) || 0,
+    duration_ms: Number(r.duration_ms) || 0,
+    error: r.error,
+    detail: parseDetail(r.detail_json),
+    triggered_by: r.triggered_by,
+  }))
+
+  const byId = new Map<string, AgentRunRow>()
+  for (const r of mappedPerAgent) byId.set(r.id, r)
+  for (const r of recentPage.runs) byId.set(r.id, r)
+
+  return [...byId.values()].sort((a, b) =>
+    b.started_at.localeCompare(a.started_at),
+  )
 }
 
 export type AgentRunsPage = {
@@ -109,6 +175,7 @@ export type AgentRunsPage = {
 
 const AGENT_FILTERS = new Set<AgentId>([
   'news',
+  'reddit',
   'youtube',
   'x',
   'grok',

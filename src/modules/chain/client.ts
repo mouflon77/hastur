@@ -11,6 +11,38 @@ export async function getAlchemyKey(): Promise<string | null> {
   return fallback || null
 }
 
+/** Read a Worker var or secret by name. Values are trimmed; empty means unset. */
+async function readServerVar(name: string): Promise<string | null> {
+  try {
+    const { getServerEnv } = await import('#/server/env.server')
+    const fromEnv = await getServerEnv(name)
+    if (fromEnv) return fromEnv
+  } catch {
+    /* outside Workers request context */
+  }
+  const fallback = process.env[name]?.trim()
+  return fallback || null
+}
+
+/** CoinGecko Pro key. Worker secret only. Never log the value. */
+export async function getCoinGeckoKey(): Promise<string | null> {
+  return readServerVar('COINGECKO_API_KEY')
+}
+
+/**
+ * CoinGecko leads the cron price pass only while PRICE_PRIMARY_COINGECKO is
+ * "true" and today (UTC) is on or before COINGECKO_VALID_UNTIL. A date that
+ * does not parse fails closed. A missing date leaves the flag in charge.
+ */
+export async function coinGeckoPrimaryEnabled(now = Date.now()): Promise<boolean> {
+  const flag = await readServerVar('PRICE_PRIMARY_COINGECKO')
+  if (flag?.toLowerCase() !== 'true') return false
+  const until = await readServerVar('COINGECKO_VALID_UNTIL')
+  if (!until) return true
+  const end = Date.parse(`${until}T23:59:59.999Z`)
+  return Number.isFinite(end) && now <= end
+}
+
 export async function solanaRpcUrl(): Promise<string | null> {
   const key = await getAlchemyKey()
   if (!key) return null

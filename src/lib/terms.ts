@@ -2,7 +2,7 @@ import { redirect } from "@tanstack/react-router";
 import type { AdminSession } from "#/data/adminTypes";
 
 /** Bump this when members must accept the terms again. */
-export const TERMS_VERSION = "2026-10-11";
+export const TERMS_VERSION = "2026-12-15";
 
 export function needsTerms(
 	session: Pick<AdminSession, "role" | "termsCurrent"> | null | undefined,

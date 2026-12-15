@@ -202,6 +202,37 @@ export async function searchNewsForSubject(phrase: string): Promise<RawSignal[]>
     .slice(0, 8)
 }
 
+/**
+ * Desk top-30 ticker news search — cashtag / token only (no name or topic OR).
+ */
+export async function searchNewsForTicker(
+  symbol: string,
+  _name?: string,
+): Promise<RawSignal[]> {
+  const sym = symbol.trim().replace(/^\$/, '')
+  if (sym.length < 2) return []
+  const phrase = `$${sym}`
+  const q = encodeURIComponent(phrase)
+  const google = `https://news.google.com/rss/search?q=${q}&hl=en-US&gl=US&ceid=US:en`
+  let { signals } = await parseRss(google, 'news')
+  if (!signals.length) {
+    const bing = `https://www.bing.com/news/search?q=${q}&format=rss`
+    signals = (await parseRss(bing, 'news')).signals
+  }
+  return uniqueStories(signals).slice(0, 8)
+}
+
+/** Reddit search RSS for a Desk ticker (stored as news, same as other Reddit feeds). */
+export async function searchRedditForTicker(
+  symbol: string,
+): Promise<RawSignal[]> {
+  const sym = symbol.trim().replace(/^\$/, '')
+  if (sym.length < 2) return []
+  const url = `https://www.reddit.com/search.rss?q=${encodeURIComponent(`$${sym}`)}&sort=new&t=day`
+  const { signals } = await parseRss(url, 'news')
+  return uniqueStories(signals).slice(0, 8)
+}
+
 function monitorError(error: string | undefined): string {
   if (!error) return '0 items'
   const status = error.match(/^RSS (\d+)/)?.[1]
@@ -234,14 +265,22 @@ export async function readNewsFeed(url: string): Promise<{
   return { signals: r.signals, error: r.error, monitorError: note, sample }
 }
 
-async function feedDueNext(): Promise<string | null> {
+async function feedDueNext(opts?: {
+  redditOnly?: boolean
+}): Promise<{ url: string; name: string } | null> {
   try {
-    const feed = await nextRssFeed()
-    if (feed) return feed.url
+    const feed = await nextRssFeed(opts)
+    if (feed) return { url: feed.url, name: feed.name }
   } catch {
     /* table missing — use the static list below */
   }
-  return NEWS_FEEDS[0] ?? null
+  const fallback =
+    opts?.redditOnly === true
+      ? NEWS_FEEDS.find((u) => u.includes('reddit.com'))
+      : opts?.redditOnly === false
+        ? NEWS_FEEDS.find((u) => !u.includes('reddit.com'))
+        : NEWS_FEEDS[0]
+  return fallback ? { url: fallback, name: fallback } : null
 }
 
 /** Google News RSS — fallback when the feed table is empty. */
@@ -271,19 +310,23 @@ export type NewsBatch = {
   error?: string
   /** Feed URL read on this pass. The next pass takes a different feed. */
   feed?: string
+  feedName?: string
 }
 
 /**
  * One enabled feed per pass: the one checked least recently.
  * Cron and a manual run share that queue, so a burst never hits every publisher.
  */
-async function fetchNextRssFeed(): Promise<NewsBatch> {
-  const url = await feedDueNext()
-  if (!url) return { signals: [], error: 'No RSS feeds are turned on' }
-  const r = await readNewsFeed(url)
+async function fetchNextRssFeed(opts?: {
+  redditOnly?: boolean
+}): Promise<NewsBatch> {
+  const next = await feedDueNext(opts)
+  if (!next) return { signals: [], error: 'No RSS feeds are turned on' }
+  const r = await readNewsFeed(next.url)
   return {
     signals: r.signals.slice(0, 24),
-    feed: url,
+    feed: next.url,
+    feedName: next.name,
     error: r.signals.length ? undefined : r.error,
   }
 }
@@ -293,10 +336,17 @@ export async function fetchNewsSignals(): Promise<RawSignal[]> {
   return batch.signals
 }
 
-export async function fetchNewsBatch(_opts?: {
+export async function fetchNewsBatch(opts?: {
+  light?: boolean
+  redditOnly?: boolean
+}): Promise<NewsBatch> {
+  return fetchNextRssFeed({ redditOnly: opts?.redditOnly })
+}
+
+export async function fetchRedditBatch(_opts?: {
   light?: boolean
 }): Promise<NewsBatch> {
-  return fetchNextRssFeed()
+  return fetchNextRssFeed({ redditOnly: true })
 }
 
 export async function fetchSportsSignals(): Promise<RawSignal[]> {

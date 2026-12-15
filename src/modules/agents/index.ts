@@ -2,6 +2,7 @@ import type { AgentId, AgentRunResult, AgentTrigger } from '#/modules/agents/typ
 import {
   runChainAgent,
   runNewsAgent,
+  runRedditAgent,
   runScoreAgent,
   runXAgent,
   runYouTubeAgent,
@@ -16,6 +17,8 @@ export async function runAgent(
   switch (agent) {
     case 'news':
       return runNewsAgent(trigger, opts)
+    case 'reddit':
+      return runRedditAgent(trigger, opts)
     case 'youtube':
       return runYouTubeAgent(trigger, opts)
     case 'x':
@@ -51,10 +54,11 @@ export async function runAgent(
   }
 }
 
-/** Pulse Refresh — news then youtube (X is 1 search / hour via cron).
- * Sequential so one request does not stack two ingests on the CPU limit. */
+/** Pulse Refresh — news then reddit then youtube (X is 1 search / hour via cron).
+ * Sequential so one request does not stack ingests on the CPU limit. */
 export async function runPulseRefreshAgents(): Promise<AgentRunResult[]> {
   const news = await runAgent('news', 'pulse_refresh')
+  const reddit = await runAgent('reddit', 'pulse_refresh')
   const youtube = await runAgent('youtube', 'pulse_refresh')
-  return [news, youtube]
+  return [news, reddit, youtube]
 }

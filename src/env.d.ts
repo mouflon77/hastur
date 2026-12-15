@@ -20,6 +20,19 @@ declare namespace Cloudflare {
     ADMIN_SESSION_SECRET?: string
     RESEND_API_KEY?: string
     RESEND_FROM?: string
+    JUPITER_API_KEY?: string
+    VITE_WALLETCONNECT_PROJECT_ID?: string
+    WALLETCONNECT_PROJECT_ID?: string
+    SWAP_PLATFORM_FEE_BPS?: string
+    SWAP_FEE_ACCOUNT_WSOL?: string
+    SWAP_FEE_ACCOUNT_USDC?: string
+    SWAP_TREASURY_OWNER?: string
+    COINGECKO_API_KEY?: string
+    PRICE_PRIMARY_COINGECKO?: string
+    COINGECKO_VALID_UNTIL?: string
+    VAPID_PUBLIC_KEY?: string
+    VAPID_PRIVATE_KEY?: string
+    VAPID_SUBJECT?: string
   }
 }
 

@@ -24,6 +24,12 @@ export type TokenAnalytics = {
   dustTrackedSince: string | null
   /** Stories in each column, split by whether a coin is connected. */
   storiesByLane: Record<StoryLane, LaneCoinSplit>
+  /** Peaks recorded in this window (ath_fdv_at). Forward-only. */
+  athSample: number
+  /** Mean hours from launch to ATH FDV for peaks in this window. */
+  athMeanHours: number | null
+  /** Mean ATH FDV (USD) for peaks in this window. */
+  athMeanFdvUsd: number | null
 }
 
 export type DustLaneEvent = {
@@ -37,6 +43,14 @@ export type AnalyticsLaunchRow = {
   lifecycle_stage: string
   launched_at: string
   dust_at: string | null
+  ath_fdv_usd?: number | null
+  ath_fdv_at?: string | null
+}
+
+export type AthFdvPeak = {
+  launched_at: string
+  ath_fdv_at: string
+  ath_fdv_usd: number
 }
 
 export type AnalyticsLinkRow = {
@@ -102,12 +116,43 @@ function medianHours(values: number[]): number | null {
   return Math.round(value * 10) / 10
 }
 
+function mean(values: number[]): number | null {
+  if (!values.length) return null
+  const sum = values.reduce((acc, n) => acc + n, 0)
+  return Math.round((sum / values.length) * 10) / 10
+}
+
+export function aggregateAthFdvPeaks(peaks: AthFdvPeak[]): {
+  athSample: number
+  athMeanHours: number | null
+  athMeanFdvUsd: number | null
+} {
+  const hours: number[] = []
+  const values: number[] = []
+  for (const peak of peaks) {
+    const start = Date.parse(peak.launched_at)
+    const end = Date.parse(peak.ath_fdv_at)
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) continue
+    if (!(peak.ath_fdv_usd > 0)) continue
+    hours.push((end - start) / 3_600_000)
+    values.push(peak.ath_fdv_usd)
+  }
+  return {
+    athSample: values.length,
+    athMeanHours: mean(hours),
+    athMeanFdvUsd: values.length
+      ? Math.round(values.reduce((a, b) => a + b, 0) / values.length)
+      : null,
+  }
+}
+
 export function aggregateTokenAnalytics(
   period: AnalyticsPeriod,
   launches: AnalyticsLaunchRow[],
   links: AnalyticsLinkRow[],
   dustEvents: DustLaneEvent[] = [],
   dustTrackedSince: string | null = null,
+  athPeaks: AthFdvPeak[] = [],
 ): TokenAnalytics {
   const bands = new Map<string, Set<string>>()
   const sources = new Map<string, Set<OutbreakSource>>()
@@ -168,6 +213,7 @@ export function aggregateTokenAnalytics(
     durations[lane].push((end - start) / 3_600_000)
   }
 
+  const ath = aggregateAthFdvPeaks(athPeaks)
   return {
     period,
     tracked: launches.length,
@@ -183,5 +229,8 @@ export function aggregateTokenAnalytics(
     dustByLane,
     dustTrackedSince,
     storiesByLane: emptyStorySplit(),
+    athSample: ath.athSample,
+    athMeanHours: ath.athMeanHours,
+    athMeanFdvUsd: ath.athMeanFdvUsd,
   }
 }

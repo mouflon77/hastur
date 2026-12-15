@@ -11,6 +11,21 @@ RESEND_FROM = "info@frontiertechhub.com"
 VAPID_PUBLIC_KEY = "BEtRu3_DsvKBkF6HN5C8YcS2cadrt7tjIFdHzkoyDWwSx-pzcKrASOuPoBpJAbdxmSUZa2_nWddeQnHDPxlRVAI"
 VAPID_SUBJECT = "mailto:info@frontiertechhub.com"
 
+# CoinGecko Analytics leads the cron price pass (before DexScreener) while the flag
+# is "true" and today (UTC) is on or before COINGECKO_VALID_UNTIL. Set the flag to
+# "false" to revert. The key is a secret: npx wrangler secret put COINGECKO_API_KEY
+PRICE_PRIMARY_COINGECKO = "true"
+COINGECKO_VALID_UNTIL = "2026-12-31"
+
+# Desk Solana buy — public fee config (treasury ATA pubkeys, not private keys)
+SWAP_PLATFORM_FEE_BPS = "40"
+SWAP_FEE_ACCOUNT_WSOL = "GKLAibdDX5q6FBfUD8mSStr2gfKSpvkv1YucSCuwEBv4"
+SWAP_FEE_ACCOUNT_USDC = "BBy8Me5aPQynJFP395QKR6zgF3nyKXGwBmk2jQJpELY5"
+# Treasury owner pubkey (fee ATA owner). Used for admin withdraw wallet check.
+SWAP_TREASURY_OWNER = "A53ZaUSM7viopb4ALmZQ5x1yHvn8anN9Df5o5vMchxLc"
+# WalletConnect projectId (also set VITE_WALLETCONNECT_PROJECT_ID in .env for local Vite)
+WALLETCONNECT_PROJECT_ID = "c7316dccfff2653654ea3f61184603c2"
+
 # D1 — create once, then paste database_id here (see README → Cloudflare setup)
 [[d1_databases]]
 binding = "DB"
@@ -20,7 +35,7 @@ database_id = "1cc10a23-0f05-4b0d-bad4-c839d00f2c90"
 migrations_dir = "migrations"
 
 # Free tier: max 3 cron expressions. Each expression is its own invocation.
-# Posts every 5m, coins every 2m, scores at :01, :11, :21 so they miss the other two.
+# Posts every 5m, coins every 2m, scores every 10m (also refreshes Outbreak Desk top-30).
 [triggers]
 crons = ["*/5 * * * *", "*/2 * * * *", "*/10 * * * *"]
 

@@ -41,7 +41,10 @@ export async function runNewsAgent(
     async () => {
       const { fetchNewsBatch } = await import('#/modules/ingest/news')
       const cron = trigger === 'cron'
-      const batch = await fetchNewsBatch(cron ? { light: true } : undefined)
+      const batch = await fetchNewsBatch({
+        light: cron,
+        redditOnly: false,
+      })
       const { saved, narratives } = await ingestAndCluster(batch.signals, {
         score: !cron,
       })
@@ -59,7 +62,44 @@ export async function runNewsAgent(
               : undefined),
         detail: {
           source: 'news_rss_cycle',
-          feed: batch.feed ?? null,
+          feed: batch.feedName ?? batch.feed ?? null,
+          narratives,
+        },
+      }
+    },
+    opts,
+  )
+}
+
+export async function runRedditAgent(
+  trigger: AgentTrigger,
+  opts?: { triggeredBy?: string | null },
+): Promise<AgentRunResult> {
+  return withAgentRun(
+    'reddit',
+    trigger,
+    async () => {
+      const { fetchRedditBatch } = await import('#/modules/ingest/news')
+      const cron = trigger === 'cron'
+      const batch = await fetchRedditBatch({ light: cron })
+      const { saved, narratives } = await ingestAndCluster(batch.signals, {
+        score: !cron,
+      })
+      return {
+        ok: batch.signals.length > 0,
+        fetched: batch.signals.length,
+        saved,
+        narratives,
+        error:
+          batch.error ??
+          (batch.signals.length === 0
+            ? 'Reddit feeds returned 0 items'
+            : narratives === 0
+              ? 'Fetched Reddit posts but lore gate produced 0 narratives'
+              : undefined),
+        detail: {
+          source: 'reddit_rss_cycle',
+          feed: batch.feedName ?? batch.feed ?? null,
           narratives,
         },
       }
@@ -172,6 +212,22 @@ export async function runScoreAgent(
     async () => {
       const { scoreActiveNarratives } = await import('#/modules/index/sentimentPass')
       const { rematchLiveNarratives } = await import('#/modules/index/upsert')
+      // Fold Desk top-30 into the existing */10 score cron (no free cron slot left).
+      const desk = await import('#/modules/index/deskMemePass')
+        .then((m) => m.runDeskMemePass({ resolveLimit: trigger === 'cron' ? 2 : 4 }))
+        .catch((err) => {
+          console.error('[score] desk meme pass failed', err)
+          return {
+            memes: 0,
+            resolved: 0,
+            upserted: 0,
+            relinked: 0,
+            seeded: 0,
+            liveFetched: 0,
+            liveSaved: 0,
+            snapshot: false,
+          }
+        })
       const narratives = await scoreActiveNarratives(Date.now(), {
         limit: 6,
         embeds: 2,
@@ -183,10 +239,21 @@ export async function runScoreAgent(
       })
       return {
         ok: true,
-        fetched: narratives,
-        saved: narratives,
+        fetched: narratives + desk.memes + desk.liveFetched,
+        saved: narratives + desk.upserted + desk.seeded + desk.liveSaved,
         narratives,
-        detail: { limit: 6, embeds: 2, relinked },
+        detail: {
+          limit: 6,
+          embeds: 2,
+          relinked: relinked + desk.relinked,
+          desk_memes: desk.memes,
+          desk_resolved: desk.resolved,
+          desk_upserted: desk.upserted,
+          desk_seeded: desk.seeded,
+          desk_live_fetched: desk.liveFetched,
+          desk_live_saved: desk.liveSaved,
+          desk_snapshot: desk.snapshot,
+        },
       }
     },
     opts,

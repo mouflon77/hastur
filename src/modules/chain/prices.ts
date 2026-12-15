@@ -10,12 +10,18 @@ import { isLikelyRealMint } from "#/modules/index/demoLaunch";
 export type PriceTick = {
 	price_usd: number;
 	mcap_usd: number | null;
+	/** Pool liquidity / total reserve when the provider returns it. */
+	reserve_usd?: number | null;
+	/** 24h price change % when the provider returns it. */
+	price_change_24h?: number | null;
 };
 
 export type DexPairQuote = {
 	priceUsd?: string | number | null;
 	marketCap?: number | null;
+	fdv?: number | null;
 	liquidity?: { usd?: number | null } | null;
+	priceChange?: { h24?: number | string | null } | null;
 	baseToken?: { address?: string | null } | null;
 };
 
@@ -32,12 +38,15 @@ export function quoteForToken(
 		if (!Number.isFinite(price) || price <= 0) continue;
 		const liquidity = Number(pair.liquidity?.usd) || 0;
 		if (best && liquidity < best.liquidity) continue;
-		const cap = Number(pair.marketCap);
+		const cap = Number(pair.marketCap ?? pair.fdv);
+		const change = Number(pair.priceChange?.h24);
 		best = {
 			liquidity,
 			tick: {
 				price_usd: price,
 				mcap_usd: Number.isFinite(cap) && cap > 0 ? cap : null,
+				reserve_usd: liquidity > 0 ? liquidity : null,
+				price_change_24h: Number.isFinite(change) ? change : null,
 			},
 		};
 	}

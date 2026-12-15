@@ -291,3 +291,147 @@ export function loreTypeLabel(t: LoreType): string {
   }
   return map[t]
 }
+
+export type MemeFitTagId =
+  | 'music_trailer'
+  | 'paid_promo'
+  | 'educational'
+  | 'dry_corporate'
+  | 'animal_mascot'
+  | 'absurd_viral'
+  | 'cult_meta'
+  | 'neutral'
+
+export type MemeFitVerdict = {
+  id: MemeFitTagId
+  kind: 'low' | 'high' | 'neutral'
+  label: string | null
+  reason: string
+  /** Applied to R0 beta so music videos, trailers, promos, and how-to articles stay in Early. */
+  betaMultiplier: number
+}
+
+const MUSIC_TRAILER_RE =
+  /(?:\s[-–—]\s[A-Za-z0-9 .&']+\s-\sTopic\b|\bOfficial\s+(?:Music\s+Video|Lyric\s+Video|Audio|Video|Trailer|Teaser)\b|\b(?:Trailer\s+#?\d+|Full\s+Album|Visualizer|VEVO)\b|\b(?:ft\.|feat\.)\s+[A-Z])/i
+
+const PAID_PROMO_RE =
+  /(?:\b(?:sponsored|partnered\s+with|paid\s+partnership|presale\s+live|airdrop\s+live|whitelist\s+open|claim\s+your\s+airdrop|follow\s*(?:&|and)\s*rt|tag\s+\d+\s+friends|giveaway\s+alert|use\s+my\s+code)\b|#ad\b|#sponsored\b)/i
+
+const EDUCATIONAL_RE =
+  /(?:^(?:how\s+to|what\s+is|what\s+are|why\s+does|when\s+to|guide\s+to|step[- ]by[- ]step)\b|\b(?:similarities\s+and\s+differences|in\s+\d+\s+easy\s+steps|\d+\s+(?:best|ways|tips|things|reasons|steps)\s+(?:to|for)|beginner'?s\s+guide|everything\s+you\s+need\s+to\s+know|explained:|tutorial)\b)/i
+
+const ANIMAL_MASCOT_RE =
+  /\b(?:cat|kitten|dog|puppy|shiba|frog|toad|capybara|hamster|raccoon|otter|hippo|dibbler|rhino|turtle|tortoise|penguin|monkey|orangutan|gorilla|squirrel|duck|goose|hawk|owl|bear|panda|goat|pig|cow|zoo|mascot|pet)\b/i
+
+const ABSURD_VIRAL_RE =
+  /\b(?:caught\s+in\s+4k|plot\s+twist|unhinged|bizarre|accidentally|hilarious|arrested\s+for|ejected\s+for|traced\s+the\s+shape|goes\s+viral\s+after|went\s+viral|main\s+character|stunt|prank)\b/i
+
+const DRY_CORPORATE_RE =
+  /\b(?:quarterly\s+earnings|q[1-4]\s+revenue|interest\s+rates|supply\s+chain|b2b\s+saas|enterprise\s+software|regulatory\s+compliance|subcommittee|antitrust\s+lawsuit|market\s+cap\s+reaches|analyst\s+rating|dividend)\b/i
+
+/**
+ * Evaluate whether a story is good memecoin material ("Trench Fit") vs
+ * high-view noise (music videos, movie trailers, paid promos, how-to guides).
+ */
+export function evaluateMemeFit(input: {
+  title: string
+  body?: string | null
+  loreType?: string | null
+  coinHook?: string | null
+}): MemeFitVerdict {
+  const title = (input.title ?? '').trim()
+  const body = (input.body ?? '').trim()
+  const combined = `${title}\n${body}`
+
+  if (MUSIC_TRAILER_RE.test(combined)) {
+    return {
+      id: 'music_trailer',
+      kind: 'low',
+      label: 'Music / Trailer · Low Meme Fit',
+      reason:
+        'Music videos, topic uploads, and movie trailers get passive chart views on YouTube without organic trench tokenization.',
+      betaMultiplier: 0.3,
+    }
+  }
+
+  if (PAID_PROMO_RE.test(combined)) {
+    return {
+      id: 'paid_promo',
+      kind: 'low',
+      label: 'Promo / Shill · Low Meme Fit',
+      reason:
+        'Sponsored posts, giveaways, and engagement-farm promos inflate likes/retweets without real lore conviction.',
+      betaMultiplier: 0.25,
+    }
+  }
+
+  if (EDUCATIONAL_RE.test(title) || EDUCATIONAL_RE.test(combined)) {
+    return {
+      id: 'educational',
+      kind: 'low',
+      label: 'How-To / Edu · Low Meme Fit',
+      reason:
+        'Educational explainers, listicles, and how-to guides rarely have a character, mascot, or absurd hook to tokenize.',
+      betaMultiplier: 0.35,
+    }
+  }
+
+  if (ANIMAL_MASCOT_RE.test(combined)) {
+    return {
+      id: 'animal_mascot',
+      kind: 'high',
+      label: 'High Meme Fit · Mascot / Animal',
+      reason:
+        'Named animals, zoo stories, and distinct creatures are top-tier trench lore with instant visual identity.',
+      betaMultiplier: 1.15,
+    }
+  }
+
+  if (ABSURD_VIRAL_RE.test(combined)) {
+    return {
+      id: 'absurd_viral',
+      kind: 'high',
+      label: 'High Meme Fit · Viral Stunt',
+      reason:
+        'Absurd real-world stunts, funny incidents, and viral moments translate directly into memecoin tickers.',
+      betaMultiplier: 1.1,
+    }
+  }
+
+  if (
+    DRY_CORPORATE_RE.test(combined) &&
+    input.loreType !== 'meme_or_video' &&
+    input.loreType !== 'person_or_animal'
+  ) {
+    return {
+      id: 'dry_corporate',
+      kind: 'low',
+      label: 'Corporate / Macro · Low Meme Fit',
+      reason:
+        'Dry corporate, policy, or macro headlines lack a character or memeable hook unless tied to a viral stunt.',
+      betaMultiplier: 0.55,
+    }
+  }
+
+  if (
+    input.coinHook &&
+    (input.coinHook.startsWith('$') || input.coinHook.startsWith('#'))
+  ) {
+    return {
+      id: 'cult_meta',
+      kind: 'high',
+      label: 'High Meme Fit · Ticker Hook',
+      reason:
+        'Carries an explicit $TICKER or hashtag hook that trenchers can rally around immediately.',
+      betaMultiplier: 1.05,
+    }
+  }
+
+  return {
+    id: 'neutral',
+    kind: 'neutral',
+    label: null,
+    reason: 'Standard narrative — watch for cross-platform bridge and velocity.',
+    betaMultiplier: 1,
+  }
+}

@@ -26,7 +26,6 @@ import {
 import { mapLaunch, mapSignal } from "#/data/rows";
 import type {
 	Launch,
-	Narrative,
 	RawLaunch,
 	RawSignal,
 	Signal,
@@ -43,7 +42,6 @@ import { isStubPrice } from "#/modules/chain/prices";
 import { annotateSocials, fillLaunchStories } from "#/modules/chain/tokenLore";
 import {
 	linkedStatus,
-	matchLaunchesToNarrative,
 	matchLaunchesToNarrativeSmart,
 	statusNamesNarrative,
 } from "#/modules/index/match";
@@ -335,6 +333,8 @@ export async function upsertLaunches(raw: RawLaunch[]): Promise<Launch[]> {
 				final_mcap_usd: null,
 				total_supply: null,
 				final_fdv_usd: null,
+				ath_fdv_usd: null,
+				ath_fdv_at: null,
 			});
 		}
 	}
@@ -505,11 +505,226 @@ async function findStoryToUpdate(
 	);
 }
 
-/** Fast path for rematch during ingest — skip on-chain metadata enrichment. */
+/** Fast path for rematch during ingest — load recent launches (described and undescribed shells). */
 export async function listLaunchesForMatch(): Promise<Launch[]> {
 	const db = await getDb();
 	if (!db) return memoryListLaunches();
-	return (await dbAll(db, `SELECT * FROM launches`)).map(mapLaunch);
+	const rows = await dbAll(
+		db,
+		`SELECT * FROM launches
+     ORDER BY launched_at DESC
+     LIMIT 600`,
+	);
+	return rows.map(mapLaunch);
+}
+
+/**
+ * Enforce 1-coin-to-1-narrative exclusivity for auto-matched (pinned = 0) links.
+ * One coin must never absorb multiple narratives.
+ */
+async function setExclusiveUnpinnedLaunches(
+	db: HasturDb,
+	narrativeId: string,
+	launchIds: string[],
+	pinnedIds: Set<string>,
+): Promise<void> {
+	await dbRun(
+		db,
+		`DELETE FROM narrative_launches WHERE narrative_id = ? AND pinned = 0`,
+		[narrativeId],
+	);
+	for (const launch_id of launchIds) {
+		if (pinnedIds.has(launch_id)) continue;
+		// If this coin is already manually pinned to another narrative, do not auto-link it here.
+		const pinnedElsewhere = await dbFirst<{ launch_id: string }>(
+			db,
+			`SELECT launch_id FROM narrative_launches
+       WHERE launch_id = ? AND narrative_id != ? AND pinned = 1
+       LIMIT 1`,
+			[launch_id, narrativeId],
+		);
+		if (pinnedElsewhere) continue;
+		// Remove any existing unpinned auto-links for this coin on other narratives.
+		await dbRun(
+			db,
+			`DELETE FROM narrative_launches
+       WHERE launch_id = ? AND narrative_id != ? AND pinned = 0`,
+			[launch_id, narrativeId],
+		);
+		await dbRun(
+			db,
+			`INSERT OR IGNORE INTO narrative_launches (narrative_id, launch_id, pinned)
+       VALUES (?, ?, 0)`,
+			[narrativeId, launch_id],
+		);
+	}
+}
+
+/**
+ * Desk top-30: one Pulse card per ticker that already has posts.
+ * Bypasses clusterSignals worthFollowing — cashtag traction is enough to
+ * surface a card and link the Solana launch when we have one.
+ */
+export async function ensureDeskTickerNarrative(opts: {
+	symbol: string;
+	name: string;
+	signals: Signal[];
+	launchId?: string | null;
+}): Promise<{ narrativeId: string | null; created: boolean }> {
+	const sym = opts.symbol.replace(/^\$/, "").trim().toUpperCase();
+	if (sym.length < 2 || !opts.signals.length) {
+		return { narrativeId: null, created: false };
+	}
+	const db = await getDb();
+	if (!db) return { narrativeId: null, created: false };
+
+	const slug = `desk-${sym.toLowerCase()}`.slice(0, 72);
+	const coinHook = `$${sym}`;
+	const name = opts.name.trim() || sym;
+	const title = `${coinHook} · ${name}`.slice(0, 96);
+	const engagement = opts.signals.reduce(
+		(n, s) => n + Math.max(1, Number(s.engagement) || 1),
+		0,
+	);
+	const sources = [...new Set(opts.signals.map((s) => s.source))];
+	const sourceLabel =
+		sources.length === 1
+			? sources[0] === "youtube"
+				? "YouTube"
+				: sources[0] === "x"
+					? "X"
+					: sources[0] === "news"
+						? "News"
+						: sources[0]
+			: sources.join(", ");
+	const thesis =
+		`Desk traction: ${opts.signals.length} post${opts.signals.length === 1 ? "" : "s"} on ${sourceLabel} in 24h. Coinable hook: “${coinHook}”.`.slice(
+			0,
+			280,
+		);
+	const attention = Math.min(
+		100,
+		Math.round(28 + Math.log10(engagement + 10) * 16 + opts.signals.length * 4),
+	);
+	const recent6h = opts.signals.filter(
+		(s) => Date.now() - new Date(s.occurred_at).getTime() < 6 * 3600_000,
+	).length;
+	const velocity = Math.min(
+		100,
+		Math.round(recent6h * 16 + attention / 3),
+	);
+	const stage =
+		velocity >= 70 ? "accelerating" : velocity >= 40 ? "forming" : "early";
+	const updated_at = nowIso();
+
+	let existing = await dbFirst<{ id: string }>(
+		db,
+		`SELECT id FROM narratives WHERE slug = ? LIMIT 1`,
+		[slug],
+	);
+	if (!existing) {
+		existing = await dbFirst<{ id: string }>(
+			db,
+			`SELECT id FROM narratives
+       WHERE category != 'sports'
+         AND (
+           LOWER(COALESCE(coin_hook, '')) = ?
+           OR LOWER(title) LIKE ?
+         )
+       ORDER BY updated_at DESC
+       LIMIT 1`,
+			[coinHook.toLowerCase(), `%$${sym.toLowerCase()}%`],
+		);
+	}
+
+	let narrativeId: string;
+	let created = false;
+	if (existing) {
+		narrativeId = String(existing.id);
+		await dbRun(
+			db,
+			`UPDATE narratives SET
+        title = ?, thesis = ?, category = 'social',
+        stage = CASE WHEN sentiment_band IS NULL THEN ? ELSE stage END,
+        attention = ?, gap = 0, velocity = ?,
+        lore_score = ?, lore_type = 'meme', coin_hook = ?, updated_at = ?
+       WHERE id = ?`,
+			[
+				title,
+				thesis,
+				stage,
+				attention,
+				velocity,
+				Math.min(100, 40 + opts.signals.length * 6),
+				coinHook,
+				updated_at,
+				narrativeId,
+			],
+		);
+	} else {
+		narrativeId = newId();
+		created = true;
+		await dbRun(
+			db,
+			`INSERT INTO narratives
+        (id, slug, title, thesis, category, stage, attention, gap, velocity,
+         lore_score, lore_type, coin_hook, updated_at, created_at)
+       VALUES (?, ?, ?, ?, 'social', ?, ?, 0, ?, ?, 'meme', ?, ?, ?)`,
+			[
+				narrativeId,
+				slug,
+				title,
+				thesis,
+				stage,
+				attention,
+				velocity,
+				Math.min(100, 40 + opts.signals.length * 6),
+				coinHook,
+				updated_at,
+				updated_at,
+			],
+		);
+	}
+
+	for (const signal of opts.signals.slice(0, 24)) {
+		await dbRun(
+			db,
+			`INSERT OR IGNORE INTO narrative_signals (narrative_id, signal_id) VALUES (?, ?)`,
+			[narrativeId, signal.id],
+		);
+	}
+
+	let launchId = opts.launchId ?? null;
+	if (!launchId) {
+		const launch = await dbFirst<{ id: string }>(
+			db,
+			`SELECT id FROM launches
+       WHERE LOWER(symbol) = ?
+         AND (chain = 'solana' OR venue = 'pumpfun')
+         AND id NOT LIKE 'demo-%'
+         AND address NOT LIKE 'Demo%'
+       ORDER BY CASE WHEN lifecycle_stage = 'dust' THEN 1 ELSE 0 END,
+         COALESCE(final_fdv_usd, ath_fdv_usd, 0) DESC
+       LIMIT 1`,
+			[sym.toLowerCase()],
+		);
+		launchId = launch?.id ?? null;
+	}
+	if (launchId) {
+		const pinnedRows = await dbAll<{ launch_id: string }>(
+			db,
+			`SELECT launch_id FROM narrative_launches WHERE narrative_id = ? AND pinned = 1`,
+			[narrativeId],
+		);
+		await setExclusiveUnpinnedLaunches(
+			db,
+			narrativeId,
+			[launchId],
+			new Set(pinnedRows.map((r) => r.launch_id)),
+		);
+	}
+
+	return { narrativeId, created };
 }
 
 export async function writeClustersFromSignals(
@@ -681,26 +896,13 @@ export async function writeClustersFromSignals(
 			);
 		}
 
-		await dbRun(
-			db,
-			`DELETE FROM narrative_launches WHERE narrative_id = ? AND pinned = 0`,
-			[narrativeId],
-		);
 		const pinnedRows = await dbAll<{ launch_id: string }>(
 			db,
 			`SELECT launch_id FROM narrative_launches WHERE narrative_id = ? AND pinned = 1`,
 			[narrativeId],
 		);
 		const pinnedIds = new Set(pinnedRows.map((r) => r.launch_id));
-		for (const launch_id of p.launchIds) {
-			if (pinnedIds.has(launch_id)) continue;
-			await dbRun(
-				db,
-				`INSERT OR IGNORE INTO narrative_launches (narrative_id, launch_id, pinned)
-         VALUES (?, ?, 0)`,
-				[narrativeId, launch_id],
-			);
-		}
+		await setExclusiveUnpinnedLaunches(db, narrativeId, p.launchIds, pinnedIds);
 		const linkedLaunches = launches.filter(
 			(launch) => p.launchIds.includes(launch.id) || pinnedIds.has(launch.id),
 		);
@@ -722,16 +924,23 @@ export async function writeClustersFromSignals(
 }
 
 /**
- * Re-link the live shelf with the current matcher.
- * Does not touch updated_at, so a cleanup does not move stories between tabs.
+ * Re-link specific narratives with the current matcher.
+ * Does not touch updated_at. Keeps pinned links.
  */
-export async function rematchLiveNarratives(): Promise<number> {
+export async function rematchNarrativesByIds(
+	narrativeIds: string[],
+	opts?: { useGemini?: boolean },
+): Promise<number> {
+	const ids = [...new Set(narrativeIds.map((id) => id.trim()).filter(Boolean))];
+	if (!ids.length) return 0;
 	const { hydrateMatchContext } = await import("#/data/queries/match");
 	await hydrateMatchContext();
+	await cacheLaunchStoryVectors();
 	const launches = await listLaunchesForMatch();
 	const db = await getDb();
 	if (!db) return 0;
-	const cutoff = pulseActiveCutoffIso();
+
+	const marks = ids.map(() => "?").join(", ");
 	const narratives = await dbAll<{
 		id: string;
 		title: string;
@@ -740,13 +949,8 @@ export async function rematchLiveNarratives(): Promise<number> {
 	}>(
 		db,
 		`SELECT id, title, thesis, coin_hook FROM narratives
-     WHERE category != 'sports'
-       AND (
-         COALESCE(created_at, updated_at) >= ?
-         OR updated_at >= ?
-       )
-     LIMIT 40`,
-		[cutoff, cutoff],
+     WHERE id IN (${marks}) AND category != 'sports'`,
+		ids,
 	);
 	let linked = 0;
 	for (const n of narratives) {
@@ -769,17 +973,16 @@ export async function rematchLiveNarratives(): Promise<number> {
 			];
 			bodies = signals.map((s) => s.body);
 		}
-		const matched = matchLaunchesToNarrative(launches, {
-			title: n.title,
-			thesis: n.thesis,
-			coinHook: n.coin_hook,
-			entities,
-			bodies,
-		});
-		await dbRun(
-			db,
-			`DELETE FROM narrative_launches WHERE narrative_id = ? AND pinned = 0`,
-			[n.id],
+		const matched = await matchLaunchesToNarrativeSmart(
+			launches,
+			{
+				title: n.title,
+				thesis: n.thesis,
+				coinHook: n.coin_hook,
+				entities,
+				bodies,
+			},
+			opts?.useGemini !== undefined ? { useGemini: opts.useGemini } : undefined,
 		);
 		const pinnedRows = await dbAll<{ launch_id: string }>(
 			db,
@@ -787,15 +990,12 @@ export async function rematchLiveNarratives(): Promise<number> {
 			[n.id],
 		);
 		const pinnedIds = new Set(pinnedRows.map((r) => r.launch_id));
-		for (const m of matched) {
-			if (pinnedIds.has(m.launch.id)) continue;
-			await dbRun(
-				db,
-				`INSERT OR IGNORE INTO narrative_launches (narrative_id, launch_id, pinned)
-         VALUES (?, ?, 0)`,
-				[n.id, m.launch.id],
-			);
-		}
+		await setExclusiveUnpinnedLaunches(
+			db,
+			n.id,
+			matched.map((m) => m.launch.id),
+			pinnedIds,
+		);
 		const linkedLaunches = [
 			...matched.map((m) => m.launch),
 			...launches.filter((launch) => pinnedIds.has(launch.id)),
@@ -810,25 +1010,57 @@ export async function rematchLiveNarratives(): Promise<number> {
 	return linked;
 }
 
-export async function relinkLaunchesToNarratives(): Promise<number> {
-	const launches = await listLaunchesForMatch();
+/**
+ * Re-link the live shelf with the current matcher.
+ * Does not touch updated_at, so a cleanup does not move stories between tabs.
+ */
+export async function rematchLiveNarratives(): Promise<number> {
 	const db = await getDb();
-	let linked = 0;
+	if (!db) return 0;
+	const cutoff = pulseActiveCutoffIso();
+	const narratives = await dbAll<{ id: string }>(
+		db,
+		`SELECT id FROM narratives
+     WHERE category != 'sports'
+       AND (
+         COALESCE(created_at, updated_at) >= ?
+         OR updated_at >= ?
+       )
+     ORDER BY updated_at DESC
+     LIMIT 12`,
+		[cutoff, cutoff],
+	);
+	return rematchNarrativesByIds(narratives.map((row) => row.id));
+}
 
+/** Rematch live stories that currently link this launch (unpinned or pinned). */
+export async function rematchNarrativesForLaunch(
+	launchId: string,
+): Promise<number> {
+	const db = await getDb();
+	if (!db || !launchId.trim()) return 0;
+	const rows = await dbAll<{ narrative_id: string }>(
+		db,
+		`SELECT DISTINCT narrative_id FROM narrative_launches WHERE launch_id = ?`,
+		[launchId],
+	);
+	return rematchNarrativesByIds(rows.map((row) => row.narrative_id));
+}
+
+export async function relinkLaunchesToNarratives(): Promise<number> {
+	const db = await getDb();
 	if (!db) {
+		const launches = await listLaunchesForMatch();
+		let linked = 0;
 		const narratives = memoryListNarrativesLite();
 		for (const n of narratives) {
-			const matched = await matchLaunchesToNarrativeSmart(
-				launches,
-				{
-					title: n.title,
-					thesis: n.thesis,
-					coinHook: n.coin_hook,
-					entities: n.entities,
-					bodies: n.bodies,
-				},
-				{ useGemini: false },
-			);
+			const matched = await matchLaunchesToNarrativeSmart(launches, {
+				title: n.title,
+				thesis: n.thesis,
+				coinHook: n.coin_hook,
+				entities: n.entities,
+				bodies: n.bodies,
+			});
 			const ids = matched.map((m) => m.launch.id);
 			memorySetNarrativeLaunches(n.id, ids, { preservePinned: true });
 			const allLinked = memoryNarrativeLaunchIds(n.id);
@@ -859,121 +1091,5 @@ export async function relinkLaunchesToNarratives(): Promise<number> {
 		return linked;
 	}
 
-	const narratives = await dbAll<{
-		id: string;
-		slug: string;
-		title: string;
-		thesis: string;
-		coin_hook: string | null;
-		attention: number;
-		velocity: number;
-		stage: Narrative["stage"];
-	}>(
-		db,
-		`SELECT id, slug, title, thesis, coin_hook, attention, velocity, stage FROM narratives`,
-	);
-	if (!narratives.length) return 0;
-
-	for (const n of narratives) {
-		const nSignals = await dbAll<{ signal_id: string }>(
-			db,
-			`SELECT signal_id FROM narrative_signals WHERE narrative_id = ?`,
-			[n.id],
-		);
-		const signalIds = nSignals.map((x) => x.signal_id);
-		let entities: string[] = [];
-		let bodies: string[] = [];
-		if (signalIds.length) {
-			const signals = await dbAllInChunks<{ body: string; entities: string }>(
-				db,
-				(inSql) => `SELECT body, entities FROM signals WHERE id IN ${inSql}`,
-				signalIds,
-			);
-			entities = [
-				...new Set(signals.flatMap((s) => parseJsonArray(s.entities))),
-			];
-			bodies = signals.map((s) => s.body);
-		}
-
-		const matched = await matchLaunchesToNarrativeSmart(
-			launches,
-			{
-				title: n.title,
-				thesis: n.thesis,
-				coinHook: n.coin_hook,
-				entities,
-				bodies,
-			},
-			{ useGemini: false },
-		);
-
-		await dbRun(
-			db,
-			`DELETE FROM narrative_launches WHERE narrative_id = ? AND pinned = 0`,
-			[n.id],
-		);
-		const pinnedRows = await dbAll<{ launch_id: string }>(
-			db,
-			`SELECT launch_id FROM narrative_launches WHERE narrative_id = ? AND pinned = 1`,
-			[n.id],
-		);
-		const pinnedIds = new Set(pinnedRows.map((r) => r.launch_id));
-
-		for (const m of matched) {
-			if (pinnedIds.has(m.launch.id)) continue;
-			await dbRun(
-				db,
-				`INSERT OR IGNORE INTO narrative_launches (narrative_id, launch_id, pinned)
-         VALUES (?, ?, 0)`,
-				[n.id, m.launch.id],
-			);
-		}
-		const statusLaunches = [
-			...matched.map((m) => m.launch),
-			...launches.filter((launch) => pinnedIds.has(launch.id)),
-		];
-		await attachNamedStatusPosts(
-			n.id,
-			{ title: n.title, coinHook: n.coin_hook, entities },
-			statusLaunches,
-		);
-		if (matched.length || pinnedIds.size) linked += 1;
-
-		const linkedForScore = [
-			...matched.map((m) => m.launch),
-			...launches.filter((l) => pinnedIds.has(l.id)),
-		];
-		const seen = new Set<string>();
-		const uniqueLinked = linkedForScore.filter((l) => {
-			if (seen.has(l.id)) return false;
-			seen.add(l.id);
-			return true;
-		});
-
-		const scored = scoreNarrative(
-			{
-				slug: n.slug,
-				title: n.title,
-				thesis: n.thesis,
-				category: "social",
-				stage: n.stage,
-				attention: n.attention,
-				velocity: n.velocity,
-				signalIds: [],
-				entities,
-				loreScore: 50,
-				loreType: "other",
-				coinHook: n.coin_hook ?? null,
-				loreReasons: [],
-			},
-			uniqueLinked,
-		);
-		await dbRun(
-			db,
-			`UPDATE narratives SET gap = ?, updated_at = ? WHERE id = ?`,
-			[scored.gap, nowIso(), n.id],
-		);
-	}
-
-	return linked;
+	return rematchLiveNarratives();
 }

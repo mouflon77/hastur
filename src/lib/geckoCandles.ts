@@ -8,10 +8,17 @@ export type GeckoSeries = {
   mcapUsd: number | null
   /** Fully diluted value. Null when Gecko has not published one. */
   fdvUsd: number | null
+  /** Highest candle price in the returned window. */
+  athPriceUsd: number | null
 }
 
 const CANDLE_MS = 5 * 60_000
-const EMPTY_SERIES: GeckoSeries = { candles: [], mcapUsd: null, fdvUsd: null }
+const EMPTY_SERIES: GeckoSeries = {
+  candles: [],
+  mcapUsd: null,
+  fdvUsd: null,
+  athPriceUsd: null,
+}
 
 /**
  * 5-minute high/low from GeckoTerminal.
@@ -36,15 +43,26 @@ export async function fetchGeckoCandles(mint: string): Promise<GeckoSeries> {
     headers: { Accept: 'application/json' },
     signal: AbortSignal.timeout(12000),
   })
-  if (!res.ok) return { candles: [], mcapUsd, fdvUsd }
+  if (!res.ok) return { candles: [], mcapUsd, fdvUsd, athPriceUsd: null }
   const json = (await res.json()) as {
     data?: { attributes?: { ohlcv_list?: number[][] } }
   }
-  return {
-    candles: candlesToSamples(json.data?.attributes?.ohlcv_list ?? []),
-    mcapUsd,
-    fdvUsd,
+  const list = json.data?.attributes?.ohlcv_list ?? []
+  const candles = candlesToSamples(list)
+  let athPriceUsd: number | null = null
+  for (const row of list) {
+    const high = Number(row[2])
+    if (Number.isFinite(high) && high > 0) {
+      athPriceUsd = athPriceUsd == null ? high : Math.max(athPriceUsd, high)
+    }
   }
+  for (const candle of candles) {
+    athPriceUsd =
+      athPriceUsd == null
+        ? candle.price_usd
+        : Math.max(athPriceUsd, candle.price_usd)
+  }
+  return { candles, mcapUsd, fdvUsd, athPriceUsd }
 }
 
 type PoolPick = { address: string; mcapUsd: number | null; fdvUsd: number | null }

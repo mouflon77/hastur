@@ -482,6 +482,8 @@ export function memoryUpsertLaunches(raw: RawLaunch[]): Launch[] {
 				final_mcap_usd: null,
 				total_supply: null,
 				final_fdv_usd: null,
+				ath_fdv_usd: null,
+				ath_fdv_at: null,
 			};
 			store.launches.push(row);
 			out.push(row);
@@ -532,6 +534,8 @@ export function memoryUpsertNarratives(
 				s_fringe: null,
 				v_abn: null,
 				r0: null,
+				r0_peak: null,
+				r0_peak_at: null,
 				sentiment_band: null,
 				bridge: false,
 				lore_score: r.lore_score ?? 0,
@@ -897,6 +901,8 @@ export function memoryApplySentiment(
 			| "s_fringe"
 			| "v_abn"
 			| "r0"
+			| "r0_peak"
+			| "r0_peak_at"
 			| "sentiment_band"
 			| "bridge"
 			| "stage"
@@ -906,6 +912,14 @@ export function memoryApplySentiment(
 	const row = store.narratives.find((n) => n.id === narrativeId);
 	if (!row) return;
 	Object.assign(row, patch);
+	if (
+		patch.r0 != null &&
+		Number.isFinite(patch.r0) &&
+		(row.r0_peak == null || patch.r0 >= row.r0_peak)
+	) {
+		row.r0_peak = patch.r0;
+		row.r0_peak_at = new Date().toISOString();
+	}
 }
 
 export function memoryPatchNarrativeScores(
@@ -1713,6 +1727,8 @@ export function memoryTokenAnalyticsRows(cutoff: string | null): {
 		lifecycle_stage: string;
 		launched_at: string;
 		dust_at: string | null;
+		ath_fdv_usd: number | null;
+		ath_fdv_at: string | null;
 	}>;
 	links: Array<{
 		launch_id: string;
@@ -1720,6 +1736,11 @@ export function memoryTokenAnalyticsRows(cutoff: string | null): {
 		source: string | null;
 		source_id: string | null;
 		url: string | null;
+	}>;
+	athPeaks: Array<{
+		launched_at: string;
+		ath_fdv_at: string;
+		ath_fdv_usd: number;
 	}>;
 } {
 	const linkedIds = new Set(
@@ -1736,6 +1757,22 @@ export function memoryTokenAnalyticsRows(cutoff: string | null): {
 			lifecycle_stage: launch.lifecycle_stage,
 			launched_at: launch.launched_at,
 			dust_at: launch.dust_at,
+			ath_fdv_usd: launch.ath_fdv_usd,
+			ath_fdv_at: launch.ath_fdv_at,
+		}));
+	const athPeaks = store.launches
+		.filter(
+			(launch) =>
+				linkedIds.has(launch.id) &&
+				launch.ath_fdv_at != null &&
+				launch.ath_fdv_usd != null &&
+				launch.ath_fdv_usd > 0 &&
+				(!cutoff || launch.ath_fdv_at >= cutoff),
+		)
+		.map((launch) => ({
+			launched_at: launch.launched_at,
+			ath_fdv_at: launch.ath_fdv_at!,
+			ath_fdv_usd: launch.ath_fdv_usd!,
 		}));
 	const ids = new Set(launches.map((launch) => launch.id));
 	const links: Array<{
@@ -1776,7 +1813,7 @@ export function memoryTokenAnalyticsRows(cutoff: string | null): {
 			});
 		}
 	}
-	return { launches, links };
+	return { launches, links, athPeaks };
 }
 
 export function memoryRecordRssProbe(

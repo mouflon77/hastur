@@ -11,20 +11,13 @@ import {
   memoryAddMatchExample,
   memoryDeleteMatchExample,
   memoryGetMatchBrain,
-  memoryListLaunches,
   memoryUpdateMatchBrain,
 } from '#/data/memory'
 import { listMatchRules } from '#/data/queries/matchRules'
-import { mapLaunch, mapMatchExample } from '#/data/rows'
+import { mapMatchExample } from '#/data/rows'
 import type { MatchBrain, MatchExample, MatchExampleLabel } from '#/data/types'
 import { DEFAULT_MATCH_PROMPT } from '#/modules/index/matchBrief'
-import {
-  contextFromBrain,
-  matchLaunchesToNarrativeSmart,
-  setMatchContext,
-  type NarrativeMatchInput,
-} from '#/modules/index/match'
-import { isDemoLaunch } from '#/modules/index/demoLaunch'
+import { contextFromBrain, setMatchContext } from '#/modules/index/match'
 
 export async function getMatchBrain(): Promise<MatchBrain> {
   const db = await getDb()
@@ -146,6 +139,14 @@ export async function addMatchExample(input: {
       row.created_at,
     ],
   )
+  if (row.lore_text.length >= 8) {
+    try {
+      const { cacheSummaryVectors } = await import('#/modules/index/narrativeRank')
+      await cacheSummaryVectors([row.lore_text])
+    } catch {
+      /* optional embed warm */
+    }
+  }
   setMatchContext(contextFromBrain(await getMatchBrain()))
   return row
 }
@@ -165,135 +166,6 @@ export async function hydrateMatchContext(): Promise<MatchBrain> {
   const brain = await getMatchBrain()
   setMatchContext(contextFromBrain(brain))
   return brain
-}
-
-export type MatchProbeResult = {
-  narrativeId: string
-  narrativeTitle: string
-  matches: Array<{
-    launchId: string
-    symbol: string
-    name: string
-    venue: string
-    address: string
-    score: number
-    reasons: string[]
-  }>
-}
-
-export async function probeMatch(input: {
-  narrativeId?: string
-  loreText?: string
-  coinHook?: string
-}): Promise<MatchProbeResult> {
-  await hydrateMatchContext()
-  const brain = await getMatchBrain()
-
-  let narrativeTitle = 'Custom lore'
-  let matchInput: NarrativeMatchInput
-
-  if (input.narrativeId) {
-    const { getPulseBoard } = await import('#/data/queries/pulse')
-    const pulse = await getPulseBoard()
-    const n = pulse.find((x) => x.id === input.narrativeId)
-    if (!n) throw new Error('Narrative not found')
-    narrativeTitle = n.title
-    matchInput = {
-      title: n.title,
-      thesis: n.thesis,
-      coinHook: n.coin_hook,
-      entities: [],
-      bodies: [n.thesis],
-    }
-  } else {
-    const text = (input.loreText ?? '').trim()
-    if (!text) throw new Error('Provide lore text or a narrative')
-    narrativeTitle = text.slice(0, 72)
-    matchInput = {
-      title: text,
-      thesis: text,
-      coinHook: input.coinHook ?? null,
-      entities: [],
-      bodies: [text],
-    }
-  }
-
-  const db = await getDb()
-  const launches = db
-    ? (
-        await dbAll(
-          db,
-          `SELECT * FROM launches ORDER BY launched_at DESC LIMIT 80`,
-        )
-      ).map(mapLaunch)
-    : memoryListLaunches()
-
-  const real = launches.filter((l) => !isDemoLaunch(l))
-  const matches = await matchLaunchesToNarrativeSmart(real, matchInput, {
-    minScore: 1,
-    limit: 12,
-    ctx: contextFromBrain(brain),
-  })
-
-  return {
-    narrativeId: input.narrativeId ?? 'custom',
-    narrativeTitle,
-    matches: matches.map((m) => ({
-      launchId: m.launch.id,
-      symbol: m.launch.symbol,
-      name: m.launch.name,
-      venue: m.launch.venue,
-      address: m.launch.address,
-      score: m.score,
-      reasons: m.reasons,
-    })),
-  }
-}
-
-export async function listMatchLabOptions(): Promise<{
-  narratives: Array<{ id: string; title: string; coin_hook: string | null }>
-  coins: Array<{
-    id: string
-    symbol: string
-    name: string
-    venue: string
-    address: string
-  }>
-}> {
-  const { getPulseBoard } = await import('#/data/queries/pulse')
-  const pulse = await getPulseBoard()
-
-  const db = await getDb()
-  const launches = db
-    ? (
-        await dbAll(
-          db,
-          `SELECT id, symbol, name, venue, address FROM launches
-           ORDER BY launched_at DESC LIMIT 120`,
-        )
-      ).map((r) => ({
-        id: String(r.id),
-        symbol: String(r.symbol),
-        name: String(r.name),
-        venue: String(r.venue),
-        address: String(r.address),
-      }))
-    : memoryListLaunches().map((l) => ({
-        id: l.id,
-        symbol: l.symbol,
-        name: l.name,
-        venue: l.venue,
-        address: l.address,
-      }))
-
-  return {
-    narratives: pulse.slice(0, 40).map((n) => ({
-      id: n.id,
-      title: n.title,
-      coin_hook: n.coin_hook ?? null,
-    })),
-    coins: launches.filter((l) => !isDemoLaunch(l)),
-  }
 }
 
 export type TeachCoinInput = {
@@ -394,4 +266,366 @@ export async function saveTeachBatch(input: {
   }
 
   return getMatchBrain()
+}
+
+export type MemecoinNarrativeSummary = {
+  id: string
+  title: string
+  thesis: string
+  coin_hook: string | null
+  r0: number | null
+  v_abn: number | null
+  s_conv: number | null
+  stage: string
+  sentiment_band: string | null
+  memeFitLabel: string | null
+  memeFitKind: 'low' | 'high' | 'neutral'
+  pinned?: boolean
+  matchScore?: number
+}
+
+export type MemecoinAnalysisResult = {
+  launch: {
+    id: string
+    symbol: string
+    name: string
+    address: string
+    venue: string
+    chain: string
+    launched_at: string
+    lifecycle_stage: string
+    fdv_usd: number | null
+    ath_fdv_usd: number | null
+    description: string | null
+    storyText: string | null
+    storyFrom: 'status' | 'profile' | null
+    socialUrl: string | null
+  }
+  attachedNarratives: MemecoinNarrativeSummary[]
+  candidateNarratives: MemecoinNarrativeSummary[]
+  analysis: {
+    archetype: string
+    memeFitScore: number
+    verdict: string
+    strengths: string[]
+    weaknesses: string[]
+    narrativeConnection: string
+    suggestedPhrase: string
+    suggestedRationale: string
+  }
+}
+
+export async function analyzeMemecoin(
+  queryOrLaunchId: string,
+): Promise<MemecoinAnalysisResult> {
+  const q = queryOrLaunchId.trim()
+  if (!q) throw new Error('Drop a coin or paste a CA / $TICKER')
+
+  const { mapLaunch, mapNarrative } = await import('#/data/rows')
+  const { resolveForPin } = await import('#/data/queries/resolveLaunch')
+  const { fillLaunchStories } = await import('#/modules/chain/tokenLore')
+  const { cleanCoinStoryText } = await import('#/modules/index/narrativeRank')
+  const { linkedStatus, scoreLaunchAgainstNarrative } = await import(
+    '#/modules/index/match'
+  )
+  const { evaluateMemeFit } = await import('#/modules/index/lore')
+  const { geminiAnalyzeMemecoin, getGeminiKey } = await import(
+    '#/modules/index/gemini'
+  )
+  const { toJson } = await import('#/data/db')
+
+  const db = await getDb()
+  let launchRow: Record<string, unknown> | null = null
+
+  if (db) {
+    // 1. Check if input is an existing launch ID or exact address
+    launchRow = await dbFirst<Record<string, unknown>>(
+      db,
+      `SELECT * FROM launches WHERE id = ? OR lower(address) = lower(?) LIMIT 1`,
+      [q, q],
+    )
+  }
+
+  if (!launchRow) {
+    const resolved = await resolveForPin(q)
+    const picked =
+      resolved.candidates.find(
+        (c) => c.chain === 'solana' || c.venue === 'pumpfun',
+      ) ?? resolved.candidates[0]
+    if (picked && db) {
+      launchRow = await dbFirst<Record<string, unknown>>(
+        db,
+        `SELECT * FROM launches WHERE id = ? LIMIT 1`,
+        [picked.id],
+      )
+    }
+    if (!launchRow && db) {
+      // Fallback search by name or symbol
+      const cleanSym = q.replace(/^\$/, '')
+      launchRow = await dbFirst<Record<string, unknown>>(
+        db,
+        `SELECT * FROM launches
+         WHERE symbol = ? COLLATE NOCASE OR name LIKE ?
+         ORDER BY COALESCE(ath_fdv_usd, final_fdv_usd, 0) DESC, launched_at DESC
+         LIMIT 1`,
+        [cleanSym, `%${cleanSym}%`],
+      )
+    }
+  }
+
+  if (!launchRow) {
+    throw new Error(
+      `Could not find or import a token for "${q}". Paste a full Solana/0x CA or an indexed $TICKER.`,
+    )
+  }
+
+  let launch = mapLaunch(launchRow)
+
+  // If launch has no story yet, attempt a live story fetch from DexScreener + fxtwitter
+  if (!launch.description && (!launch.socials || launch.socials.length === 0)) {
+    try {
+      const filled = await fillLaunchStories([{ address: launch.address }])
+      const story = filled.get(launch.address.toLowerCase())
+      if (story && (story.description || story.socials.length > 0)) {
+        launch = {
+          ...launch,
+          description: story.description,
+          socials: story.socials,
+        }
+        if (db) {
+          await dbRun(
+            db,
+            `UPDATE launches SET description = ?, socials = ? WHERE id = ?`,
+            [story.description, toJson(story.socials), launch.id],
+          )
+        }
+      }
+    } catch {
+      /* ignore live fetch errors */
+    }
+  }
+
+  const status = linkedStatus(launch)
+  const storyText =
+    cleanCoinStoryText(launch) ||
+    status?.text ||
+    launch.description?.trim() ||
+    null
+  const storyFrom: 'status' | 'profile' | null = status
+    ? 'status'
+    : launch.description
+      ? 'profile'
+      : null
+  const socialUrl =
+    status?.url ??
+    launch.socials?.find((s) => s.url.startsWith('http'))?.url ??
+    null
+
+  const attachedNarratives: MemecoinNarrativeSummary[] = []
+  const candidateNarratives: MemecoinNarrativeSummary[] = []
+
+  if (db) {
+    const attachedRows = await dbAll<Record<string, unknown>>(
+      db,
+      `SELECT n.*, nl.pinned
+       FROM narrative_launches nl
+       JOIN narratives n ON n.id = nl.narrative_id
+       WHERE nl.launch_id = ?
+       ORDER BY nl.pinned DESC, COALESCE(n.r0, 0) DESC`,
+      [launch.id],
+    )
+    for (const r of attachedRows) {
+      const n = mapNarrative(r)
+      const fit = evaluateMemeFit({
+        title: n.title,
+        body: n.thesis,
+        loreType: n.lore_type,
+        coinHook: n.coin_hook,
+      })
+      attachedNarratives.push({
+        id: n.id,
+        title: n.title,
+        thesis: n.thesis,
+        coin_hook: n.coin_hook ?? null,
+        r0: n.r0,
+        v_abn: n.v_abn,
+        s_conv: n.s_conv,
+        stage: n.stage,
+        sentiment_band: n.sentiment_band,
+        memeFitLabel: fit.label,
+        memeFitKind: fit.kind,
+        pinned: Boolean(r.pinned),
+      })
+    }
+
+    const recentNarratives = (
+      await dbAll<Record<string, unknown>>(
+        db,
+        `SELECT * FROM narratives
+         WHERE category != 'sports'
+         ORDER BY updated_at DESC
+         LIMIT 150`,
+      )
+    ).map(mapNarrative)
+
+    const attachedIds = new Set(attachedNarratives.map((a) => a.id))
+    const ctx = contextFromBrain(await getMatchBrain())
+
+    const scoredCandidates: Array<{
+      n: ReturnType<typeof mapNarrative>
+      score: number
+    }> = []
+    for (const n of recentNarratives) {
+      if (attachedIds.has(n.id)) continue
+      const m = scoreLaunchAgainstNarrative(
+        launch,
+        {
+          title: n.title,
+          thesis: n.thesis,
+          coinHook: n.coin_hook,
+          bodies: [n.thesis],
+        },
+        ctx,
+        storyText ? 0.72 : undefined,
+      )
+      if (m.score >= 14) {
+        scoredCandidates.push({ n, score: m.score })
+      }
+    }
+    scoredCandidates.sort(
+      (a, b) => b.score - a.score || (b.n.r0 ?? 0) - (a.n.r0 ?? 0),
+    )
+    for (const item of scoredCandidates.slice(0, 4)) {
+      const fit = evaluateMemeFit({
+        title: item.n.title,
+        body: item.n.thesis,
+        loreType: item.n.lore_type,
+        coinHook: item.n.coin_hook,
+      })
+      candidateNarratives.push({
+        id: item.n.id,
+        title: item.n.title,
+        thesis: item.n.thesis,
+        coin_hook: item.n.coin_hook ?? null,
+        r0: item.n.r0,
+        v_abn: item.n.v_abn,
+        s_conv: item.n.s_conv,
+        stage: item.n.stage,
+        sentiment_band: item.n.sentiment_band,
+        memeFitLabel: fit.label,
+        memeFitKind: fit.kind,
+        matchScore: item.score,
+      })
+    }
+  }
+
+  const fitHeuristic = evaluateMemeFit({
+    title: `${launch.name} $${launch.symbol}`,
+    body: storyText ?? '',
+    coinHook: `$${launch.symbol}`,
+  })
+
+  let analysis: MemecoinAnalysisResult['analysis'] = {
+    archetype:
+      fitHeuristic.id === 'animal_mascot'
+        ? 'Named Animal / Mascot'
+        : fitHeuristic.id === 'absurd_viral'
+          ? 'Viral News Stunt'
+          : storyText
+            ? 'Story-Backed Trench Mint'
+            : 'Undescribed Ticker Shell',
+    memeFitScore: storyText
+      ? fitHeuristic.kind === 'high'
+        ? 86
+        : fitHeuristic.kind === 'low'
+          ? 35
+          : 72
+      : 40,
+    verdict: storyText
+      ? `$${launch.symbol} (${launch.name}) carries an explicit X/token story ("${storyText.slice(0, 120)}…") that gives trenchers a concrete hook.`
+      : `$${launch.symbol} (${launch.name}) has no indexed X status or story description yet — relies purely on ticker/name recognition.`,
+    strengths: [
+      launch.symbol.length <= 6
+        ? `Punchy ticker ($${launch.symbol})`
+        : `Distinctive token name (${launch.name})`,
+      ...(storyText
+        ? [`Has ${storyFrom === 'status' ? 'linked X post' : 'profile story'} lore`]
+        : []),
+      ...(launch.ath_fdv_usd && launch.ath_fdv_usd >= 100_000
+        ? [`Proven trench traction (ATH FDV $${Math.round(launch.ath_fdv_usd).toLocaleString()})`]
+        : []),
+    ],
+    weaknesses: [
+      ...(!storyText ? ['Missing X status / description story text'] : []),
+      ...(attachedNarratives.length === 0
+        ? ['No narrative currently attached on the board']
+        : []),
+    ],
+    narrativeConnection: attachedNarratives[0]
+      ? `Attached to "${attachedNarratives[0].title}" (R₀ ${attachedNarratives[0].r0?.toFixed(2) ?? '—'}, ${attachedNarratives[0].stage}).`
+      : candidateNarratives[0]
+        ? `Not linked yet, but closest board narrative is "${candidateNarratives[0].title}".`
+        : 'No matching narrative is on the board yet — this coin is driven by X-native lore not yet echoed in RSS/YouTube feeds.',
+    suggestedPhrase:
+      attachedNarratives[0]?.title.slice(0, 80) ||
+      candidateNarratives[0]?.title.slice(0, 80) ||
+      (storyText ? storyText.slice(0, 80) : launch.name),
+    suggestedRationale: `Bind $${launch.symbol} (${launch.name}) when lore covers ${
+      attachedNarratives[0]?.title.slice(0, 60) ||
+      (storyText ? storyText.slice(0, 60) : launch.name)
+    }.`,
+  }
+
+  if (getGeminiKey()) {
+    try {
+      analysis = await geminiAnalyzeMemecoin({
+        symbol: launch.symbol,
+        name: launch.name,
+        address: launch.address,
+        venue: launch.venue,
+        chain: launch.chain,
+        storyText,
+        fdvUsd: launch.final_fdv_usd ?? launch.final_mcap_usd,
+        athFdvUsd: launch.ath_fdv_usd,
+        attachedNarratives: attachedNarratives.map((n) => ({
+          id: n.id,
+          title: n.title,
+          thesis: n.thesis,
+          r0: n.r0,
+          stage: n.stage,
+        })),
+        candidateNarratives: candidateNarratives.map((n) => ({
+          id: n.id,
+          title: n.title,
+          thesis: n.thesis,
+          r0: n.r0,
+          score: n.matchScore ?? 0,
+        })),
+      })
+    } catch (err) {
+      console.error('[match] geminiAnalyzeMemecoin fallback', err)
+    }
+  }
+
+  return {
+    launch: {
+      id: launch.id,
+      symbol: launch.symbol,
+      name: launch.name,
+      address: launch.address,
+      venue: launch.venue,
+      chain: launch.chain,
+      launched_at: launch.launched_at,
+      lifecycle_stage: launch.lifecycle_stage,
+      fdv_usd: launch.final_fdv_usd ?? launch.final_mcap_usd,
+      ath_fdv_usd: launch.ath_fdv_usd,
+      description: launch.description,
+      storyText,
+      storyFrom,
+      socialUrl,
+    },
+    attachedNarratives,
+    candidateNarratives,
+    analysis,
+  }
 }

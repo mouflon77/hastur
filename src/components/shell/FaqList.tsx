@@ -172,25 +172,98 @@ const ITEMS: Array<{ id: string; title: ReactNode; body: ReactNode }> = [
         <p>
           <RNought /> is the reproduction number for the story. The 0 sits
           below the R, the same subscript epidemiologists use. It is the number
-          that places the story in a column. Under 1, the story is contained
-          and stays in Early. From 1 to 2, it is simmering and moves to
-          Forming. Above 2, it is an Outbreak.
+          that places the story in a column: under 1 stays in <strong>Early</strong>,
+          from 1 to 2 moves to <strong>Forming</strong>, and above 2 enters{' '}
+          <strong>Outbreak</strong>.
         </p>
         <R0Diagram />
         <p>
-          <RNought /> is beta divided by gamma. Beta is how fast new posts pick
-          the story up, scaled by Velocity. Gamma is how fast attention fades.
-          When we can see a peak in engagement pace, gamma comes from how many
-          hours that pace takes to fall by half. Until then, the first look
-          assumes a 6 hour fade, and beta comes from how many related posts
-          exist, times Velocity, with a boost when social posts and news posts
-          bridge in the last hour. More news outlets on that crossing, and a
-          higher impression total, raise the boost.
+          Mathematically, hastur computes{' '}
+          <span className="font-mono text-foreground">
+            R₀ = (β × BridgeMultiplier × MemeFitMultiplier) / γ
+          </span>
+          :
         </p>
+        <ul className="list-disc space-y-1.5 pl-5">
+          <li>
+            <strong>Spread rate (β)</strong>: How fast independent posts pick up
+            the same story, multiplied by <strong>Velocity</strong> (capped at 8×
+            inside β). In the first-look pass, β scales with the story&apos;s{' '}
+            <em>echo count</em> — how many distinct posts across the recent
+            corpus share the same specific entities or story words. Once a story
+            builds multi-hour engagement history, β blends new post arrivals with
+            ongoing cross-outlet echo.
+          </li>
+          <li>
+            <strong>Source-normalized Velocity</strong>: Each platform has its
+            own engagement scale (YouTube trending videos carry thousands of
+            views/likes, X posts carry tens or hundreds of likes/retweets, while
+            RSS news headlines carry feed-rank weights). Velocity compares each
+            post against the median baseline of <em>its own platform</em> so raw
+            YouTube chart views do not artificially inflate β.
+          </li>
+          <li>
+            <strong>Decay rate (γ = ln(2) / halfLife)</strong>: How fast
+            attention fades. Until a post&apos;s engagement pace peaks and drops
+            by half, hastur uses a 6-hour prior half-life (
+            <span className="font-mono text-foreground">γ ≈ 0.1155</span>). When
+            engagement keeps accelerating without decaying, half-life stretches
+            and <RNought /> climbs.
+          </li>
+          <li>
+            <strong>Why a big single-outlet headline starts in Early</strong>:
+            A breaking article from a single RSS feed starts with a seed{' '}
+            <RNought /> below 1.0 because one article alone is not yet a
+            multi-post cascade. As soon as additional news outlets, Reddit
+            threads, or X posts echo the same subject — or cross the social↔news{' '}
+            <strong>Bridge</strong> — echo and the Bridge multiplier push{' '}
+            <RNought /> past 1.0 (Forming) and 2.0 (Outbreak).
+          </li>
+        </ul>
         <p>
           Follow <RNought /> on the card. When it crosses 1 or 2, the story
           changes column on Pulse.
         </p>
+      </>
+    ),
+  },
+  {
+    id: 'memefit',
+    title:
+      'Why do some stories show a Meme Fit tag, and what makes a good memecoin narrative?',
+    body: (
+      <>
+        <p>
+          High view counts alone do not make a good memecoin. Music videos,
+          movie trailers, sponsored giveaway tweets, and generic &ldquo;How
+          To&rdquo; explainers often rack up large raw engagement numbers on
+          YouTube or X, but trenchers rarely tokenize them.
+        </p>
+        <p>
+          hastur evaluates every narrative for <strong>Meme Fit</strong> and
+          displays a badge when a story stands out as particularly strong or
+          weak memecoin lore:
+        </p>
+        <ul className="list-disc space-y-1.5 pl-5">
+          <li>
+            <strong>High Meme Fit (Mascot / Animal, Viral Stunt, Ticker Hook)</strong>
+            : Stories with a named animal or zoo creature (e.g. a baby hippo,
+            dibbler, or turtle), an absurd real-world stunt or caught-in-4k
+            incident, or a punchy <span className="font-mono">$TICKER</span> /
+            quoted phrase that gives traders an instant visual identity.
+          </li>
+          <li>
+            <strong>
+              Low Meme Fit (Music / Trailer, Promo / Shill, How-To / Edu,
+              Corporate / Macro)
+            </strong>
+            : Auto-generated YouTube music topic uploads, official trailers,
+            sponsored engagement-farm posts, educational listicles, and dry
+            corporate earnings news. These are tagged on the card and receive a{' '}
+            <strong>β demotion penalty</strong> so they stay in Early instead of
+            crowding Forming or Outbreak.
+          </li>
+        </ul>
       </>
     ),
   },
