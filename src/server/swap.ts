@@ -140,6 +140,58 @@ export const getWalletConnectConfigFn = createServerFn({
 	};
 });
 
+const broadcastSchema = z.object({
+	signedTxBase64: z.string().min(32).max(12_000),
+});
+
+/** Submit a wallet-signed swap via Alchemy — browser public RPC returns 403. */
+export const broadcastSignedTxFn = createServerFn({ method: "POST" })
+	.validator((data: unknown) => broadcastSchema.parse(data))
+	.handler(async ({ data }) => {
+		const { requireSignedInSession } = await import("#/server/auth.server");
+		await requireSignedInSession();
+		const { solanaRpcUrl } = await import("#/modules/chain/client");
+		const rpc = await solanaRpcUrl();
+		if (!rpc) {
+			return {
+				ok: false as const,
+				error: "Solana RPC not configured (ALCHEMY_API_KEY)",
+			};
+		}
+		const res = await fetch(rpc, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({
+				jsonrpc: "2.0",
+				id: 1,
+				method: "sendTransaction",
+				params: [
+					data.signedTxBase64,
+					{
+						encoding: "base64",
+						skipPreflight: false,
+						preflightCommitment: "confirmed",
+						maxRetries: 3,
+					},
+				],
+			}),
+		});
+		const json = (await res.json()) as {
+			result?: string;
+			error?: { message?: string; code?: number; data?: unknown };
+		};
+		if (!res.ok || json.error || !json.result) {
+			const msg =
+				json.error?.message ||
+				`RPC ${res.status}` +
+					(json.error?.data != null
+						? `: ${JSON.stringify(json.error.data)}`
+						: "");
+			return { ok: false as const, error: msg || "Broadcast failed" };
+		}
+		return { ok: true as const, signature: json.result };
+	});
+
 const holdingsSchema = z.object({
 	owner: z.string().min(32).max(64),
 });

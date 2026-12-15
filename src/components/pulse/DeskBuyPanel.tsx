@@ -3,10 +3,7 @@ import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { useWalletModal } from "@solana/wallet-adapter-react-ui";
 import { useServerFn } from "@tanstack/react-start";
 import {
-	Transaction,
-	VersionedTransaction,
-} from "@solana/web3.js";
-import {
+	broadcastSignedTxFn,
 	buildDeskBuyFn,
 	buildDeskSellFn,
 	getWalletConnectConfigFn,
@@ -16,6 +13,7 @@ import type {
 	JupiterBuildError,
 	JupiterBuildResult,
 } from "#/modules/swap/jupiter";
+import { signAndSendBuiltSwap } from "#/modules/swap/sendBuiltSwap";
 import {
 	BUY_DISCLAIMER_SHORT,
 	BUY_ELIGIBILITY_SUMMARY,
@@ -28,27 +26,6 @@ import {
 } from "#/lib/deskTradeTerms";
 import { CreateWalletLink, WalletConnectButton } from "#/components/wallet/WalletConnectButton";
 import { cn } from "#/lib/cn";
-
-async function sendBuiltTx(
-	swapTransaction: string,
-	sendTransaction: ReturnType<typeof useWallet>["sendTransaction"],
-	connection: ReturnType<typeof useConnection>["connection"],
-): Promise<string> {
-	const raw = Uint8Array.from(
-		atob(swapTransaction),
-		(c) => c.charCodeAt(0),
-	);
-	try {
-		const vtx = VersionedTransaction.deserialize(raw);
-		return await sendTransaction(vtx, connection, {
-			skipPreflight: false,
-			preflightCommitment: "confirmed",
-		});
-	} catch {
-		const tx = Transaction.from(raw);
-		return await sendTransaction(tx, connection);
-	}
-}
 
 function TradeTermsGate({
 	accepted,
@@ -149,12 +126,14 @@ export function DeskBuyPanel({
 	compact?: boolean;
 	sellBalance?: { amount: string; decimals: number; uiAmount: number };
 }) {
-	const { publicKey, connected, sendTransaction } = useWallet();
+	const { publicKey, connected, sendTransaction, signTransaction } =
+		useWallet();
 	const { connection } = useConnection();
 	const { setVisible } = useWalletModal();
 	const buildBuy = useServerFn(buildDeskBuyFn);
 	const buildSell = useServerFn(buildDeskSellFn);
 	const recordTrade = useServerFn(recordDeskTradeFn);
+	const broadcastTx = useServerFn(broadcastSignedTxFn);
 	const loadFee = useServerFn(getWalletConnectConfigFn);
 	const [open, setOpen] = useState(false);
 	const [side, setSide] = useState<"buy" | "sell">(
@@ -255,11 +234,21 @@ export function DeskBuyPanel({
 					);
 					return;
 				}
-				const sig = await sendBuiltTx(
-					result.swapTransaction,
-					sendTransaction,
+				const sig = await signAndSendBuiltSwap({
+					swapTransaction: result.swapTransaction,
 					connection,
-				);
+					signTransaction: signTransaction ?? undefined,
+					sendTransaction,
+					broadcastSignedTxBase64: async (signedTxBase64) => {
+						const out = await broadcastTx({
+							data: { signedTxBase64 },
+						});
+						if (!out.ok) {
+							throw new Error(out.error || "Broadcast failed");
+						}
+						return out.signature;
+					},
+				});
 				try {
 					const tokenQtyAtomic =
 						side === "buy"

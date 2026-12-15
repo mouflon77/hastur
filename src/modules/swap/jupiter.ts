@@ -198,16 +198,181 @@ function assertPubkey(value: string): string | null {
 	}
 }
 
-function assembleSwapTransaction(
+function compileSwapTx(
+	payer: PublicKey,
+	recentBlockhash: string,
+	alts: AddressLookupTableAccount[],
+	cuLimit: number,
+	cuPriceIxs: TransactionInstruction[],
+	instructions: TransactionInstruction[],
+): VersionedTransaction {
+	const message = new TransactionMessage({
+		payerKey: payer,
+		recentBlockhash,
+		instructions: [
+			ComputeBudgetProgram.setComputeUnitLimit({ units: cuLimit }),
+			...cuPriceIxs,
+			...instructions,
+		],
+	}).compileToV0Message(alts);
+	return new VersionedTransaction(message);
+}
+
+function isBlockhashError(err: unknown): boolean {
+	const s =
+		typeof err === "string"
+			? err
+			: err && typeof err === "object"
+				? JSON.stringify(err)
+				: String(err);
+	return /blockhash/i.test(s);
+}
+
+/** e.g. "Transfer: insufficient lamports 113479644, need 500000000" */
+function formatInsufficientLamports(
+	logs: string[] | null | undefined,
+): string | null {
+	const blob = (logs ?? []).join("\n");
+	const m = blob.match(
+		/insufficient lamports\s+(\d+)\s*,\s*need\s+(\d+)/i,
+	);
+	if (!m) return null;
+	const have = Number(m[1]);
+	const need = Number(m[2]);
+	if (!Number.isFinite(have) || !Number.isFinite(need)) return null;
+	const haveSol = (have / 1e9).toFixed(4);
+	const needSol = (need / 1e9).toFixed(4);
+	return `Not enough SOL — wallet has ~${haveSol} SOL, this buy needs ${needSol} SOL (plus fees/rent). Try a smaller amount.`;
+}
+
+function formatSimProgramError(
+	err: unknown,
+	logs: string[] | null | undefined,
+): string {
+	const insufficient = formatInsufficientLamports(logs);
+	if (insufficient) return insufficient;
+	const detail =
+		typeof err === "string" ? err : JSON.stringify(err);
+	const tail = logs?.filter(Boolean).slice(-6).join(" · ");
+	return tail
+		? `Swap simulation failed: ${detail} (${tail})`
+		: `Swap simulation failed: ${detail}`;
+}
+
+async function fetchFreshBlockhash(): Promise<string | null> {
+	const rpc = await solanaRpcUrl();
+	if (!rpc) return null;
+	try {
+		const res = await fetch(rpc, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({
+				jsonrpc: "2.0",
+				id: 1,
+				method: "getLatestBlockhash",
+				params: [{ commitment: "confirmed" }],
+			}),
+		});
+		const json = (await res.json()) as {
+			result?: { value?: { blockhash?: string } };
+		};
+		return json.result?.value?.blockhash ?? null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Alchemy simulate → rebuild with 1.2× CU.
+ * Uses replaceRecentBlockhash so Jupiter's blockhash can't fail the CU probe.
+ */
+async function simulateAndEstimateCu(
+	tx: VersionedTransaction,
+): Promise<{ units: number } | { error: string }> {
+	const rpc = await solanaRpcUrl();
+	if (!rpc) {
+		return { units: COMPUTE_UNIT_LIMIT_MAX };
+	}
+	const wire = Buffer.from(tx.serialize()).toString("base64");
+	try {
+		const res = await fetch(rpc, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({
+				jsonrpc: "2.0",
+				id: 1,
+				method: "simulateTransaction",
+				params: [
+					wire,
+					{
+						encoding: "base64",
+						// Jupiter guidance: replace blockhash for unsigned CU estimate.
+						// (Can't combine with sigVerify on most RPCs.)
+						replaceRecentBlockhash: true,
+						commitment: "confirmed",
+					},
+				],
+			}),
+		});
+		const json = (await res.json()) as {
+			result?: {
+				value?: {
+					err?: unknown;
+					logs?: string[] | null;
+					unitsConsumed?: number | string | null;
+				};
+			};
+			error?: { message?: string };
+		};
+		if (!res.ok || json.error) {
+			console.warn(
+				"[jupiter] simulate RPC error",
+				json.error?.message || res.status,
+			);
+			return { units: COMPUTE_UNIT_LIMIT_MAX };
+		}
+		const value = json.result?.value;
+		if (value?.err) {
+			// Stale Jupiter blockhash during CU probe — don't fail the swap.
+			if (isBlockhashError(value.err)) {
+				console.warn("[jupiter] simulate blockhash miss — using max CU");
+				return { units: COMPUTE_UNIT_LIMIT_MAX };
+			}
+			return {
+				error: formatSimProgramError(value.err, value.logs),
+			};
+		}
+		const consumed = Number(value?.unitsConsumed ?? 0);
+		if (!Number.isFinite(consumed) || consumed <= 0) {
+			return { units: COMPUTE_UNIT_LIMIT_MAX };
+		}
+		return {
+			units: Math.min(
+				Math.ceil(consumed * 1.2),
+				COMPUTE_UNIT_LIMIT_MAX,
+			),
+		};
+	} catch (error) {
+		console.warn(
+			"[jupiter] simulate threw",
+			error instanceof Error ? error.message : error,
+		);
+		return { units: COMPUTE_UNIT_LIMIT_MAX };
+	}
+}
+
+async function assembleSwapTransaction(
 	build: BuildResponse,
 	taker: string,
-): string {
+): Promise<string> {
 	if (!build.swapInstruction) {
 		throw new Error("Jupiter response missing swapInstruction");
 	}
 
 	const payer = new PublicKey(taker);
-	const recentBlockhash = recentBlockhashFrom(build.blockhashWithMetadata);
+	const jupiterBlockhash = recentBlockhashFrom(build.blockhashWithMetadata);
+	const freshBlockhash = await fetchFreshBlockhash();
+	const recentBlockhash = freshBlockhash ?? jupiterBlockhash;
 	const alts = transformALTs(build.addressesByLookupTableAddress);
 
 	const instructions: TransactionInstruction[] = [
@@ -224,20 +389,28 @@ function assembleSwapTransaction(
 		toInstruction,
 	);
 
-	const finalMessage = new TransactionMessage({
-		payerKey: payer,
+	const draft = compileSwapTx(
+		payer,
 		recentBlockhash,
-		instructions: [
-			ComputeBudgetProgram.setComputeUnitLimit({
-				units: COMPUTE_UNIT_LIMIT_MAX,
-			}),
-			...cuPriceIxs,
-			...instructions,
-		],
-	}).compileToV0Message(alts);
+		alts,
+		COMPUTE_UNIT_LIMIT_MAX,
+		cuPriceIxs,
+		instructions,
+	);
+	const estimate = await simulateAndEstimateCu(draft);
+	if ("error" in estimate) {
+		throw new Error(estimate.error);
+	}
 
-	const tx = new VersionedTransaction(finalMessage);
-	return Buffer.from(tx.serialize()).toString("base64");
+	const finalTx = compileSwapTx(
+		payer,
+		recentBlockhash,
+		alts,
+		estimate.units,
+		cuPriceIxs,
+		instructions,
+	);
+	return Buffer.from(finalTx.serialize()).toString("base64");
 }
 
 export async function buildSwap(opts: {
@@ -389,7 +562,7 @@ export async function buildSwap(opts: {
 
 	let swapTransaction: string;
 	try {
-		swapTransaction = assembleSwapTransaction(json, takerPk);
+		swapTransaction = await assembleSwapTransaction(json, takerPk);
 	} catch (e) {
 		return {
 			ok: false,
