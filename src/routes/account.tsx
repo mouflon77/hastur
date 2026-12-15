@@ -403,6 +403,24 @@ function AccountTab() {
 								h.valueUsd != null
 									? ((h.valueUsd - costUsd) / costUsd) * 100
 									: null;
+							const spotSol =
+								h.priceUsd != null &&
+								solPriceUsd != null &&
+								solPriceUsd > 0
+									? h.priceUsd / solPriceUsd
+									: null;
+							const vsBuy =
+								spotSol != null &&
+								pos?.avgCostSolPerToken != null &&
+								pos.avgCostSolPerToken > 0
+									? spotSol - pos.avgCostSolPerToken
+									: null;
+							const priceTone =
+								vsBuy == null
+									? "text-muted-foreground"
+									: vsBuy >= 0
+										? "text-emerald-400"
+										: "text-rose-400";
 							const mintTrades =
 								pos?.trades ??
 								trades.filter(
@@ -445,9 +463,35 @@ function AccountTab() {
 														: h.uiAmount.toLocaleString(undefined, {
 																maximumFractionDigits: 4,
 															})}
-													{h.valueUsd != null
-														? ` · ${moneyUsd(h.valueUsd)}`
-														: ""}
+													{h.priceUsd != null &&
+													Number.isFinite(h.priceUsd) ? (
+														<span className={cn("font-medium", priceTone)}>
+															{" · "}
+															{h.priceUsd < 0.01
+																? `$${h.priceUsd.toPrecision(3)}`
+																: `$${h.priceUsd.toFixed(4)}`}
+															{spotSol != null ? (
+																<>
+																	{" "}
+																	({spotSol.toPrecision(3)} SOL)
+																</>
+															) : null}
+														</span>
+													) : null}
+													{h.valueUsd != null ? (
+														<span
+															className={cn(
+																"text-muted-foreground/70",
+																pnlPct != null &&
+																	(pnlPct >= 0
+																		? "text-emerald-400/80"
+																		: "text-rose-400/80"),
+															)}
+														>
+															{" · "}
+															worth {moneyUsd(h.valueUsd)}
+														</span>
+													) : null}
 												</p>
 												<p className="mt-0.5 text-[10px] text-muted-foreground">
 													First buy{" "}
@@ -473,10 +517,16 @@ function AccountTab() {
 														<span className="ml-2">No ledger basis yet</span>
 													)}
 												</p>
-												{costUsd != null ? (
+												{costUsd != null && pos ? (
 													<p className="mt-0.5 num text-[10px] text-muted-foreground">
 														Cost basis {moneyUsd(costUsd)}
-														{pos?.avgCostSolPerToken != null
+														{pos.costBasisSol > 0 ? (
+															<span className="text-muted-foreground/80">
+																{" "}
+																({pos.costBasisSol.toFixed(4)} SOL)
+															</span>
+														) : null}
+														{pos.avgCostSolPerToken != null
 															? ` · avg ${pos.avgCostSolPerToken.toPrecision(4)} SOL/token`
 															: ""}
 													</p>

@@ -249,15 +249,23 @@ export function DeskBuyPanel({
 						return out.signature;
 					},
 				});
+				const tokenQtyAtomic =
+					side === "buy"
+						? result.outAmount
+						: sellAtomicAmount() || "";
+				const solAtomic =
+					side === "buy" ? result.inAmount : result.outAmount || "";
+				const atomicOk = (v: string) => /^\d+$/.test(v) && v !== "0";
+				if (!atomicOk(tokenQtyAtomic) || !atomicOk(solAtomic)) {
+					setHint(
+						`Submitted ${sig.slice(0, 8)}… — ledger skipped (missing fill size)`,
+					);
+					return;
+				}
+				const tokenDecimals = sellBalance?.decimals ?? 6;
+				const qtyUi = Number(tokenQtyAtomic) / 10 ** tokenDecimals;
 				try {
-					const tokenQtyAtomic =
-						side === "buy"
-							? result.outAmount || "0"
-							: sellAtomicAmount() || "0";
-					const tokenDecimals = sellBalance?.decimals ?? 6;
-					const qtyUi =
-						Number(tokenQtyAtomic) / 10 ** tokenDecimals;
-					await recordTrade({
+					const recorded = await recordTrade({
 						data: {
 							side,
 							mint: mint!,
@@ -265,19 +273,29 @@ export function DeskBuyPanel({
 							wallet: publicKey.toBase58(),
 							qtyAtomic: tokenQtyAtomic,
 							qtyUi: Number.isFinite(qtyUi) ? qtyUi : 0,
-							solAtomic:
-								side === "buy"
-									? result.inAmount
-									: result.outAmount || "0",
+							solAtomic,
 							priceUsd: null,
 							feeBps: result.platformFeeBps,
 							signature: sig,
 						},
 					});
-				} catch {
-					/* ledger best-effort */
+					if (recorded && "ok" in recorded && recorded.ok === false) {
+						setHint(
+							`Submitted ${sig.slice(0, 8)}… — ledger: ${recorded.error}`,
+						);
+						return;
+					}
+					setHint(`Submitted ${sig.slice(0, 8)}… · ledger saved`);
+				} catch (ledgerErr) {
+					console.error("[desk] ledger record failed", ledgerErr);
+					setHint(
+						`Submitted ${sig.slice(0, 8)}… — ledger not saved (${
+							ledgerErr instanceof Error
+								? ledgerErr.message
+								: "error"
+						})`,
+					);
 				}
-				setHint(`Submitted ${sig.slice(0, 8)}…`);
 			} catch (error) {
 				setHint(
 					error instanceof Error ? error.message : "Trade failed",

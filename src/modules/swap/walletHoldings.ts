@@ -191,27 +191,60 @@ export async function listDeskTop30Holdings(
 			b.uiAmount - a.uiAmount,
 	);
 
-	let solPriceUsd: number | null = null;
-	try {
-		const res = await fetch(
-			"https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd",
-			{ signal: AbortSignal.timeout(8000) },
-		);
-		if (res.ok) {
-			const json = (await res.json()) as { solana?: { usd?: number } };
-			const n = json.solana?.usd;
-			if (typeof n === "number" && Number.isFinite(n)) solPriceUsd = n;
-		}
-	} catch {
-		/* optional */
-	}
-
 	return {
 		owner,
 		solLamports: balance,
 		solUi: balance / 1e9,
-		solPriceUsd,
+		solPriceUsd: await fetchSolPriceUsd(),
 		holdings,
 		error: null,
 	};
+}
+
+const WSOL = "So11111111111111111111111111111111111111112";
+
+async function fetchSolPriceUsd(): Promise<number | null> {
+	// CoinGecko Pro (same key as Desk) — free api.coingecko.com is often blocked on Workers.
+	try {
+		const { getCoinGeckoKey } = await import("#/modules/chain/client");
+		const key = await getCoinGeckoKey();
+		if (key) {
+			const res = await fetch(
+				"https://pro-api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd",
+				{
+					headers: {
+						Accept: "application/json",
+						"x-cg-pro-api-key": key,
+					},
+					signal: AbortSignal.timeout(8000),
+				},
+			);
+			if (res.ok) {
+				const json = (await res.json()) as { solana?: { usd?: number } };
+				const n = json.solana?.usd;
+				if (typeof n === "number" && Number.isFinite(n) && n > 0) return n;
+			}
+		}
+	} catch {
+		/* fall through */
+	}
+
+	// Jupiter price API fallback
+	try {
+		const res = await fetch(
+			`https://api.jup.ag/price/v2?ids=${WSOL}`,
+			{ signal: AbortSignal.timeout(8000) },
+		);
+		if (res.ok) {
+			const json = (await res.json()) as {
+				data?: Record<string, { price?: string | number } | null>;
+			};
+			const raw = json.data?.[WSOL]?.price;
+			const n = typeof raw === "number" ? raw : Number(raw);
+			if (Number.isFinite(n) && n > 0) return n;
+		}
+	} catch {
+		/* optional */
+	}
+	return null;
 }

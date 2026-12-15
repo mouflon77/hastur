@@ -114,6 +114,25 @@ export async function listDeskTradesForWallet(
 	);
 }
 
+/** Desk PnL ledger for a Hastur account (any wallet they traded with). */
+export async function listDeskTradesForMember(
+	memberEmail: string,
+	opts?: { limit?: number },
+): Promise<DeskTradeRow[]> {
+	const db = await getDb();
+	if (!db) return [];
+	await ensureHandleAndShareSchema(db);
+	const limit = Math.min(500, Math.max(1, opts?.limit ?? 200));
+	return dbAll<DeskTradeRow>(
+		db,
+		`SELECT * FROM desk_trades
+     WHERE LOWER(member_email) = LOWER(?)
+     ORDER BY created_at ASC
+     LIMIT ?`,
+		[memberEmail, limit],
+	);
+}
+
 /** Map signature → latest matching Desk trade (for treasury fee attribution). */
 export async function mapDeskTradesBySignatures(
 	signatures: string[],

@@ -78,6 +78,12 @@ export const recordDeskTradeFn = createServerFn({ method: "POST" })
 	.handler(async ({ data }) => {
 		const { requireSignedInSession } = await import("#/server/auth.server");
 		const session = await requireSignedInSession();
+		if (data.qtyAtomic === "0" || data.solAtomic === "0") {
+			return {
+				ok: false as const,
+				error: "Trade amounts missing — ledger not updated",
+			};
+		}
 		let qtyUi = data.qtyUi;
 		try {
 			const { solanaRpcUrl } = await import("#/modules/chain/client");
@@ -108,6 +114,12 @@ export const recordDeskTradeFn = createServerFn({ method: "POST" })
 		} catch {
 			/* keep client qtyUi */
 		}
+		if (!Number.isFinite(qtyUi) || qtyUi <= 0) {
+			return {
+				ok: false as const,
+				error: "Could not resolve token amount for ledger",
+			};
+		}
 		const { insertDeskTrade } = await import("#/data/queries/deskTrades");
 		const row = await insertDeskTrade({
 			memberEmail: session.email,
@@ -116,7 +128,7 @@ export const recordDeskTradeFn = createServerFn({ method: "POST" })
 			mint: data.mint,
 			symbol: data.symbol,
 			qtyAtomic: data.qtyAtomic,
-			qtyUi: Number.isFinite(qtyUi) ? qtyUi : data.qtyUi,
+			qtyUi,
 			solAtomic: data.solAtomic,
 			priceUsd: data.priceUsd ?? null,
 			feeBps: data.feeBps,
@@ -205,10 +217,19 @@ export const listDeskHoldingsFn = createServerFn({ method: "POST" })
 			"#/modules/swap/walletHoldings"
 		);
 		const holdings = await listDeskTop30Holdings(data.owner);
-		const { listDeskTradesForWallet, positionsFromTrades } = await import(
-			"#/data/queries/deskTrades"
-		);
-		const trades = await listDeskTradesForWallet(data.owner);
+		const {
+			listDeskTradesForMember,
+			listDeskTradesForWallet,
+			positionsFromTrades,
+		} = await import("#/data/queries/deskTrades");
+		// Prefer member ledger (survives wallet reconnect / linked-wallet drift).
+		const byMember = await listDeskTradesForMember(session.email);
+		const byWallet = await listDeskTradesForWallet(data.owner);
+		const seen = new Set(byMember.map((t) => t.id));
+		const trades = [
+			...byMember,
+			...byWallet.filter((t) => !seen.has(t.id)),
+		].sort((a, b) => a.created_at.localeCompare(b.created_at));
 		const positions = positionsFromTrades(trades);
 		const { getLinkedSolanaWallet } = await import(
 			"#/data/queries/appSettings"
