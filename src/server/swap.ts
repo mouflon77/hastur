@@ -120,6 +120,33 @@ export const recordDeskTradeFn = createServerFn({ method: "POST" })
 				error: "Could not resolve token amount for ledger",
 			};
 		}
+		const solUi = Number(data.solAtomic) / 1e9;
+		let priceUsd = data.priceUsd ?? null;
+		let finalQty = qtyUi;
+		let finalSolAtomic = data.solAtomic;
+		try {
+			const { resolveFillFromSignature } = await import(
+				"#/modules/swap/deskTradeFill"
+			);
+			const fill = await resolveFillFromSignature({
+				signature: data.signature,
+				wallet: data.wallet,
+				mint: data.mint,
+				side: data.side,
+				fallbackQtyUi: qtyUi,
+				fallbackSolUi: Number.isFinite(solUi) ? solUi : 0,
+			});
+			if (fill) {
+				priceUsd = fill.priceUsd;
+				finalQty = fill.qtyUi;
+				finalSolAtomic = String(Math.round(fill.solUi * 1e9));
+			}
+		} catch (error) {
+			console.warn(
+				"[desk] fill resolve failed",
+				error instanceof Error ? error.message : error,
+			);
+		}
 		const { insertDeskTrade } = await import("#/data/queries/deskTrades");
 		const row = await insertDeskTrade({
 			memberEmail: session.email,
@@ -128,9 +155,9 @@ export const recordDeskTradeFn = createServerFn({ method: "POST" })
 			mint: data.mint,
 			symbol: data.symbol,
 			qtyAtomic: data.qtyAtomic,
-			qtyUi,
-			solAtomic: data.solAtomic,
-			priceUsd: data.priceUsd ?? null,
+			qtyUi: finalQty,
+			solAtomic: finalSolAtomic,
+			priceUsd,
 			feeBps: data.feeBps,
 			signature: data.signature,
 		});
@@ -223,13 +250,42 @@ export const listDeskHoldingsFn = createServerFn({ method: "POST" })
 			positionsFromTrades,
 		} = await import("#/data/queries/deskTrades");
 		// Prefer member ledger (survives wallet reconnect / linked-wallet drift).
+		const { updateDeskTradeFill } = await import("#/data/queries/deskTrades");
+		const { resolveFillFromSignature } = await import(
+			"#/modules/swap/deskTradeFill"
+		);
 		const byMember = await listDeskTradesForMember(session.email);
 		const byWallet = await listDeskTradesForWallet(data.owner);
 		const seen = new Set(byMember.map((t) => t.id));
-		const trades = [
+		let trades = [
 			...byMember,
 			...byWallet.filter((t) => !seen.has(t.id)),
 		].sort((a, b) => a.created_at.localeCompare(b.created_at));
+		// Backfill missing fill USD from on-chain tx (once).
+		for (const t of trades) {
+			if (t.price_usd != null && t.price_usd > 0) continue;
+			try {
+				const fill = await resolveFillFromSignature({
+					signature: t.signature,
+					wallet: t.wallet,
+					mint: t.mint,
+					side: t.side,
+					fallbackQtyUi: t.qty_ui,
+					fallbackSolUi: Number(t.sol_atomic) / 1e9,
+				});
+				if (!fill) continue;
+				await updateDeskTradeFill(t.id, {
+					priceUsd: fill.priceUsd,
+					qtyUi: fill.qtyUi,
+					solAtomic: String(Math.round(fill.solUi * 1e9)),
+				});
+				t.price_usd = fill.priceUsd;
+				t.qty_ui = fill.qtyUi;
+				t.sol_atomic = String(Math.round(fill.solUi * 1e9));
+			} catch {
+				/* keep row */
+			}
+		}
 		const positions = positionsFromTrades(trades);
 		const { getLinkedSolanaWallet } = await import(
 			"#/data/queries/appSettings"
@@ -290,7 +346,20 @@ export const getDeskPositionChartFn = createServerFn({ method: "POST" })
 		const { fetchCoinGeckoOhlcv } = await import(
 			"#/modules/chain/coingeckoEnrich"
 		);
-		const candles = await fetchCoinGeckoOhlcv(data.mint);
+		// 15-minute bars map buys/hover more tightly than hourly Desk sparklines.
+		let candles = await fetchCoinGeckoOhlcv(data.mint, {
+			timeframe: "minute",
+			aggregateMinutes: 15,
+			limit: 192,
+			poolFallback: true,
+		});
+		if (candles.length < 4) {
+			candles = await fetchCoinGeckoOhlcv(data.mint, {
+				timeframe: "hour",
+				limit: 48,
+				poolFallback: true,
+			});
+		}
 		let traction: Array<{ t: number; mentions: number }> = [];
 		let meta: {
 			r0Now: number | null;

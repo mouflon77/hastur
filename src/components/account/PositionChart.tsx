@@ -10,6 +10,8 @@ export type TradeMarker = {
 	side: "buy" | "sell";
 	label?: string;
 	detail?: string;
+	/** Ledger fill USD (tooltip only — marker sits on chart close at trade time). */
+	priceUsd?: number | null;
 };
 
 function fmtAxisTime(ms: number): string {
@@ -34,15 +36,65 @@ function timeTicks(t0: number, t1: number): number[] {
 	return [t0, t0 + span / 2, t1];
 }
 
+/** Screen → viewBox coords (handles letterboxing from preserveAspectRatio). */
+function pointerInSvg(
+	svg: SVGSVGElement,
+	clientX: number,
+	clientY: number,
+): { x: number; y: number } | null {
+	const ctm = svg.getScreenCTM();
+	if (!ctm) return null;
+	const pt = svg.createSVGPoint();
+	pt.x = clientX;
+	pt.y = clientY;
+	const local = pt.matrixTransform(ctm.inverse());
+	return { x: local.x, y: local.y };
+}
+
+/** Price on the polyline at time t (linear between closes) — sits on the drawn path. */
+function priceOnPath(
+	candles: Candle[],
+	t: number,
+): { t: number; price: number } | null {
+	if (candles.length < 1) return null;
+	if (candles.length === 1) {
+		return { t: candles[0]!.t, price: candles[0]!.close };
+	}
+	if (t <= candles[0]!.t) {
+		return { t: candles[0]!.t, price: candles[0]!.close };
+	}
+	const last = candles[candles.length - 1]!;
+	if (t >= last.t) return { t: last.t, price: last.close };
+	for (let i = 0; i < candles.length - 1; i++) {
+		const a = candles[i]!;
+		const b = candles[i + 1]!;
+		if (t >= a.t && t <= b.t) {
+			const span = b.t - a.t || 1;
+			const u = (t - a.t) / span;
+			return { t, price: a.close + (b.close - a.close) * u };
+		}
+	}
+	return { t: last.t, price: last.close };
+}
+
 export function PositionChart({
 	mint,
 	symbol,
 	markers,
+	spotPriceUsd,
+	onBuyChartPrice,
+	onChartSpot,
 	className,
 }: {
 	mint: string;
 	symbol: string;
 	markers: TradeMarker[];
+	/** Live Desk spot — appended as path tip so header “now” matches the chart. */
+	spotPriceUsd?: number | null;
+	/** Chart close at buy time (for header PnL). */
+	onBuyChartPrice?: (priceUsd: number | null) => void;
+	/** Tip of yellow line (last close, or live spot when provided). */
+	onChartSpot?: (priceUsd: number | null) => void;
 	className?: string;
 }) {
 	const load = useServerFn(getDeskPositionChartFn);
@@ -56,6 +108,12 @@ export function PositionChart({
 	} | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [hover, setHover] = useState<TradeMarker | null>(null);
+	const [scrub, setScrub] = useState<{
+		t: number;
+		price: number;
+		x: number;
+		y: number;
+	} | null>(null);
 
 	useEffect(() => {
 		let cancelled = false;
@@ -82,11 +140,20 @@ export function PositionChart({
 		};
 	}, [load, mint, symbol]);
 
+	const liveSpot =
+		spotPriceUsd != null &&
+		Number.isFinite(spotPriceUsd) &&
+		spotPriceUsd > 0
+			? spotPriceUsd
+			: null;
+
 	const range = useMemo(() => {
 		const times = [
 			...candles.map((c) => c.t),
 			...traction.map((p) => p.t),
 			...markers.map((m) => m.t).filter(Number.isFinite),
+			// Stretch to now so live tip / scrub align with “current”.
+			Date.now(),
 		];
 		if (times.length < 2 && candles.length < 2) return null;
 		const t0 = Math.min(...times);
@@ -103,50 +170,106 @@ export function PositionChart({
 		const padT = 10;
 		const padB = 22;
 		const { t0, spanT } = range;
+		// Scale from candle closes + live tip — markers sit on the polyline.
 		const prices = candles.map((c) => c.close);
-		const minP = Math.min(...prices);
-		const maxP = Math.max(...prices);
+		if (liveSpot != null) prices.push(liveSpot);
+		const rawMin = Math.min(...prices);
+		const rawMax = Math.max(...prices);
+		const rawSpan = rawMax - rawMin || rawMax * 0.02 || 1;
+		const minP = rawMin - rawSpan * 0.04;
+		const maxP = rawMax + rawSpan * 0.04;
 		const spanP = maxP - minP || 1;
 
 		const xOf = (t: number) => padL + ((t - t0) / spanT) * (w - padL - padR);
 		const yOf = (p: number) =>
 			padT + (1 - (p - minP) / spanP) * (h - padT - padB);
 
-		const pricePath = candles
+		const points = candles.map((c) => ({
+			t: c.t,
+			price: c.close,
+			x: xOf(c.t),
+			y: yOf(c.close),
+		}));
+
+		// Tip = Desk spot so header “now” and chart endpoint are the same number.
+		if (liveSpot != null) {
+			const tipT = Math.max(points[points.length - 1]!.t, Date.now());
+			points.push({
+				t: tipT,
+				price: liveSpot,
+				x: xOf(tipT),
+				y: yOf(liveSpot),
+			});
+		}
+
+		const pricePath = points
 			.map(
-				(c, i) =>
-					`${i === 0 ? "M" : "L"}${xOf(c.t).toFixed(1)},${yOf(c.close).toFixed(1)}`,
+				(p, i) =>
+					`${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`,
 			)
 			.join(" ");
 
 		const marks = markers
 			.filter((m) => Number.isFinite(m.t))
 			.map((m) => {
-				const nearest = candles.reduce((best, c) =>
-					Math.abs(c.t - m.t) < Math.abs(best.t - m.t) ? c : best,
-				);
+				const onPath = priceOnPath(candles, m.t);
+				const onChart = onPath?.price ?? candles[0]!.close;
+				const markT = onPath?.t ?? m.t;
+				const fill =
+					m.priceUsd != null &&
+					Number.isFinite(m.priceUsd) &&
+					m.priceUsd > 0
+						? m.priceUsd
+						: onChart;
+				// Same (x,y) as the polyline at trade time — not nearest-bar Y alone.
 				return {
 					...m,
-					x: xOf(m.t),
-					y: yOf(nearest.close),
-					price: nearest.close,
+					x: xOf(markT),
+					y: yOf(onChart),
+					price: onChart,
+					chartPrice: onChart,
+					fillPrice: fill,
 				};
 			});
+
+		const buyChartPrices = marks
+			.filter((m) => m.side === "buy" && m.chartPrice > 0)
+			.map((m) => m.chartPrice);
+		const avgBuy =
+			buyChartPrices.length > 0
+				? buyChartPrices.reduce((a, b) => a + b, 0) / buyChartPrices.length
+				: null;
+		const lastClose = points[points.length - 1]?.price ?? null;
 
 		return {
 			w,
 			h,
 			padL,
+			padR,
 			padT,
 			padB,
 			pricePath,
+			points,
 			marks,
 			minP,
 			maxP,
+			avgBuy,
+			lastClose,
+			yOf,
 			xOf,
 			ticks: timeTicks(range.t0, range.t1),
 		};
-	}, [candles, markers, range]);
+	}, [candles, markers, range, liveSpot]);
+
+	useEffect(() => {
+		onBuyChartPrice?.(priceChart?.avgBuy ?? null);
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [priceChart?.avgBuy]);
+
+	useEffect(() => {
+		onChartSpot?.(priceChart?.lastClose ?? null);
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [priceChart?.lastClose]);
 
 	const tractionChart = useMemo(() => {
 		if (!range) return null;
@@ -203,7 +326,7 @@ export function PositionChart({
 					</p>
 					<div className="flex flex-wrap items-center gap-3 text-[10px] text-muted-foreground">
 						<span className="inline-flex items-center gap-1">
-							<span className="h-0.5 w-3 bg-brand" /> CoinGecko
+							<span className="h-0.5 w-3 bg-brand" /> CoinGecko + live tip
 						</span>
 						<span className="inline-flex items-center gap-1">
 							<span className="h-2 w-2 rounded-full bg-emerald-400" /> Buy
@@ -216,9 +339,36 @@ export function PositionChart({
 				{priceChart ? (
 					<svg
 						viewBox={`0 0 ${priceChart.w} ${priceChart.h}`}
-						className="h-32 w-full overflow-visible"
+						preserveAspectRatio="none"
+						className="h-32 w-full touch-none"
 						role="img"
 						aria-label={`$${symbol} price`}
+						onMouseLeave={() => {
+							setScrub(null);
+							setHover(null);
+						}}
+						onMouseMove={(e) => {
+							const svg = e.currentTarget;
+							const local = pointerInSvg(svg, e.clientX, e.clientY);
+							if (!local) return;
+							const pts = priceChart.points;
+							if (!pts.length) return;
+							let best = pts[0]!;
+							let bestDist = Math.abs(best.x - local.x);
+							for (let i = 1; i < pts.length; i++) {
+								const p = pts[i]!;
+								const d = Math.abs(p.x - local.x);
+								if (d < bestDist) {
+									best = p;
+									bestDist = d;
+								}
+							}
+							setScrub(best);
+							const nearMark = priceChart.marks.find(
+								(m) => Math.abs(m.x - best.x) < 10,
+							);
+							setHover(nearMark ?? null);
+						}}
 					>
 						{/* Y labels */}
 						<text
@@ -238,7 +388,7 @@ export function PositionChart({
 						{/* Grid */}
 						<line
 							x1={priceChart.padL}
-							x2={priceChart.w - 10}
+							x2={priceChart.w - priceChart.padR}
 							y1={priceChart.padT}
 							y2={priceChart.padT}
 							className="stroke-white/5"
@@ -246,13 +396,41 @@ export function PositionChart({
 						/>
 						<line
 							x1={priceChart.padL}
-							x2={priceChart.w - 10}
+							x2={priceChart.w - priceChart.padR}
 							y1={priceChart.h - priceChart.padB}
 							y2={priceChart.h - priceChart.padB}
 							className="stroke-white/10"
 							strokeWidth={1}
 						/>
-						{/* Vertical buy/sell guides */}
+						<path
+							d={priceChart.pricePath}
+							fill="none"
+							stroke="currentColor"
+							strokeWidth="1.75"
+							className="text-brand"
+						/>
+						{priceChart.avgBuy != null ? (
+							<g>
+								<line
+									x1={priceChart.padL}
+									x2={priceChart.w - priceChart.padR}
+									y1={priceChart.yOf(priceChart.avgBuy)}
+									y2={priceChart.yOf(priceChart.avgBuy)}
+									className="stroke-emerald-400/50"
+									strokeWidth="1"
+									strokeDasharray="4 3"
+								/>
+								<text
+									x={priceChart.w - priceChart.padR}
+									y={priceChart.yOf(priceChart.avgBuy) - 3}
+									textAnchor="end"
+									className="fill-emerald-300/90 text-[7px] num"
+								>
+									buy {fmtPrice(priceChart.avgBuy)}
+								</text>
+							</g>
+						) : null}
+						{/* Vertical time guide through on-chart marker */}
 						{priceChart.marks.map((m, i) => (
 							<g key={`guide-${m.side}-${m.t}-${i}`}>
 								<line
@@ -262,28 +440,72 @@ export function PositionChart({
 									y2={priceChart.h - priceChart.padB}
 									className={
 										m.side === "buy"
-											? "stroke-emerald-400/35"
-											: "stroke-rose-400/35"
+											? "stroke-emerald-400/30"
+											: "stroke-rose-400/30"
 									}
 									strokeWidth={1}
 									strokeDasharray="3 3"
 								/>
 							</g>
 						))}
-						<path
-							d={priceChart.pricePath}
-							fill="none"
-							stroke="currentColor"
-							strokeWidth="1.75"
-							className="text-brand"
-						/>
+						{/* Scrub crosshair */}
+						{scrub ? (
+							<g pointerEvents="none">
+								<line
+									x1={scrub.x}
+									x2={scrub.x}
+									y1={priceChart.padT}
+									y2={priceChart.h - priceChart.padB}
+									className="stroke-white/35"
+									strokeWidth={1}
+									strokeDasharray="2 2"
+								/>
+								<line
+									x1={priceChart.padL}
+									x2={priceChart.w - priceChart.padR}
+									y1={scrub.y}
+									y2={scrub.y}
+									className="stroke-white/20"
+									strokeWidth={1}
+									strokeDasharray="2 2"
+								/>
+								<circle
+									cx={scrub.x}
+									cy={scrub.y}
+									r={3.5}
+									className="fill-brand stroke-black"
+									strokeWidth={1}
+								/>
+								{/* Price pill */}
+								<rect
+									x={Math.min(
+										scrub.x + 8,
+										priceChart.w - priceChart.padR - 72,
+									)}
+									y={Math.max(2, scrub.y - 18)}
+									width={70}
+									height={14}
+									rx={3}
+									className="fill-black/80 stroke-white/15"
+									strokeWidth={1}
+								/>
+								<text
+									x={
+										Math.min(
+											scrub.x + 8,
+											priceChart.w - priceChart.padR - 72,
+										) + 35
+									}
+									y={Math.max(2, scrub.y - 18) + 10}
+									textAnchor="middle"
+									className="fill-foreground text-[8px] font-semibold num"
+								>
+									${fmtPrice(scrub.price)}
+								</text>
+							</g>
+						) : null}
 						{priceChart.marks.map((m, i) => (
-							<g
-								key={`mark-${m.side}-${m.t}-${i}`}
-								onMouseEnter={() => setHover(m)}
-								onMouseLeave={() => setHover(null)}
-								className="cursor-pointer"
-							>
+							<g key={`mark-${m.side}-${m.t}-${i}`}>
 								<circle
 									cx={m.x}
 									cy={m.y}
@@ -292,13 +514,6 @@ export function PositionChart({
 										m.side === "buy" ? "fill-emerald-400" : "fill-rose-400"
 									}
 								/>
-								<circle
-									cx={m.x}
-									cy={m.y}
-									r={9}
-									className="fill-transparent"
-								/>
-								{/* Always-visible short label above marker */}
 								<text
 									x={m.x}
 									y={Math.max(10, m.y - 10)}
@@ -320,7 +535,11 @@ export function PositionChart({
 								x={priceChart.xOf(t)}
 								y={priceChart.h - 4}
 								textAnchor={
-									i === 0 ? "start" : i === priceChart.ticks.length - 1 ? "end" : "middle"
+									i === 0
+										? "start"
+										: i === priceChart.ticks.length - 1
+											? "end"
+											: "middle"
 								}
 								className="fill-muted-foreground text-[7px] num"
 							>
@@ -333,27 +552,50 @@ export function PositionChart({
 						No price history yet
 					</p>
 				)}
-				{hover ? (
+				{scrub ? (
 					<p className="mt-1 text-[10px] text-foreground">
-						<span
-							className={
-								hover.side === "buy" ? "text-emerald-400" : "text-rose-400"
-							}
-						>
-							{hover.side === "buy" ? "Bought" : "Sold"}
+						<span className="num font-semibold">${fmtPrice(scrub.price)}</span>
+						<span className="text-muted-foreground">
+							{" "}
+							· {fmtAxisTime(scrub.t)}
 						</span>
-						{" · "}
-						{fmtAxisTime(hover.t)}
-						{hover.detail ? ` · ${hover.detail}` : null}
-					</p>
-				) : markers.length > 0 ? (
-					<p className="mt-1 text-[10px] text-muted-foreground">
-						Hover a marker for time · {markers.length} Desk trade
-						{markers.length === 1 ? "" : "s"} on this chart
+						{hover ? (
+							<span
+								className={
+									hover.side === "buy"
+										? "text-emerald-400"
+										: "text-rose-400"
+								}
+							>
+								{" "}
+								· {hover.side === "buy" ? "BUY" : "SELL"}
+								{hover.detail ? ` ${hover.detail}` : ""}
+							</span>
+						) : null}
+						{priceChart?.avgBuy != null ? (
+							<span
+								className={cn(
+									"ml-1 num",
+									scrub.price >= priceChart.avgBuy
+										? "text-emerald-400"
+										: "text-rose-400",
+								)}
+							>
+								{scrub.price >= priceChart.avgBuy ? "+" : ""}
+								{(
+									((scrub.price - priceChart.avgBuy) / priceChart.avgBuy) *
+									100
+								).toFixed(1)}
+								% vs buy
+							</span>
+						) : null}
 					</p>
 				) : (
 					<p className="mt-1 text-[10px] text-muted-foreground">
-						No Desk ledger trades yet for this mint
+						Hover the chart for price · time
+						{markers.length > 0
+							? ` · ${markers.length} Desk trade${markers.length === 1 ? "" : "s"}`
+							: ""}
 					</p>
 				)}
 			</div>

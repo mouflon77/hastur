@@ -24,6 +24,8 @@ export type DeskPosition = {
 	symbol: string;
 	qtyUi: number;
 	avgCostSolPerToken: number | null;
+	/** Weighted average token USD fill from ledger (buys). */
+	avgCostUsdPerToken: number | null;
 	costBasisSol: number;
 	firstBuyAt: string | null;
 	trades: DeskTradeRow[];
@@ -191,7 +193,7 @@ export async function searchDeskTradesByPerson(opts: {
 	);
 }
 
-/** Average cost in SOL per token; sells reduce qty at avg cost (no realized tracking here). */
+/** Average cost in SOL + USD per token; sells reduce qty at avg cost. */
 export function positionsFromTrades(trades: DeskTradeRow[]): DeskPosition[] {
 	const byMint = new Map<
 		string,
@@ -199,6 +201,8 @@ export function positionsFromTrades(trades: DeskTradeRow[]): DeskPosition[] {
 			symbol: string;
 			qty: number;
 			costSol: number;
+			costUsd: number;
+			usdQty: number;
 			firstBuyAt: string | null;
 			trades: DeskTradeRow[];
 		}
@@ -210,6 +214,8 @@ export function positionsFromTrades(trades: DeskTradeRow[]): DeskPosition[] {
 			symbol: t.symbol,
 			qty: 0,
 			costSol: 0,
+			costUsd: 0,
+			usdQty: 0,
 			firstBuyAt: null,
 			trades: [],
 		};
@@ -218,12 +224,22 @@ export function positionsFromTrades(trades: DeskTradeRow[]): DeskPosition[] {
 		if (t.side === "buy") {
 			cur.qty += t.qty_ui;
 			cur.costSol += sol;
+			if (t.price_usd != null && t.price_usd > 0 && t.qty_ui > 0) {
+				cur.costUsd += t.price_usd * t.qty_ui;
+				cur.usdQty += t.qty_ui;
+			}
 			if (!cur.firstBuyAt) cur.firstBuyAt = t.created_at;
 		} else {
 			const sellQty = Math.min(cur.qty, t.qty_ui);
 			if (cur.qty > 0 && sellQty > 0) {
-				const avg = cur.costSol / cur.qty;
-				cur.costSol = Math.max(0, cur.costSol - avg * sellQty);
+				const avgSol = cur.costSol / cur.qty;
+				cur.costSol = Math.max(0, cur.costSol - avgSol * sellQty);
+				if (cur.usdQty > 0) {
+					const avgUsd = cur.costUsd / cur.usdQty;
+					const usdSell = Math.min(cur.usdQty, sellQty);
+					cur.costUsd = Math.max(0, cur.costUsd - avgUsd * usdSell);
+					cur.usdQty = Math.max(0, cur.usdQty - usdSell);
+				}
 				cur.qty = Math.max(0, cur.qty - sellQty);
 			}
 		}
@@ -239,10 +255,32 @@ export function positionsFromTrades(trades: DeskTradeRow[]): DeskPosition[] {
 			symbol: cur.symbol,
 			qtyUi: cur.qty,
 			avgCostSolPerToken: cur.qty > 0 ? cur.costSol / cur.qty : null,
+			avgCostUsdPerToken: cur.usdQty > 0 ? cur.costUsd / cur.usdQty : null,
 			costBasisSol: cur.costSol,
 			firstBuyAt: cur.firstBuyAt,
 			trades: cur.trades,
 		});
 	}
 	return out;
+}
+
+export async function updateDeskTradeFill(
+	id: string,
+	opts: { priceUsd: number; qtyUi?: number; solAtomic?: string },
+): Promise<void> {
+	const db = await getDb();
+	if (!db) return;
+	await ensureHandleAndShareSchema(db);
+	if (opts.qtyUi != null && opts.solAtomic) {
+		await dbRun(
+			db,
+			`UPDATE desk_trades SET price_usd = ?, qty_ui = ?, sol_atomic = ? WHERE id = ?`,
+			[opts.priceUsd, opts.qtyUi, opts.solAtomic, id],
+		);
+	} else {
+		await dbRun(db, `UPDATE desk_trades SET price_usd = ? WHERE id = ?`, [
+			opts.priceUsd,
+			id,
+		]);
+	}
 }

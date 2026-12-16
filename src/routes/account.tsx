@@ -151,6 +151,18 @@ function shortWallet(addr: string) {
 	return `${addr.slice(0, 4)}…${addr.slice(-4)}`;
 }
 
+function tradeSol(t: DeskTradeRow): number {
+	const sol = Number(t.sol_atomic) / 1e9;
+	return Number.isFinite(sol) && sol > 0 ? sol : 0;
+}
+
+function tradeFillUsd(t: DeskTradeRow): number | null {
+	if (t.price_usd != null && Number.isFinite(t.price_usd) && t.price_usd > 0) {
+		return t.price_usd;
+	}
+	return null;
+}
+
 function tradeDetail(t: DeskTradeRow): string {
 	const parts: string[] = [];
 	if (t.qty_ui > 0) {
@@ -160,12 +172,15 @@ function tradeDetail(t: DeskTradeRow): string {
 				: t.qty_ui.toLocaleString(undefined, { maximumFractionDigits: 4 }),
 		);
 	}
-	const sol = Number(t.sol_atomic) / 1e9;
-	if (Number.isFinite(sol) && sol > 0) {
+	const sol = tradeSol(t);
+	if (sol > 0) {
 		parts.push(`${sol.toFixed(4)} SOL`);
 	}
-	if (t.price_usd != null && Number.isFinite(t.price_usd)) {
-		parts.push(`@ $${t.price_usd < 0.01 ? t.price_usd.toPrecision(3) : t.price_usd.toFixed(4)}`);
+	const fill = tradeFillUsd(t);
+	if (fill != null) {
+		parts.push(
+			`@ $${fill < 0.01 ? fill.toPrecision(3) : fill.toFixed(4)} fill`,
+		);
 	}
 	return parts.join(" · ");
 }
@@ -184,6 +199,14 @@ function AccountTab() {
 	const [linkedWallet, setLinkedWallet] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [loading, setLoading] = useState(false);
+	/** Chart close at buy time — drives green/red (not drifted fill). */
+	const [chartBuyByMint, setChartBuyByMint] = useState<
+		Record<string, number>
+	>({});
+	/** Chart tip / live spot from PositionChart — keeps “now” = yellow line end. */
+	const [chartSpotByMint, setChartSpotByMint] = useState<
+		Record<string, number>
+	>({});
 
 	const viewingWallet =
 		connected && publicKey
@@ -259,7 +282,11 @@ function AccountTab() {
 	for (const h of holdings) {
 		if (h.valueUsd != null) totalValue += h.valueUsd;
 		const pos = posByMint.get(h.mint.toLowerCase());
-		if (pos && solPriceUsd != null) {
+		const chartBuy = chartBuyByMint[h.mint.toLowerCase()];
+		const entry = chartBuy ?? pos?.avgCostUsdPerToken;
+		if (entry != null && h.uiAmount > 0) {
+			totalCostUsd += entry * h.uiAmount;
+		} else if (pos && solPriceUsd != null) {
 			totalCostUsd += pos.costBasisSol * solPriceUsd;
 		}
 	}
@@ -392,33 +419,32 @@ function AccountTab() {
 				) : (
 					<ul className="space-y-3">
 						{holdings.map((h, i) => {
-							const pos = posByMint.get(h.mint.toLowerCase());
-							const costUsd =
-								pos && solPriceUsd != null
-									? pos.costBasisSol * solPriceUsd
-									: null;
+							const mintKey = h.mint.toLowerCase();
+							const pos = posByMint.get(mintKey);
+							const fillUsd = pos?.avgCostUsdPerToken ?? null;
+							const chartBuy = chartBuyByMint[mintKey] ?? null;
+							const chartSpot = chartSpotByMint[mintKey] ?? null;
+							// PnL vs market at buy time (matches circle on chart).
+							const entryUsd = chartBuy ?? fillUsd;
+							// Prefer chart tip (includes live spot) so header matches the line.
+							const nowUsd = chartSpot ?? h.priceUsd;
 							const pnlPct =
-								costUsd != null &&
-								costUsd > 0 &&
-								h.valueUsd != null
-									? ((h.valueUsd - costUsd) / costUsd) * 100
+								entryUsd != null &&
+								entryUsd > 0 &&
+								nowUsd != null &&
+								nowUsd > 0
+									? ((nowUsd - entryUsd) / entryUsd) * 100
 									: null;
 							const spotSol =
-								h.priceUsd != null &&
+								nowUsd != null &&
 								solPriceUsd != null &&
 								solPriceUsd > 0
-									? h.priceUsd / solPriceUsd
-									: null;
-							const vsBuy =
-								spotSol != null &&
-								pos?.avgCostSolPerToken != null &&
-								pos.avgCostSolPerToken > 0
-									? spotSol - pos.avgCostSolPerToken
+									? nowUsd / solPriceUsd
 									: null;
 							const priceTone =
-								vsBuy == null
+								pnlPct == null
 									? "text-muted-foreground"
-									: vsBuy >= 0
+									: pnlPct >= 0
 										? "text-emerald-400"
 										: "text-rose-400";
 							const mintTrades =
@@ -430,7 +456,14 @@ function AccountTab() {
 								t: Date.parse(t.created_at),
 								side: t.side as "buy" | "sell",
 								detail: tradeDetail(t),
+								priceUsd: tradeFillUsd(t),
 							}));
+							const costUsd =
+								entryUsd != null && h.uiAmount > 0
+									? entryUsd * h.uiAmount
+									: pos && solPriceUsd != null
+										? pos.costBasisSol * solPriceUsd
+										: null;
 							return (
 								<li
 									key={h.mint}
@@ -463,13 +496,12 @@ function AccountTab() {
 														: h.uiAmount.toLocaleString(undefined, {
 																maximumFractionDigits: 4,
 															})}
-													{h.priceUsd != null &&
-													Number.isFinite(h.priceUsd) ? (
+													{nowUsd != null && Number.isFinite(nowUsd) ? (
 														<span className={cn("font-medium", priceTone)}>
 															{" · "}
-															{h.priceUsd < 0.01
-																? `$${h.priceUsd.toPrecision(3)}`
-																: `$${h.priceUsd.toFixed(4)}`}
+															{nowUsd < 0.01
+																? `$${nowUsd.toPrecision(3)}`
+																: `$${nowUsd.toFixed(4)}`}
 															{spotSol != null ? (
 																<>
 																	{" "}
@@ -517,18 +549,36 @@ function AccountTab() {
 														<span className="ml-2">No ledger basis yet</span>
 													)}
 												</p>
-												{costUsd != null && pos ? (
+												{pos && entryUsd != null ? (
 													<p className="mt-0.5 num text-[10px] text-muted-foreground">
-														Cost basis {moneyUsd(costUsd)}
-														{pos.costBasisSol > 0 ? (
-															<span className="text-muted-foreground/80">
+														Bought @{" "}
+														{entryUsd < 0.01
+															? `$${entryUsd.toPrecision(3)}`
+															: `$${entryUsd.toFixed(4)}`}
+														{fillUsd != null &&
+														chartBuy != null &&
+														Math.abs(fillUsd - chartBuy) / chartBuy > 0.002 ? (
+															<span className="text-muted-foreground/70">
 																{" "}
-																({pos.costBasisSol.toFixed(4)} SOL)
+																(fill{" "}
+																{fillUsd < 0.01
+																	? `$${fillUsd.toPrecision(3)}`
+																	: `$${fillUsd.toFixed(4)}`}
+																)
 															</span>
 														) : null}
-														{pos.avgCostSolPerToken != null
-															? ` · avg ${pos.avgCostSolPerToken.toPrecision(4)} SOL/token`
-															: ""}
+														{nowUsd != null ? (
+															<span className={cn("ml-1", priceTone)}>
+																→ now{" "}
+																{nowUsd < 0.01
+																	? `$${nowUsd.toPrecision(3)}`
+																	: `$${nowUsd.toFixed(4)}`}
+															</span>
+														) : null}
+													</p>
+												) : pos && costUsd != null ? (
+													<p className="mt-0.5 num text-[10px] text-muted-foreground">
+														Cost {moneyUsd(costUsd)}
 													</p>
 												) : null}
 											</div>
@@ -554,6 +604,31 @@ function AccountTab() {
 										<PositionChart
 											mint={h.mint}
 											symbol={h.symbol}
+											spotPriceUsd={h.priceUsd}
+											onBuyChartPrice={(p) => {
+												setChartBuyByMint((prev) => {
+													if (p == null) {
+														if (!(mintKey in prev)) return prev;
+														const next = { ...prev };
+														delete next[mintKey];
+														return next;
+													}
+													if (prev[mintKey] === p) return prev;
+													return { ...prev, [mintKey]: p };
+												});
+											}}
+											onChartSpot={(p) => {
+												setChartSpotByMint((prev) => {
+													if (p == null) {
+														if (!(mintKey in prev)) return prev;
+														const next = { ...prev };
+														delete next[mintKey];
+														return next;
+													}
+													if (prev[mintKey] === p) return prev;
+													return { ...prev, [mintKey]: p };
+												});
+											}}
 											markers={markers.filter((m) =>
 												Number.isFinite(m.t),
 											)}

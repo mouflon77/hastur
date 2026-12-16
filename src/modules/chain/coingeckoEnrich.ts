@@ -233,22 +233,35 @@ export async function fetchCoinGeckoTopHolders(
 	return out;
 }
 
+type OhlcvTimeframe = "hour" | "minute";
+
 /**
- * Hourly OHLCV for the token's top pool. Falls back to pool lookup + pool
- * OHLCV when the token route is unavailable on this plan.
+ * OHLCV for the token (Account chart prefers 15m; Desk sparklines stay hourly).
+ * Falls back to pool OHLCV when the token route is unavailable.
  */
 export async function fetchCoinGeckoOhlcv(
 	mint: string,
-	opts?: { limit?: number; poolFallback?: boolean },
+	opts?: {
+		limit?: number;
+		poolFallback?: boolean;
+		/** hour (default) or minute — use aggregateMinutes with minute */
+		timeframe?: OhlcvTimeframe;
+		aggregateMinutes?: number;
+	},
 ): Promise<CoinGeckoCandle[]> {
 	if (!isLikelyRealMint(mint, "solana")) return [];
 	const key = await withKey();
 	if (!key) return [];
-	const limit = opts?.limit ?? 48;
+	const timeframe = opts?.timeframe ?? "hour";
+	const aggregate =
+		timeframe === "minute" ? Math.max(1, opts?.aggregateMinutes ?? 15) : 1;
+	const limit =
+		opts?.limit ?? (timeframe === "minute" ? 192 : 48); // ~48h of 15m bars
 	const poolFallback = opts?.poolFallback ?? true;
+	const pathTf = timeframe === "minute" ? "minute" : "hour";
 
 	const tokenRes = await cgGet(
-		`/onchain/networks/solana/tokens/${mint}/ohlcv/hour?aggregate=1&limit=${limit}&currency=usd`,
+		`/onchain/networks/solana/tokens/${mint}/ohlcv/${pathTf}?aggregate=${aggregate}&limit=${limit}&currency=usd`,
 		key,
 	);
 	if (tokenRes.ok) {
@@ -257,16 +270,38 @@ export async function fetchCoinGeckoOhlcv(
 	}
 
 	// Desk list skips pool fallback (2nd+3rd call) so every row can sparkline.
-	if (!poolFallback) return [];
+	if (!poolFallback) {
+		if (timeframe === "minute") {
+			return fetchCoinGeckoOhlcv(mint, {
+				limit: 48,
+				poolFallback: false,
+				timeframe: "hour",
+			});
+		}
+		return [];
+	}
 
 	const pool = await topPoolAddress(mint, key);
-	if (!pool) return [];
-	const poolRes = await cgGet(
-		`/onchain/networks/solana/pools/${pool}/ohlcv/hour?aggregate=1&limit=${limit}&currency=usd`,
-		key,
-	);
-	if (!poolRes.ok) return [];
-	return parseOhlcv(poolRes.json);
+	if (pool) {
+		const poolRes = await cgGet(
+			`/onchain/networks/solana/pools/${pool}/ohlcv/${pathTf}?aggregate=${aggregate}&limit=${limit}&currency=usd`,
+			key,
+		);
+		if (poolRes.ok) {
+			const poolCandles = parseOhlcv(poolRes.json);
+			if (poolCandles.length) return poolCandles;
+		}
+	}
+
+	// Minute unsupported / empty → hour
+	if (timeframe === "minute") {
+		return fetchCoinGeckoOhlcv(mint, {
+			limit: 48,
+			poolFallback: true,
+			timeframe: "hour",
+		});
+	}
+	return [];
 }
 
 async function listTopPools(

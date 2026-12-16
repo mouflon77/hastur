@@ -274,7 +274,7 @@ export function DeskBuyPanel({
 							qtyAtomic: tokenQtyAtomic,
 							qtyUi: Number.isFinite(qtyUi) ? qtyUi : 0,
 							solAtomic,
-							priceUsd: null,
+							priceUsd: null, // server can enrich; chart uses SOL÷qty×SOL-USD
 							feeBps: result.platformFeeBps,
 							signature: sig,
 						},
