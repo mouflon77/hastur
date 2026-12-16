@@ -38,6 +38,7 @@
     "@walletconnect/solana-adapter": "^0.0.9",
     "bs58": "^6.0.0",
     "clsx": "^2.1.1",
+    "lightweight-charts": "^5.4.0",
     "lucide-react": "^1.41.0",
     "react": "19.2.8",
     "react-dom": "19.2.8",
